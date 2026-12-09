@@ -1,0 +1,33 @@
+[package]
+name = "switch-step"
+version = "0.1.0"
+description = "Runs Infection's Session as Nintendo Switch homebrew (an NRO): each game frame batched on the CPU and drawn with OpenGL through devkitPro's Mesa."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+piney-data.workspace = true
+piney-desktop.workspace = true
+piney-input.workspace = true
+piney-draw.workspace = true
+piney-game = { path = "../piney-game", default-features = false }
+# The game's sound, rendered by switch-step's own thread into audout.
+piney-audio = { path = "../piney-audio", default-features = false }
+# Movies: their pictures shown from the decoder's planes.
+piney-mpeg.workspace = true
+# bench.rs times a Mat4 product.
+glam.workspace = true
+# The disc's port data (its event scripts and tables), made on the
+# console from the disc at the first boot, as the desktop launcher makes it.
+piney-build = { path = "../piney-build" }
+
+[features]
+# The binary only builds for the Switch (port/switch/build.sh turns this
+# on): a desktop `cargo build --workspace` skips it.
+switch = []
+
+[[bin]]
+name = "switch-step"
+path = "src/main.rs"
+required-features = ["switch"]

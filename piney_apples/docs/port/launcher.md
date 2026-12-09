@@ -1,0 +1,643 @@
+---
+title: piney-apples, the player's launcher
+status: solid
+volumes: all
+covers: crates/piney-launcher (piney-apples, its AppImage, its Database page and its Recent tab), piney_data::home, piney_build::build, piney_build::disc, piney_build::stamp, piney_game::run, piney_game::settings (the settings' table, settings.toml, the flags), piney_game's fullscreen, piney_game::settings::keys (the Keyboard rows), piney-controls as the launcher reads it, the save import (piney_desktop::card::import, preview and holds; the launcher's pcsx2.rs and app/import.rs), the build's stamp.txt, the data folder's discs.txt, launcher.toml, playing.lock, building.lock, recent.jsonl and logs/
+worklog: 618, 619, 621, 623, 624, 625, 626, 627, 628, 630, 631, 632, 633, 634, 636, 637, 641
+---
+
+# piney-apples, the player's launcher
+
+`piney-apples` is the program players download: one executable holding the
+launcher's window (GPUI), the builder (`piney-build`'s library) and the game
+(`piney-game`'s library). Everything it makes is kept in one folder beside
+it. This page is what the program does and where it keeps things; the
+discs' formats are elsewhere in the reference.
+
+## One executable, three roles
+
+```
+piney-apples                     the window (Library, Database, Settings, Logs and help)
+piney-apples --play ARGS...      game mode: piney_game::run(ARGS)
+piney-apples --add-disc ISO      a disc checked and remembered, then the window
+piney-apples --page NAME         the window on library, database, settings or help
+piney-apples --status            each volume's state, and whether a rebuild is due
+piney-apples --build             the remembered discs built, progress printed
+piney-apples --start N [-- ARGS] volume N played as its row's Play does, waited for
+piney-apples --build-job DIR DISCS...  build mode, the window's own (not in --help)
+```
+
+- **Play** runs the program again as
+  `--play --game <data>/game [--volume N] --card <save folder>`. A row's
+  Play names its volume. **Play .hack//**, offered when two or more
+  volumes are ready, names none, so the game opens its own four-part
+  selector (`piney-game`'s launcher mode). Either way the game takes
+  every disc of the build as a source of tables (the card's saves are
+  listed from each disc had: worklog 637). The program is
+  `std::env::current_exe()`, or in an AppImage the `.AppImage` file
+  (`$APPIMAGE`), which mounts itself again for the game. Its stdout and
+  stderr go to a new log file, so a panic is kept too. On Windows the
+  program is a GUI-subsystem executable with no console window, in both
+  roles.
+- **The game outlives the window.** The game-mode process holds an
+  exclusive lock on `playing.lock` in the data folder for as long as it
+  runs (`std::fs::File::try_lock`; the lock goes with the process however
+  it ends). Closing the window leaves the game running. A window opened
+  while the lock is held says a game is running and keeps Play, the build and
+  Settings waiting until the lock is free; `--build` and `--start` refuse.
+- **Closing during a build asks first**: keep building, or cancel the
+  build and close once it has stopped (the old build stays as it was).
+- **The build** is the program again in build mode, `--build-job <data>/game
+  DISCS...`, the same program Play runs (the `.AppImage` in an AppImage),
+  for the window and for `--build`. Its process runs
+  `piney_build::build::run` and is gone when the build ends, its memory
+  with it (in the window's own process glibc kept some 750 MB of the
+  build's freed memory). A crash in it is a failed build, not a closed
+  window. On Windows it is started
+  with `CREATE_NO_WINDOW`, its stdin and stdout pipes.
+- **The build's lines.** Its stdout is one message a line
+  (`piney-launcher/src/builder.rs`): `say TEXT` (a line of the account,
+  `\`, `\n` and `\r` escaped), `progress V STEP DONE TOTAL` (volume 1 to
+  4, `files`, `port-data` or `verify`, no oftener than every 50 ms but for
+  a step's start and end), and last `done`, `cancelled` or `failed TEXT`.
+  The window writes the account to the build's log, keeps the numbers it
+  draws on its 150 ms timer, and logs a line that is no message as such.
+  Its stderr (the generator's notes, a panic) goes to the log too. A
+  process that ends without an outcome is a failed build, said with the
+  last lines of its stderr. GPUI draws only a window that is visible: a
+  hidden or locked screen holds the picture until it is shown, while the
+  build goes on.
+- **Cancel** writes `cancel` on the process's stdin; a thread there sets
+  the flag the builder asks between chunks and files. Its stdin closing
+  (the window closed or crashed) is a cancel too, so no build outlives the
+  window. A process that says nothing for 120 s after Cancel is ended and
+  its `.part` files removed. Making a disc's port data is its one quiet
+  stretch (0.9 s for Infection, 16 to 57 s for the later volumes, with
+  Infection's executable), and it comes before the old build is replaced,
+  so an ended build leaves the old one too. Once the new build has
+  replaced the old one, the check of every file runs to its end whatever
+  is asked: a cancel then could not leave the old build.
+- `piney-game` and `piney-build` remain the developers' programs. Their
+  `main`s parse the same flags as before and call the same entry points:
+  `piney_game::run(args) -> ExitCode` and `piney_build::build::run`.
+
+## The folder
+
+`piney_data::home` is the one resolver the game, the builder and the
+launcher share. Its order is:
+
+1. a portable folder the program names (`use_portable`; piney-apples sets
+   `piney-apples-data` beside itself before anything else runs). Where
+   "itself" is, is `home::portable`: the executable, or, when `$APPIMAGE`
+   and `$APPDIR` are both set and the executable is inside `$APPDIR`, the
+   `.AppImage` file. An AppImage runs from a read-only mount that goes when
+   it ends, so the folder goes beside the file the player has;
+2. `$PINEY_HOME`;
+3. `piney` in the platform's data folder: `~/.local/share/piney` (or
+   `$XDG_DATA_HOME/piney`), `%APPDATA%\piney`, or
+   `~/Library/Application Support/piney`.
+
+`piney-game` and `piney-build` never set a portable folder, so they keep
+the second and third. Inside the folder (`home::Places`):
+
+| path | what | written by |
+| --- | --- | --- |
+| `game/` | the build: `chunks.pak`, one `<volume>.disc` per disc, `build.txt`, `stamp.txt` | the builder |
+| `data/<image>-<size hex>/` | a disc image's port data, when one is played without a build | the game |
+| `memcard/slot1/` | the memory card a build's game plays with | the game |
+| `settings.toml` | the options kept across the four parts | the game, the Settings page |
+| `padlogs/` | the console's `pad_log` recordings | the game |
+| `console_history.txt` | the console's typed lines | the game |
+| `recent.jsonl` | the game's journal of what happens in play ([piney-events](events.md)), the newest 2000 entries | the game (a windowed run) |
+| `logs/` | `game-*.log`, `build-*.log`, `launcher-*.log` | piney-apples |
+| `discs.txt` | the disc images given, `<volume number> <path>` a line | piney-apples |
+| `launcher.toml` | the launcher's own choices: `save_folder = "<path>"` when the player chose one | piney-apples |
+| `playing.lock` | locked by a running game in game mode | piney-apples |
+| `building.lock` | locked by a running build in build mode | piney-apples |
+
+A log is named by its kind and the UTC time it began
+(`game-20261128-112451.log`). Each kind keeps its newest 10. At start the
+launcher writes and removes `.write-check` in the folder. If that fails, it
+shows only a message saying it cannot write beside itself and naming the
+folder.
+
+## A disc's verdict
+
+`piney_build::disc::identify` reads only the image:
+
+1. Sector 16 must be an ISO 9660 primary volume descriptor (`01 "CD001"`).
+   Without one the image is **not a .hack disc**.
+2. The image must be at least the volume space size (u32 LE at +80) times
+   the logical block size (u16 LE at +128). A shorter image is **damaged
+   or incomplete**.
+3. `SYSTEM.CNF`'s `BOOT2 = cdrom0:\NAME;1` names the boot file. Without it
+   the image is not a .hack disc.
+4. A boot file of the four North American discs (`SLUS_202.67`,
+   `SLUS_205.62`, `SLUS_205.63`, `SLUS_205.64`) has its `DATA/GCMN.PRG`
+   checked by length and FNV-1a 64 (`Volume::detect`). It must be that
+   volume's. If it is, the disc is that volume ("This is Mutation
+   (SLUS_205.62)."). If not, it is damaged.
+5. `SLPS_255.27` is .hack//fragment's Japanese disc: **not supported yet**.
+6. Any other boot file that is not `SLUS_`/`SCUS_`, on a disc with
+   `DATA/DATA.BIN` and a `DATA/GCMN*.PRG`, is a **PAL or Japanese .hack
+   disc**. Without those files it is another game.
+
+The four discs under `work/` and fragment's own `SYSTEM.CNF` were checked
+this way (worklog 618). The other regions' boot files are not listed: the
+region comes from the prefix and the engine's files.
+
+## The stamp
+
+`game/stamp.txt`, written by every build after its discs are in place:
+
+```
+# What this build was made with (piney-build); another version remakes it.
+data = 35
+pack = 2
+disc = 1 SLUS_202.67 2598567936 9349383e707e0cad
+```
+
+`data` is `pack::DATA_VERSION`, the port data's format. `pack` is
+`pack::VERSION`, the chunk file's. Each `disc` line is a volume number, a
+boot file, the image's length in bytes and `GCMN.PRG`'s FNV-1a 64 in hex.
+A disc kept from an earlier build keeps its earlier line.
+
+## The cards
+
+Each volume's state comes from its remembered image, checked again at
+start, the build's `.disc` files and the stamp:
+
+| state | when |
+| --- | --- |
+| no disc | no image given and none built |
+| disc moved | an image given, not built, and the file is gone or is no longer that volume |
+| needs Infection's disc too | a later volume given, with neither Infection's image nor its build present (the later volumes' data is made with Infection's executable) |
+| ready to build | an image given and found, not built |
+| needs rebuild | built, but the stamp is missing or of other formats, or the image given is not the one built |
+| ready | built, with a current stamp naming this disc |
+
+A built volume plays from the build whether or not its image is still
+there. At start, if any volume needs a rebuild because of the formats, the
+build is made again from every remembered image and from the build itself:
+the builder keeps a volume whose image is not given ("keeping ... from the
+build") and makes its port data again from the build's own copy of its
+files. That needs the build's chunk file to be of this builder's format
+(`pack = pack::VERSION` in the stamp) and the stamp to name the volume's
+disc. Only when a built volume's image is gone and its build cannot be
+read that way does the launcher wait; its row then asks for the image
+again. A later volume's row with neither Infection's image nor its build
+says so ("Needs Infection's disc too, to build Mutation") and offers to add
+Infection's disc instead of Build. A build always remakes `chunks.pak` from every disc it holds.
+The old build is replaced only once the new one is whole. A cancelled or
+failed build leaves the old one, its log is kept, and the `.part` files of
+a build process that crashed or was ended are removed then, those of a
+closed program at the next start. A build process holds `building.lock`
+in the data folder while it runs, so a second window neither removes its
+`.part` files at its start nor starts a build of its own beside it.
+
+## The window
+
+Flat, like a desktop shell: one solid colour per surface (the page, the
+column of pages and the title bar, each row), 1px lines between them, no
+gradients, glows or shadows. Colour means something where it is used: a
+volume's own colour (Infection cyan, Mutation violet, Outbreak amber,
+Quarantine crimson) on its row's edge bar and its mark (rings round a
+point, parallel slants, a burst, nested squares sealed by a bar, drawn as
+paths in `motif.rs`), the pad's focus rim, the main button.
+
+- **Library**: a row per volume with "Vol. N", the name, the boot file and
+  image name, its state where it needs saying ("Not built yet", "Needs
+  Infection's disc too", "No disc", "Building"; built is said by a lit
+  edge bar and Play), and at most one action: Play, Add disc, Add
+  Infection's disc or Find the disc. A built volume has Import saves
+  beside its Play ([Importing PCSX2 saves](#importing-pcsx2-saves)). A
+  volume with no disc is dimmed but for its action.
+- **One build.** piney-build makes one shared build (one `chunks.pak`, a
+  `.disc` per volume), so the window shows one build, not four. Adding
+  discs (the dialog, a drop, Scan a folder, Find discs, `--add-disc`)
+  starts the build of the whole library by itself, every disc found but
+  a later volume's without Infection, which its row explains. Discs added
+  while a build or a game runs are built once that ends (one more build;
+  the builder cannot take a disc into a build already running). The panel
+  above the rows holds it: "Building the game from your discs" (or, for
+  the rebuild after an update, "Updating the game data") with one overall
+  bar, the disc and step being worked on, and Cancel; a failure with its
+  reason, Try again and Open log; "Not built yet" with Build when discs
+  were left unbuilt (a build cancelled); else Play .hack//, its strip lit
+  in the colours of the volumes built, for two or more of them, with
+  Import saves (every part's) beside its Play.
+- **The frame** is the launcher's own (`frame.rs`): a slim title bar (the
+  drag area; a double click maximises), minimise, maximise and close as
+  line icons (close red under the pointer), a 1px border, resizing from a
+  5px band along the edges. Linux asks for client-side decorations and
+  draws the frame only when the compositor grants them; otherwise the
+  system's bar stays and this one is not drawn. Windows and macOS get a
+  transparent system title bar with this one drawn under it (macOS keeps
+  its traffic lights). Fullscreen has none.
+- **Dialogs** are the system's: `prompt_for_paths`, which is the XDG file
+  chooser portal on Linux (Wayland and X11 alike) and the native dialog on
+  Windows and macOS. GPUI 0.2.2 offers no file-type filter. When the
+  dialog fails, the notice says why and points at drag and drop.
+- **The Steam Deck's Game Mode** (`GAMESCOPE_WAYLAND_DISPLAY` set, or
+  `SteamGamepadUI=1`; `piney_game::settings::game_mode`): the window is
+  fullscreen, and so is the game unless `fullscreen` is set. The portal's dialogs do
+  not show where a pad reaches them, so Add discs becomes Find discs
+  (`found.rs`): the .hack discs beside the program (that folder), in
+  `~/Downloads`, `~/Games` and `~` (one folder down) and on drives under
+  `/run/media` (two folders down) are listed, each added with A. The save
+  folder can only be reset there.
+- **Pad and keys** (`nav.rs`): the gamepads are read through
+  `piney-controls` ([its page](controls.md)), the game's own reading, every 20 ms
+  while the window is in front and no game runs; a button pressed and let
+  go between two reads still counts. Each pad's connect line, and what its
+  guard learns, go to the launcher's log at INFO. The D-pad or the left stick (past
+  half way, by its larger axis) moves the focus; Cross (A) chooses, Circle
+  (B) goes back, L1 and R1 turn the pages; a held direction repeats after
+  400 ms, then every 110 ms. The keyboard's arrows, Enter or Space, Escape
+  or Backspace and Page Up / Down do the same. A page's focus places are
+  rows of items, one row per part of the page; up and down keep the item
+  where they can, left from a row's first item goes to the column of
+  pages. In the column up and down change the page, but down from
+  Settings goes through its sections (and from the last on to Logs and
+  help); right or A on one jumps there. The focus is drawn (a solid rim) after a pad or key moves it, and
+  the pad's hints show in the column while a pad is the last input.
+- **The column** lists the pages; while Settings is the page, its
+  sections are listed under it, smaller and set in (`Group::all`, the one
+  list the page is built from). Its list scrolls when the window is too
+  short for it, so the repository's link and the version stay. The column
+  ends with the repository's link and the version. Logs
+  and help has the data folder's path and links to the repository, its
+  Releases and its Issues.
+- **A new version** (update.rs): at start, unless Settings' "Check
+  GitHub for a new version at start" is off (`check_for_updates = false`
+  in launcher.toml), one GET of the repository's releases/latest on a
+  thread, through GPUI's own reqwest (rustls, ring, the system's roots),
+  blocking, ten seconds at most. A published tag newer than the crate's
+  version (semver) puts a panel at the top of the Library: Get it opens the
+  release page, Skip this version writes `skip_version`. A failure or no
+  network is a line in the launcher's log only. Nothing downloads or
+  replaces the program.
+
+## Database
+
+The Database page (`app/database.rs`, drawn in `app/database/view.rs`)
+shows a volume's reference as [piney-codex](codex.md) reads it from the
+build. Nothing of it is kept or written: it is read again in each run of
+the window. It is built of the window's shared controls (`app/widgets.rs`:
+Settings' section heading, its segmented control, a page's tabs, a link
+chip, a row), which Settings' choices now use too.
+
+- **Layout**: the tabs (Items, Keywords, Skills, Enemies, Characters,
+  Trades, Recent) under the title; the volume as a
+  segmented control of the volumes built, with the servers beside it on
+  Keywords (each named by its root town, "Δ Mac Anu", and only those the
+  volume's gate opens, `Codex::servers`; a closed one chosen falls back to
+  Δ); then the tab's own controls; then the chosen row's heading
+  (name, the console line and Copy, its own lines) and a block per section
+  of its detail, each with Settings' heading, Hide or Show (a click or A
+  folds it), and its lines and tables on a panel. The page scrolls as a
+  whole; each section is a block of it, so the pad's focus scrolls to it.
+  With nothing built the page is one line pointing at the Library.
+- **Reading**: the first time a volume is shown, `Codex::open(v, disc)`
+  runs on a thread with the build's `.disc` (`<build>/<volume>.disc`): it
+  checks the disc has `PINEY/TABLES/battle.bin`, reads its event scripts
+  (`PINEY/EVENTS.EVS`, `piney_event::official::read_events`), registers it
+  with `piney_data::store::use_disc` and builds the codex, a panic in it
+  caught and said as the page's error. The window's 150 ms timer takes the
+  result. A volume's codex is kept for the run; the store keeps the tables
+  it read for the run too, as it does in the game.
+- **Items**: a category stepper (all, then 0-15) and a search box over the
+  list (a GPUI `uniform_list`: `CAT ID`, name, price, under column heads).
+  The search is `CAT ID` exactly (a pasted `item CAT ID` too), else every
+  term of it (`piney_codex::text::terms`: words, split where letters and
+  digits meet) in the name or a number term the category or row. The
+  detail's sections: Price, What it does, Where it comes from (a line per
+  kind of source: the six elements' lists of a server on one line, a story
+  area's places on one, every start and every trader on one, a line per
+  story event that gives it with where it plays, the Spring of Myst by kind
+  of lake), Data Drain (a table: enemy and where it is met, a mark under
+  Rare, Uncommon or Common, rare first, only enemies a player meets and
+  can drain), What takes it, and for a weapon or piece of armour Spring of
+  Myst (where it is known, what each kind of lake gives back as links, or
+  that it comes back with both axes).
+- **Keywords**: the address is the page's hero, a Chaos Gate address in
+  one large line: the server's symbol and three slots, Word A, B and C.
+  Choosing a slot opens its words under the address (a search box and the
+  list, no column heads); moving through them changes the word at once,
+  choosing one (or B) closes the list. Random draws an address; Story
+  areas lists the server's story areas (number and address), and one
+  chosen takes its address. The area the address makes on the server is
+  the detail at once: what the area is (and, where these words make a
+  story area on another server, a link there), the Map (the generated
+  field, `field_map`, five bands of height, scenery, the dungeon's entrance
+  and the start as marks with a rim, scaled three times by whole pixels
+  into a BMP once per address, with its legend), its words and what each
+  sets, for an area with a lake its Spring of Myst (the lake's kind and
+  `bgnum`, the step for a weapon and for armour, each ladder's known rows
+  on this server at this level, the axes), the Enemies as one table (a row per enemy by level, a column per
+  place: the field, or the lake of an area with none, and every floor of
+  its dungeon, a story dungeon's down to its last), and the Treasure as a table per kind of box or
+  statue (a row per item by kind and name, a mark under each place it can
+  be). The console line is `gate A B C`, said with the town of the server
+  where it is typed.
+- **Skills, Enemies, Characters**: a search and the list (skill and SP;
+  enemy or boss and level; character and class), then the chosen row's
+  sections: a skill's numbers, help, the items that give it and the
+  enemies that cast it; an enemy's numbers (abilities, element and status
+  resistances), its Protect (the gauge, the physical and magic protect
+  defences, how a hit fills it, what a break does), its Guards, Added
+  effects and Behaviour, its Data Drain items by odds and the form a drain
+  leaves, its skills and where it appears; a character's start, what each
+  level adds, what it wears and carries, offers in trade and wants as a
+  gift (the wanted gifts the volume's code reads and what one does; a
+  blank row of the game's table said as the quirk it is). After the
+  members, Characters lists the story's PCs (`Row::Pc`, "Story PC"): where
+  each of the volume's events stands it (the town, the story area's field,
+  lake or dungeon and floor) and, for one that trades, a link to its
+  Trades row; a link to a PC that does not trade (`Link::Pc`) opens it.
+- **Trades**: a search and the list (PC and its kind: walking PC, trading
+  PC, Grunty, story PC; then Random offers), and the chosen PC's Where
+  (with each story event that stands it somewhere),
+  Offers (what comes back on each arrival in a town, what is traded once)
+  and Takes in trade (its rate for each kind of item), or a trading PC's
+  Swaps; Random offers is the town's pick of equipment for a PC's trade
+  list, its rule and each category's ladder as a table with a mark per
+  server. An item's trader is a link to its row here.
+- **Recent** (`app/database/recent.rs`): the game's journal
+  (`recent.jsonl`, [piney-events](events.md)) read with a `Tail` on the
+  window's 150 ms timer once the page has opened, so it moves while the
+  game runs. The tab opens on the part played last (when built); the
+  volume's segments choose another part's entries. Its rows are made again
+  when the journal grows or the part changes, not per drawing. On top, the
+  address panel's look: "You are here" while a game runs on that part
+  (the window's own game's, or the journal's newest for the selector or a
+  game found running), else "Last seen"; the place as large as the
+  address's words (an area's symbol and words, a town's name), its line
+  (story area, the field, the lake or the floor, the server, how long
+  ago), and Open on Keywords. Under it the entries, newest first, each
+  play under a heading (Settings' section heading: "Played Mutation" and
+  when), each entry a row in Settings' row look (`widgets::row`): the
+  sentence with its names as chips, where it happened on a second line
+  where the row above was elsewhere, how long ago on the right; 30 at
+  first, Show more for 30 more. The rows sit 6 px apart as Settings' do.
+  A row (or A on it) opens its subject: a foe its Enemies row (a boss by
+  its `bossTbl` row among the codex's bosses), an item its Items row, a
+  character Characters (`Link::Member`), an Entered or floor's row (and
+  Open on Keywords) the area on Keywords with that place's column (Field,
+  Lake, F1 ...) lit in the Enemies and Treasure tables and named under
+  the heading; another address puts it out. A chip in a row opens its own
+  link. With no entries the panel says what will show there.
+- **Lines** break between words; text that follows a chip or a word with
+  no space (", ", ": ") stays on it with no gap. A table's mark columns
+  are 44 px, wider alike for a longer head ("Uncommon").
+- **Links** are chips (`widgets::chip`), never broken across lines; each
+  chooses its row on its own tab (clearing a search or category that hides
+  it), and an area's opens the Keywords tab on that address.
+- **Search** with no match: the list says `No rows match "..."` and the
+  detail clears.
+- **Keys and pad**: typing anywhere on the page goes into the search box
+  (Space only while the box has the focus), Backspace there takes a
+  letter back, Ctrl+V pastes the clipboard's first line. Up and down move
+  the list's selection (up from its top reaches the search box) and
+  between the page's rows; left and right move along a row: the segments,
+  the address's slots and actions, a section's heading and its links. The
+  category stepper takes left and right. The list's chosen row carries the
+  focus rim while the focus is in it.
+
+## Settings
+
+**One table.** `piney_game::settings::table::TABLE` declares every
+setting once: its key in `settings.toml`, its kind (a switch, a choice
+from a list, an integer or float range with a step, a volume), its
+default (and, for `fullscreen`, the Steam Deck Game Mode's), its section,
+its label and one line for players, its flags, whether it is kept in the
+save's option block too, whether the console changes it in a running
+game, and whether the page shows it. The launcher's Settings page, the
+game's reading and writing of `settings.toml`, the game's flags and its
+console all read it. `Key` names the rows; `Settings` holds the values
+given (by the file, a flag or a page), the rest taking their defaults;
+`Display` is the typed view the game sets its window and picture up from.
+
+| key | section | values | default | flag |
+| --- | --- | --- | --- | --- |
+| `fullscreen` | Display | `true` or `false` | false; true in Game Mode | `--fullscreen`, `--windowed` |
+| `render_scale` | Display | 1 to 8 | 1 | `--render-scale N` |
+| `hud_scale` | Display | 0.5 to 1 by 0.05 | 1 | `--hud-scale N` |
+| `vsync` | Display | `true` or `false` | true | `--no-vsync` |
+| `fps_cap` | Display | 0 (none), 30, 60, 90, 120, 144, 165, 240 (any N read) | 0 | `--fps-cap N` |
+| `deflicker` | Display | `true` or `false` | false | `--deflicker` |
+| `screen_x`, `screen_y` | Display | -48 to 48 by 3, -16 to 16 by 1 | 0 | |
+| `window_width`, `window_height` | (not shown) | 320 to 16384 logical pixels | 960, 720 | |
+| `main_volume`, `se_volume`, `bgm_volume` | Sound | 0 to 256 by 8 (the Sound page's 32 steps) | 256 | |
+| `sound_output` | Sound | 1 stereo, 0 mono | 1 | |
+| `voice` | Sound | 1 English, 0 Japanese | 1 | `--voice en` or `jp` |
+| `vibration` | Controls | 1 on, 0 off | 1 | |
+| `controller_type` | Controls | 0 to 3: A-1, A-2, B-1, B-2 | 0 | |
+| `field_camera` | Controls | 3 follow, 1 eye view | 3 | |
+| `left_stick_sensitivity`, `right_stick_sensitivity` | Controls | 0.25 to 2 by 0.05 (shown as %) | 1 | |
+| `left_stick_deadzone`, `right_stick_deadzone` | Controls | 0 to 0.5 by 0.05 | 0 | |
+| `mouse_camera`, `mouse_invert_y` | Controls | `true` or `false` | false | |
+| `mouse_sensitivity` | Controls | 0.1 to 4 by 0.1 | 1 | |
+| `message_window` | Gameplay | 1 on, 0 off (the Movie Text option) | 1 | |
+| `data_drain_movie` | Gameplay | 1 on, 0 off | 1 | |
+| `map_mode` | Gameplay | the towns' map: 0 shown, 1 hidden | 0 | |
+| `disc_speed` | Gameplay | 0 instant, else DVD 1x multiples (1 to 8 listed, any read) | 0 | `--dvd [SPEED]`, `--cdrom [SPEED]` |
+| `key_up`, `key_down`, `key_left`, `key_right` | Keyboard | a key, or `none` | `up`, `down`, `left`, `right` | |
+| `key_cross`, `key_circle`, `key_square`, `key_triangle` | Keyboard | a key, or `none` | `enter`, `x`, `a`, `s` | |
+| `key_l1`, `key_r1`, `key_l2`, `key_r2`, `key_l3`, `key_r3` | Keyboard | a key, or `none` | `q`, `w`, `1`, `2`, `c`, `v` | |
+| `key_start`, `key_select` | Keyboard | a key, or `none` | `tab`, `backspace` | |
+| `key_left_stick_up` ... `_right` | Keyboard | a key, or `none` | `none` | |
+| `key_right_stick_up`, `_down`, `_left`, `_right` | Keyboard | a key, or `none` | `i`, `k`, `j`, `l` | |
+| `key_left_stick_strength`, `key_right_stick_strength` | Keyboard | 0.1 to 1 by 0.05 | 1 | |
+
+**A key** (`piney_controls::Keycap`) is written by its name, quoted: a
+letter `a` to `z`, a digit, a mark by its word (`minus`, `equal`,
+`bracketleft`, `bracketright`, `backslash`, `semicolon`, `quote`,
+`comma`, `period`, `slash`), or one of `space`, `enter`, `backspace`,
+`tab`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`,
+`pagedown`, `insert`, `delete`, `shift`, `control`. A key is the one
+with that printed on it in the player's layout (on AZERTY, `z` is the key
+marked Z). Escape, F1, F11 and `` ` `` are the game's own and cannot be
+bound. The mouse is not bound: the game uses it only for the console's
+scroll bar.
+
+The thirteen kept in the save's option block (the volumes, output, screen,
+vibration, `controller_type`, voice, `message_window`, `data_drain_movie`,
+`field_camera`, `map_mode`) default to what a new save holds, and a test
+holds them to it.
+
+**The file.** `name = value` lines, with `#` notes. A save's option is
+written as the number the save holds (as 0.1.0 wrote it, so an older
+piney still reads it), the port's own as `true`/`false` or a number.
+Reading takes the last line of each name it can read; a line it cannot
+read, or a name it does not know, gives nothing. A save's value is kept as
+written even outside its menu's list (a hand edit), but for an on/off
+option any number but 0 reads as on and is written back as 1; the
+port's own are put in range. Writing changes only the names asked for: the file is
+written back grouped under `# Display`, `# Sound`, `# Controls`,
+`# Keyboard` and `# Gameplay`, each other line as it was (a note after it too), and names
+piney does not know kept at the end. A setting reset is taken out of the
+file, so it takes its default.
+
+**Who writes it.** The game's Option menus (the thirteen, whenever a menu
+changes one), F11 and Alt+Enter (`fullscreen`), the game's window as it
+closes (`window_width` and `window_height`, when the player resized it out
+of fullscreen and not maximised), and the launcher's Settings page. A flag
+gives its setting a value for that run only, over the file's, and is
+never written back; so do the console's commands (`fullscreen`,
+`render_scale`, `hud_scale`, `vsync`, `fps_cap`, `deflicker`, each
+refusing a value out of range, and `settings`, which lists every setting
+as the run has it). `--voice` goes through the game's voice override,
+over the save's own as well. A headless run (`--shot`, `--webp`) reads no
+file: the defaults, under its flags.
+
+**The page.** A section per group of the table (Display, Sound, Controls,
+Keyboard, Gameplay), then the launcher's own: Saves and Updates, kept in
+`launcher.toml`. Each row is the label, its line in muted text and a
+control chosen by the kind (`Kind::control`): a switch for on and off,
+the choices side by side for two to four, a stepper for a longer list, a
+slider with its value for a range or a volume (a press or a drag on the
+track sets the step under it), or for a key the key in a box of the
+stepper's size with Clear beside it. A or a click on the box waits for a
+key ("Press a key", in the accent colour): the next key pressed is bound,
+Shift or Ctrl alone too; Escape, the pad's B, a click on another control or another
+page stops waiting; a key that cannot be bound says so and keeps waiting.
+A key already on another row swaps with it, and the notice says which
+row now has which key. Left and right change the row with the
+focus (on a key row they move between the box and Clear), A flips a switch or takes the next choice round, B goes back to the
+column; the column shows "Left / Right change" while the pad is in use.
+Each section's heading has Reset to defaults, which asks first and is
+greyed while the section is at its defaults. A section in the column
+(a click, or right or A on it) scrolls the page so its heading is at the
+top, as far as the page goes, and puts the focus on its first row. The
+section marked in the accent is the last whose heading has reached the
+top (Display while none has); the one jumped to stays marked while the
+page stays where the jump put it, since Gameplay, Saves and Updates
+cannot reach the top. The mark is worked out from the headings' places
+in the last frame (`section_at`, `jump_offset`). While a game runs the game's
+rows are dimmed and do not change (it keeps its own copy and writes the
+file); Saves and Updates still change.
+
+## Importing PCSX2 saves
+
+Three buttons open one chooser: **Import saves** on a Library row (that
+part's saves only, and a lone slot file taken as that part's), **Import
+saves** beside Play .hack// and **Import from PCSX2** in Settings > Saves
+(every part's). They are off while a game runs (it holds the card), while
+a build runs (it rewrites the discs whose tables name the save
+directories) and until a part is built and current.
+
+The chooser (`app/import.rs`) lists the PCSX2 cards found
+(`pcsx2::Search`), looked for afresh each time it opens:
+
+| system | PCSX2's own memcards folders |
+| --- | --- |
+| Windows | `%USERPROFILE%\Documents\PCSX2\memcards`, and in OneDrive's Documents (`%OneDrive%`, `%USERPROFILE%\OneDrive`) |
+| Linux | `$XDG_CONFIG_HOME/PCSX2/memcards`, `~/.config/PCSX2/memcards`, the Flatpak's `~/.var/app/net.pcsx2.PCSX2/config/PCSX2/memcards` |
+| macOS | `~/Library/Application Support/PCSX2/memcards` |
+
+and a portable PCSX2's: a folder whose name says PCSX2, holding `memcards`,
+in the program's folder or the one above it, in the home folder or its
+Downloads, Desktop, Games or Documents, and on Windows in the programs
+folders (`%ProgramFiles%`, `%ProgramFiles(x86)%`, `%LOCALAPPDATA%\Programs`).
+A card is a `.ps2` file or a folder (a folder card) in a memcards folder;
+each line says which parts' save directories it holds and how many saves
+each index marks used (`card::holds`), "No .hack saves", or "Cannot be
+read". In Desktop Mode two more lines open the system's dialog, one for a
+file (a `.ps2` card or a slot file) and one for a folder (a folder card or
+an exported `BASLUS-...DOTHACK`): the XDG portal picks either files or
+folders, not both. Game Mode has only the cards found.
+
+Choosing a source previews it (`card::preview`, nothing written): what it
+brings, and which of the save folder's saves it replaces, kept first in a
+`backup-<secs>` folder beside the save folder. A, or Import, runs
+`card::import` on a thread (a panic, such as a disc whose tables cannot be
+read, becomes its error); the result line says what came and the backup
+folder's name. The window does not close while it writes.
+
+The save directories are named by the discs' own tables (`mcDirName`), so
+the launcher registers the build's discs with the store whenever it reads
+the build (`Library::reload_build`, `store::use_disc`); without that the
+names would come from the tools' `work/`, which a player does not have
+(worklog 637). Only the parts built are recognised.
+
+## The game's window
+
+The game's window is winit's, 960 x 720 logical pixels unless the file
+gives another size. Fullscreen is borderless (`Fullscreen::Borderless`, on
+the monitor the window is on); F11 or Alt+Enter switches it and writes
+`fullscreen`. Neither key reaches the pad (Alt+Enter would be Cross). The
+pointer is hidden while fullscreen, unless the console, with its scroll
+bar, is open. The picture keeps its 4:3 shape in any window (piney-gs's
+presenter, black bars on the long sides). Escape still opens the quit
+prompt and does not leave fullscreen; the close button and the console
+work as in a window.
+
+**The save folder** is the memory card the game plays with, passed as
+`--card` to every game the launcher starts. By default it is
+`memcard/slot1` in the data folder; Change (a folder dialog) keeps another
+in `launcher.toml`. A change is checked first (`config::plan`): the new
+folder must be writable and not inside the old one or around it. When the
+old folder holds saves and the new one is empty, the player chooses to copy
+them over (the originals stay) or start empty; when both hold saves,
+nothing is copied or overwritten and the player chooses which folder the
+game uses. The card's own layout inside the folder is the game's.
+
+## The bug report
+
+"Copy bug report" puts these on the clipboard:
+
+- piney-apples's version (the release tag in CI builds) and
+  `piney-game build <commit>`;
+- the OS (`/etc/os-release`'s `PRETTY_NAME` where there is one);
+- the adapter a high-performance request gets, as piney-gs makes it;
+- each volume's boot file and state;
+- the save folder;
+- every gamepad as the log has it at connect, the one read marked
+  (Gamepads);
+- the newest game or build log's last 40 lines.
+
+The user's home folder is replaced by `~`, and the user name by `<user>`
+where it stands as a whole word of three letters or more. "Report on
+GitHub" opens the repository's new-issue page with the same text in its
+`body`, cut at 6,000 bytes. The program sends nothing itself.
+
+## The AppImage
+
+`piney-apples-<version>-x86_64.AppImage` is made by
+`crates/piney-launcher/appimage/build.sh` with appimagetool 1.9.1 and the
+type2 runtime 20251108 (both MIT, the AppImage project; release.yml checks
+their sha256). The AppDir holds the program (stripped), its `.desktop`
+file, the icon (drawn for the project, `piney-apples.svg` and a 256px PNG)
+and the licences, and nothing else. The release build (Ubuntu 22.04, libwebp
+static) needs only `libasound.so.2`, `libudev.so.1`, `libxkbcommon.so.0`,
+`libxkbcommon-x11.so.0`, `libgcc_s`, `libm` and `libc`, and opens the
+Vulkan loader, Wayland and the X11 libraries itself: all in SteamOS 3's
+base system, and none of them ones an AppImage should carry (glibc, the
+graphics loaders and drivers, the sound libraries). The AppImage is about
+17 MB.
+
+## Unknown
+
+- The PCSX2 folders were checked against fake homes, not against PCSX2
+  itself on each system: a real Windows install, a portable PCSX2, the
+  Flatpak and macOS have not been seen. A memcards folder moved in PCSX2's
+  own settings is not read from them.
+
+- F11 and Alt+Enter were pressed (XTEST) only in an X11 window, in a
+  nested KWin's Xwayland; on Wayland the switch ran from `--fullscreen`,
+  Game Mode and a replayed console `fullscreen off`, not from a key.
+- Fullscreen under gamescope on a Deck, on Windows and on macOS has not
+  been seen; only KWin (Wayland and Xwayland) has.
+- Whether GPUI's window shows on every Linux desktop the release reaches:
+  it was run on KDE Plasma under Wayland and XWayland only.
+- The AppImage and the pad navigation have not run on a Steam Deck: Game
+  Mode was imitated with `SteamGamepadUI=1` and the pad with a uinput
+  Xbox 360 pad. Whether Steam's default controller layout for a non-Steam
+  game sends the pad (rather than mouse and keys) is the Deck's to show.
+- The client-side frame on GNOME and on Windows has not been seen; macOS's
+  only has to build from source and has not been built here.
+- The Windows executable has not been run yet. CI's release workflow builds
+  it for `x86_64-pc-windows-msvc`; locally the launcher was checked against
+  `x86_64-pc-windows-gnu`, since the Linux machine has no MSVC SDK for the C
+  dependencies' build scripts.

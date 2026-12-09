@@ -1,0 +1,151 @@
+# piney-apples, the player's program, built for Windows (a zip) and Linux
+# (a tar.gz and an AppImage) and attached to a DRAFT release: the
+# maintainer reads it and publishes it by hand. A `v*` tag starts it, or a
+# run by hand naming the tag; the tag must be piney-launcher's version.
+# Linux is built on Ubuntu 22.04 so its glibc reaches older systems.
+# macOS has no build here: it builds from source (the README).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release's tag, such as v0.1.0 (publishing the draft creates it)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The version
+        shell: bash
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/piney-launcher/Cargo.toml | head -1)
+          if [ "${TAG#v}" != "$crate" ]; then
+            echo "the tag $TAG is not piney-launcher's version $crate" >&2
+            exit 1
+          fi
+          echo "VER=${TAG#v}" >> "$GITHUB_ENV"
+          echo "PINEY_RELEASE=${TAG#v}" >> "$GITHUB_ENV"
+
+      # Headers to build against; at run time these are the system's own
+      # graphics, font, input and sound libraries (the README lists them).
+      - name: Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libudev-dev libfontconfig-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libwayland-dev libvulkan-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # libwebp (the game's recordings) built in, not taken from the system.
+      - name: Build
+        env:
+          LIBWEBP_SYS_STATIC: "1"
+        run: cargo build --release --locked -p piney-launcher --target ${{ matrix.target }}
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dir="piney-apples-$VER"
+          mkdir -p "$dir/licenses"
+          cp "target/${{ matrix.target }}/release/piney-apples" "$dir/"
+          strip "$dir/piney-apples"
+          cp LICENSE-MIT LICENSE-APACHE "$dir/licenses/"
+          cp crates/piney-launcher/assets/fonts/OFL.txt "$dir/licenses/FiraSans-OFL.txt"
+          tar -czf "piney-apples-$VER-${{ matrix.platform }}.tar.gz" "$dir"
+
+      # The AppImage: the program, its .desktop file and icon only; glibc,
+      # the graphics and sound libraries and the drivers are the system's.
+      # appimagetool 1.9.1 and the type2 runtime 20251108 (MIT, the AppImage
+      # project), checked by their sha256.
+      - name: AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p appimage-tools
+          curl -sSfL -o appimage-tools/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -sSfL -o appimage-tools/runtime \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimage-tools/appimagetool" | sha256sum -c -
+          echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  appimage-tools/runtime" | sha256sum -c -
+          chmod +x appimage-tools/appimagetool
+          bash crates/piney-launcher/appimage/build.sh "target/${{ matrix.target }}/release/piney-apples" "$VER" . \
+            appimage-tools/appimagetool appimage-tools/runtime
+          test -x "piney-apples-$VER-x86_64.AppImage"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "piney-apples-$env:VER"
+          New-Item -ItemType Directory -Path "$dir/licenses" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/piney-apples.exe" "$dir/"
+          Copy-Item LICENSE-MIT, LICENSE-APACHE "$dir/licenses/"
+          Copy-Item crates/piney-launcher/assets/fonts/OFL.txt "$dir/licenses/FiraSans-OFL.txt"
+          Compress-Archive -Path $dir -DestinationPath "piney-apples-$env:VER-${{ matrix.platform }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            piney-apples-*-${{ matrix.platform }}.*
+            piney-apples-*-x86_64.AppImage
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/release-notes.md
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # A draft only: nothing is published until the maintainer does it.
+      - name: Attach to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls dist
+          test "$(ls dist | wc -l)" -eq 3
+          sed "s/VERSION/${TAG#v}/g" .github/release-notes.md > notes.md
+          if draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null); then
+            if [ "$draft" != "true" ]; then
+              echo "$TAG is already published; its assets are left alone" >&2
+              exit 1
+            fi
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" --title "piney apples $TAG" \
+              --notes-file notes.md
+          fi

@@ -1,0 +1,14 @@
+# The Switch toolchain fetched by port/switch/toolchain.sh (devkitPro's
+# libraries, Docker layers, elf2nro / nacptool built here).
+toolchain/
+
+# Build output.
+port/switch/build/
+piney_apples/target/
+
+# The game disc and anything extracted from it.
+disc/
+*.iso
+
+# macOS folder metadata.
+.DS_Store

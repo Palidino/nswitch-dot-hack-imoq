@@ -1,0 +1,68 @@
+[package]
+name = "piney-game"
+version = "0.1.0"
+description = "The game, run from the disc: modes stepped on the game's own frame clock, pad input as ccPad reads it, frames drawn by piney-gs."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The game is a library (its `run`, the program) for piney-apples's game
+# mode, and a binary for developers. Its docs were never doc tests.
+[lib]
+doctest = false
+
+[[bin]]
+name = "piney-game"
+path = "src/main.rs"
+required-features = ["window"]
+
+[dependencies]
+piney-audio = { path = "../piney-audio", default-features = false }
+piney-data.workspace = true
+piney-events.workspace = true
+piney-demo = { path = "../piney-demo" }
+piney-desktop.workspace = true
+piney-event = { path = "../piney-event" }
+piney-fieldui = { path = "../piney-fieldui" }
+piney-battle = { path = "../piney-battle" }
+piney-build = { path = "../piney-build", optional = true }
+piney-codex = { path = "../piney-codex" }
+piney-effect = { path = "../piney-effect" }
+piney-draw.workspace = true
+piney-gs = { path = "../piney-gs", default-features = false }
+piney-input.workspace = true
+piney-mpeg.workspace = true
+piney-stream.workspace = true
+piney-toppage.workspace = true
+piney-world.workspace = true
+glam.workspace = true
+wgpu = { version = "30.0.1", optional = true }
+winit = { version = "0.30.13", optional = true, default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
+pollster = { version = "1.0.1", optional = true }
+piney-controls = { workspace = true, optional = true }
+webp-animation = { version = "0.10.0", optional = true }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+piney-build = { path = "../piney-build" }
+
+[features]
+# The desktop program: the window (winit, wgpu through piney-gs), cpal sound,
+# the pads and keyboard (piney-controls), the settings file, the console and
+# --shot/--webp. Off, the crate is the game's modes and its Session, stepped
+# by another runner (the Vita's vita-step, which draws with vitaGL).
+default = ["window"]
+window = [
+    "dep:wgpu",
+    "dep:winit",
+    "dep:pollster",
+    "dep:webp-animation",
+    "dep:piney-controls",
+    "dep:piney-build",
+    "piney-gs/gpu",
+    "piney-audio/output",
+]
+
+[lints]
+workspace = true

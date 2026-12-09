@@ -1,0 +1,133 @@
+# nswitch-dot-hack-imoq
+
+A native Nintendo Switch homebrew port of **.hack//Infection** (PS2, 2002),
+played from your own copy of the game, built as an **NRO** for the
+homebrew menu.
+
+There is no emulation here. The game runs on
+[piney apples](https://github.com/Toyz/piney_apples), a Rust rewrite of the
+.hack games' engine that plays the original disc. This is the
+[Vita port](https://github.com/Palidino/dot_hack_imoq) moved to the Switch: the same engine
+and the same GPU drawing code (its desktop OpenGL path), with the console
+around it rewritten for libnx. No game data ships with it: the game is read
+from your disc image at run time.
+
+## Status
+
+Early and in progress. Running on a real console: the logos, the opening
+movie, the title and into the game, with sound and both sticks. Most of
+what follows comes over from the Vita port, where it is checked further:
+
+- The game's `Session` stepped on one core while another batches and draws
+  the frame before; movies decoded on a third, with a helper
+- OpenGL through devkitPro's Mesa (compatibility profile): fixed-function
+  GL for the 2D and effects, GLSL 1.20 shaders for models, shadows and
+  movies
+- Sound: the PS2 mixer rendered on its own core into audout (48 kHz stereo)
+- Widescreen in The World and in the game's own 3D cutscenes, as on the
+  Vita
+
+Not done yet:
+
+- Much of the game has not been played on the Switch: saving and loading,
+  the fields, frame rates in busier scenes
+- Docked play is drawn at 720p, scaled up
+- Long cutscene shadows show only in pieces (on the Vita too)
+
+If something goes wrong, `sdmc:/switch/dothack/log.txt` and `watch.txt`
+say how far it got and which thread stopped.
+
+## What you need
+
+- A Switch that runs homebrew (Atmosphère) with the homebrew menu
+- A disc image (`.iso`) of the North American **.hack//Infection**
+  (SLUS-20267), dumped from a disc you own. It is about 2.6 GB, so it fits
+  on a FAT32 card.
+- About 2.7 GB free on the SD card
+
+## Building
+
+The build runs on macOS (Apple Silicon); Linux should work with
+`DEVKITPRO` pointed at a devkitPro install.
+
+1. Install [Rust](https://rustup.rs/) with the nightly toolchain and its
+   source: `rustup toolchain install nightly --component rust-src`.
+2. Install `ffmpeg`, `llvm` and `lz4` with Homebrew.
+3. Fetch the Switch toolchain into `toolchain/` (devkitPro's libnx, newlib
+   and Mesa from devkitPro's public Docker image, no Docker or sudo
+   needed; and `elf2nro` / `nacptool` built from
+   [switch-tools](https://github.com/switchbrew/switch-tools)):
+
+   ```sh
+   sh port/switch/toolchain.sh
+   ```
+
+   With devkitPro installed the usual way, set `DEVKITPRO=/opt/devkitpro`
+   instead (`elf2nro` and `nacptool` are still taken from `toolchain/bin`).
+4. Build:
+
+   ```sh
+   sh port/switch/build.sh
+   ```
+
+   This writes `port/switch/build/dothack-infection.nro`. It contains
+   nothing from the game.
+
+## Installing
+
+1. Copy `dothack-infection.nro` to `sdmc:/switch/dothack/`.
+2. Copy your disc image to `sdmc:/switch/dothack/infection.iso`.
+3. Start **.hack//Infection** from the homebrew menu. Launch the menu over
+   a game (hold R while starting one) rather than from the album: an applet
+   gets far less memory than a game's slot.
+
+The first start takes longer: the game makes the data it needs from your
+disc image (its event scripts and tables, in `sdmc:/switch/dothack/piney/`).
+Saves go in `sdmc:/switch/dothack/card/`.
+
+## Controls
+
+The PS2's buttons by position: B (bottom) is Cross, A Circle, Y Square,
+X Triangle; L and R are L1 and R1, ZL and ZR L2 and R2, the stick clicks
+L3 and R3; + is Start and − Select. Both sticks, the D-pad. The sticks'
+round range is stretched to the PS2's square one, so a full diagonal runs.
+
+Hold **L + R + − + +** to quit (or HOME, then close).
+
+To play The World in 4:3 instead of widescreen, create an empty file named
+`sdmc:/switch/dothack/narrow`. The Vita's other flag files (`bench`, `town`,
+`field`, `opening`, `shot`, ...) work the same under `sdmc:/switch/dothack/`;
+see `docs/switch.md`.
+
+## Repository layout
+
+- `piney_apples/`: the game engine (a copy of vita-dothack's fork of
+  [piney apples](https://github.com/Toyz/piney_apples)). The Switch runner
+  is its crate `crates/switch-step`; `crates/vita-step` is the Vita's.
+- `port/switch/`: the build and toolchain scripts, the Rust target
+  (`aarch64-nintendo-horizon.json`), its linker script, the patched `libc`
+  crate and the art
+- `docs/switch.md`: how the port fits together and what was learned
+
+## Credits
+
+- [piney apples](https://github.com/Toyz/piney_apples) by Toyz: the engine
+  this port runs
+- [devkitPro](https://devkitpro.org/) and [switchbrew](https://switchbrew.org/):
+  devkitA64, libnx, the Switch's Mesa and switch-tools
+- [bevy-horizon](https://github.com/JohnUzoka/bevy-horizon) (Apache-2.0 /
+  MIT): the way to run Rust's std on libnx (the target layout, the
+  thread-pointer and thread hooks) and the `libc` patch for devkitA64's
+  newlib, which `port/switch/patches/libc` carries
+- The Switch homebrew scene behind Atmosphère and the homebrew menu
+
+.hack//Infection is © CyberConnect2 and Bandai Namco. This project is not
+affiliated with or endorsed by them, and contains none of the game's data.
+
+## License
+
+This repository's own files (everything outside `piney_apples/` and
+`port/switch/patches/`) are released into the public domain under the
+[Unlicense](LICENSE). piney apples (`piney_apples/`) is licensed under MIT
+OR Apache-2.0; the patched `libc` crate under MIT OR Apache-2.0, as
+upstream.

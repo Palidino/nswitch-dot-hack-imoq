@@ -1,0 +1,31 @@
+[package]
+name = "piney-desktop"
+version = "0.1.0"
+description = "The ALTIMIT desktop of .hack//Infection as a state machine: pad in, piney-draw frame out, content read from the disc."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+piney-data.workspace = true
+piney-events.workspace = true
+piney-draw.workspace = true
+piney-input.workspace = true
+# The GPU renderer's model geometry (`convert::mmat`), without wgpu.
+piney-gs = { path = "../piney-gs", default-features = false }
+glam.workspace = true
+# Fast hashing for the batch's per-mesh keys and the asset maps (SipHash
+# was a third of the Vita's batch in a field). Already in the tree through
+# hashbrown.
+foldhash = "0.2"
+
+[features]
+# Records ccAnm calls for tools/test_desktop_rs.py (see anm::trace).
+trace = []
+
+[[example]]
+name = "desktop_probe"
+required-features = ["trace"]
+
+[lints]
+workspace = true

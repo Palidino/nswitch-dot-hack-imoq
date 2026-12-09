@@ -1,0 +1,30 @@
+[target.armv7-sony-vita-newlibeabihf]
+linker = "arm-vita-eabi-gcc"
+rustflags = [
+  "-C", "link-arg=-Wl,-q",
+  # Room between the code and data segments for what vita-elf-create
+  # appends to the code ("Cannot allocate N bytes for SCE data at end of
+  # segment 0" when the code happens to end just below a 64 KB line).
+  "-C", "link-arg=-Wl,--defsym,__sce_headroom=0x2000",
+  "-C", "link-arg=-lvitaGL",
+  "-C", "link-arg=-lvitashark",
+  "-C", "link-arg=-lSceShaccCgExt",
+  "-C", "link-arg=-lmathneon",
+  "-C", "link-arg=-ltaihen_stub",
+  "-C", "link-arg=-lSceAppMgr_stub",
+  "-C", "link-arg=-lSceAppUtil_stub",
+  "-C", "link-arg=-lSceAudio_stub",
+  "-C", "link-arg=-lSceCtrl_stub",
+  "-C", "link-arg=-lSceCommonDialog_stub",
+  "-C", "link-arg=-lSceDisplay_stub",
+  "-C", "link-arg=-lSceGxm_stub",
+  "-C", "link-arg=-lSceKernelDmacMgr_stub",
+  "-C", "link-arg=-lSceShaccCg_stub",
+  "-C", "link-arg=-lSceSysmodule_stub",
+  "-C", "link-arg=-lSceTouch_stub",
+  "-C", "link-arg=-lScePower_stub",
+  "-C", "link-arg=-lSceKernelThreadMgr_stub",
+  "-C", "link-arg=-lSceIofilemgr_stub",
+  "-C", "link-arg=-lstdc++",
+  "-C", "link-arg=-lm",
+]

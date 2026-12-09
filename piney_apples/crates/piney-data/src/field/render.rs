@@ -1,0 +1,616 @@
+//! How the game draws a field (`docs/engine/field.md`, Drawing), from
+//! `WORLD::DrawMesh` (`INF gcmn.prg:0x005a8570`), as `tools/field.py`'s render
+//! section models it: the ground tile per chip ([`Field::tile`], z and RGB
+//! rewritten by `SetMESH2` from the height cells), ground cover
+//! ([`Field::cover_mesh`]), `WORLD::GetHeight` ([`Field::get_height`]) and the
+//! background's distant light ([`Light`], [`object_colours`]). The VU0 macro
+//! code it uses is modelled with the FPU's rules ([`ee`]), an inference; the
+//! rest is the EE's own arithmetic, checked bit for bit by `tools/test_field.py`.
+
+use super::ee::{self, bits};
+use super::{CHIPS, Cover, Field, MAP, MeshCell, Tables};
+use crate::ccs::{self, Ccs};
+use crate::vu0::{
+    M4, UNIT, V4, apply, cross, dot, normalize, rot_matrix, rot_matrix_x, rot_matrix_y, rot_matrix_z, vadd, vdiv,
+    vscale, vsub,
+};
+use crate::{Bytes, Result, format_err};
+
+const ONE: u32 = bits(1.0);
+const MINUS_ONE: u32 = bits(-1.0);
+const CELL: u32 = bits(600.0);
+const CHIP: u32 = bits(1200.0);
+/// A model's s16 positions are value * 4096 / vertexScale.
+const FIXED_ONE: u32 = bits(4096.0);
+/// `WORLD::GetHeight`'s segment runs from z 2,500 down to -1,200; a hidden
+/// chip answers -500 and a miss -1.
+const RAY_TOP: u32 = bits(2500.0);
+const RAY_BOTTOM: u32 = bits(-1200.0);
+const HIDDEN_HEIGHT: u32 = bits(-500.0);
+/// Its two triangles per cell in cell-local x, y (gcmn 0x00658a30): the
+/// corners take the heights of cells (0, 1), (0, 0), (1, 1) and (1, 0),
+/// (1, 1), (0, 0) of the cell.
+const TRIANGLES: [[(u32, u32, i32, i32); 3]; 2] =
+    [[(0, CELL, 0, 1), (0, 0, 0, 0), (CELL, CELL, 1, 1)], [(CELL, 0, 1, 0), (CELL, CELL, 1, 1), (0, 0, 0, 0)]];
+/// `collisionLP` lets a point lie this far outside an edge.
+const EDGE_SLACK: u32 = 0xba83_126f;
+/// `lightVector` (main 0x002fb100).
+const LIGHT_VECTOR: V4 = [0, 0, MINUS_ONE, 0];
+/// `col255to1Vector` (main 0x002f7370): 1/255.
+const COL255: u32 = 0x3b80_8081;
+/// `FIELD`'s constructor starts every colour at 128.
+const BASE_COLOUR: u32 = bits(128.0);
+const COLOUR_MAX: u32 = bits(255.0);
+/// A model's s8 normals are value * 64.
+const NORMAL_UNIT: u32 = bits(64.0);
+const SIX: u32 = bits(6.0);
+const DEG180: u32 = bits(180.0);
+const PI: u32 = 0x4049_0fdb;
+/// `FCOVER::SetPosition`: a cover's offset by quadrant, and its z.
+const COVER_OFFSET: u32 = bits(300.0);
+const COVER_Z: u32 = bits(2.5);
+
+/// The distances `DrawMesh` draws by (from the player, in world units): the
+/// ground tiles within 8,400, covers within 7,200; both at full alpha to
+/// 6,700, then (7,200 - d) / 500.
+pub const TILE_RANGE: f32 = 8400.0;
+pub const COVER_RANGE: f32 = 7200.0;
+pub const FADE_FROM: f32 = 6700.0;
+/// The chips `DrawMesh` draws around the player's: -6..5 each way.
+pub const DRAWN_CHIPS: i32 = 6;
+/// The field's size: a torus of 80 cells.
+pub const WORLD_SIZE: f32 = 48_000.0;
+
+// the ground ------------------------------------------------------------------
+
+/// The unnormalised normal `InitQuad` and `GetHeight` compute with the
+/// FPU's mula/msub (each product rounded first) for corners a, b, c.
+fn triangle_normal(a: [u32; 3], b: [u32; 3], c: [u32; 3]) -> [u32; 3] {
+    let (f9, f8) = (ee::sub(b[1], a[1]), ee::sub(c[2], b[2]));
+    let (f2, f5) = (ee::sub(b[2], a[2]), ee::sub(c[1], b[1]));
+    let nx = ee::sub(ee::mul(f9, f8), ee::mul(f2, f5));
+    let (f4, f1) = (ee::sub(c[0], b[0]), ee::sub(b[0], a[0]));
+    let ny = ee::sub(ee::mul(f2, f4), ee::mul(f1, f8));
+    let nz = ee::sub(ee::mul(f1, f5), ee::mul(f9, f4));
+    [nx, ny, nz]
+}
+
+/// `collisionLP` (main 0x00152ee0): where segment p0-p1 meets triangle a, b,
+/// c with normal n. p0 must be on n's side, p1 not; each edge test lets the
+/// point lie 0.001 outside.
+fn collision_lp(p0: V4, p1: V4, a: V4, b: V4, c: V4, n: V4) -> Option<V4> {
+    let d = normalize(vsub(p1, p0));
+    let k = ee::mul(MINUS_ONE, dot(n, a));
+    let s0 = ee::add(k, dot(n, p0));
+    let s1 = ee::add(k, dot(n, p1));
+    if ee::lt(s0, 0) || !ee::le(s1, 0) {
+        return None;
+    }
+    let nd = dot(n, d);
+    if ee::cmp(0, nd).is_eq() {
+        return None;
+    }
+    for (e0, e1) in [(b, a), (c, b), (a, c)] {
+        let side = cross(vsub(e0, e1), d);
+        let to = normalize(vsub(p0, e1));
+        if ee::lt(dot(side, to), EDGE_SLACK) {
+            return None;
+        }
+    }
+    let v = vdiv(vscale(d, ee::mul(MINUS_ONE, s0)), nd);
+    let hit = vadd(p0, v);
+    Some([hit[0], hit[1], hit[2], ONE])
+}
+
+/// `FIELD::GetHeight` (0x005adb80): `map[x][y]`, wrapping 80 down to 0 and -1
+/// up to 78 (the game adds 79). Only once: a place further out reads past
+/// the map in the game (`FIREFLY2::SetBasePosition2` can ask at one when
+/// the camera's turn is far outside -pi..pi); 0 here.
+pub(super) fn cell_height(map: &[u32], x: i32, y: i32) -> u32 {
+    let w = |v: i32| {
+        let v = if v >= MAP as i32 { v - MAP as i32 } else { v };
+        if v < 0 { v + MAP as i32 - 1 } else { v }
+    };
+    let i = i64::from(w(x)) * MAP as i64 + i64::from(w(y));
+    usize::try_from(i).ok().and_then(|i| map.get(i)).copied().unwrap_or(0)
+}
+
+/// fmod(x, m) as the game gets it, through double and back: exact, and a
+/// float again for a float x and m = 600.
+fn fmod(x: u32, m: u32) -> u32 {
+    let v = f64::from(f32::from_bits(x));
+    let r = v % f64::from(f32::from_bits(m));
+    let out = (r as f32).to_bits();
+    debug_assert_eq!(f64::from(f32::from_bits(out)), r);
+    // exponent 0 is zero on the EE
+    if out & 0x7f80_0000 == 0 { out & 0x8000_0000 } else { out }
+}
+
+/// `WORLD::GetHeight` (gcmn 0x005aa520) over heights `map` and hidden chips
+/// `check3`, as float bits: a segment from z 2,500 to -1,200 cast at the
+/// point's offset in its 600-unit cell against the cell's two triangles;
+/// -500 on a hidden chip, -1 if both miss.
+pub(super) fn get_height(map: &[u32], check3: &[u8], x: u32, y: u32) -> u32 {
+    let cx = ee::to_int(ee::div(x, CELL));
+    let cy = ee::to_int(ee::div(y, CELL));
+    let chip = (cx / 2) as isize * CHIPS as isize + (cy / 2) as isize;
+    if usize::try_from(chip).ok().and_then(|c| check3.get(c)) == Some(&1) {
+        return HIDDEN_HEIGHT;
+    }
+    let (fx, fy) = (fmod(x, CELL), fmod(y, CELL));
+    for tri in TRIANGLES {
+        let [a, b, c] = tri.map(|(tx, ty, dx, dy)| [tx, ty, cell_height(map, cx + dx, cy + dy), ONE]);
+        let [nx, ny, nz] = triangle_normal([a[0], a[1], a[2]], [b[0], b[1], b[2]], [c[0], c[1], c[2]]);
+        let n = normalize([nx, ny, nz, 0]);
+        let p0 = [fx, fy, RAY_TOP, 0];
+        let p1 = [fx, fy, RAY_BOTTOM, 0];
+        if let Some(hit) = collision_lp(p0, p1, a, b, c, n) {
+            return hit[2];
+        }
+    }
+    MINUS_ONE
+}
+
+/// A height as the s16 `SetMESH2` and `SetSmallMESH` store:
+/// fptosi(4096 * (h / vertexScale)), low 16 bits.
+fn fixed(h: u32, scale: u32) -> i16 {
+    ee::to_int(ee::mul(FIXED_ONE, ee::div(h, scale))) as i16
+}
+
+/// fptoui into a byte.
+fn colour_byte(v: u32) -> u8 {
+    ee::to_int(v) as u8
+}
+
+/// A field's light: the background row's `LGT_` distant light as the
+/// background animation's frame 0 sets it (`F_DistantLight`: rotation in
+/// degrees, a packed colour, intensity 1) and its `F_Ambient` colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Light {
+    /// `F_Ambient`, packed 0x..BBGGRR.
+    pub ambient: u32,
+    /// The light's rotation in degrees, as float bits.
+    pub rotation: [u32; 3],
+    /// Packed 0x00BBGGRR.
+    pub colour: u32,
+}
+
+/// Anime chunk records.
+const TOP: u32 = 0xff01;
+const F_AMBIENT: u32 = 0x0601;
+const F_DISTANT_LIGHT: u32 = 0x0603;
+/// `F_DistantLight` flag for an intensity word.
+const INTENSITY: u32 = 0x20;
+
+impl Light {
+    /// `ccAnm::GetAmbient` (main 0x001528e0): each byte / 255.
+    pub fn ambient_rgb(&self) -> [u32; 3] {
+        std::array::from_fn(|i| ee::div(ee::from_int(((self.ambient >> (8 * i)) & 0xff) as i32), COLOUR_MAX))
+    }
+
+    /// `ccSetColor` (main 0x00138b60) with intensity 1: each byte times 1/255.
+    pub fn colour_rgb(&self) -> [u32; 3] {
+        std::array::from_fn(|i| ee::mul(ee::from_int(((self.colour >> (8 * i)) & 0xff) as i32), COL255))
+    }
+
+    /// `ccDistantLight::GetDirc`: lightVector through the light's matrix,
+    /// `sceVu0RotMatrix` of the rotation in radians (`DecodeF_DistantLight`:
+    /// degrees * pi / 180).
+    pub fn dirc(&self) -> [u32; 4] {
+        apply(&self.matrix(), LIGHT_VECTOR)
+    }
+
+    /// The light's matrix: `sceVu0RotMatrix` of the rotation in radians.
+    pub fn matrix(&self) -> M4 {
+        let [x, y, z] = self.rotation.map(|d| ee::div(ee::mul(PI, d), DEG180));
+        rot_matrix(&UNIT, [x, y, z, 0])
+    }
+
+    /// The direction `Lambert` (gcmn 0x005af2d0) lights along: lightVector
+    /// rotated by Rz * Ry * Rx of [`Light::dirc`]'s components taken as
+    /// angles - the game's own reading of its direction vector - and
+    /// normalised.
+    pub fn direction(&self) -> [u32; 4] {
+        let [x, y, z, _] = self.dirc();
+        let m = rot_matrix_z(&rot_matrix_y(&rot_matrix_x(&UNIT, x), y), z);
+        normalize(apply(&m, LIGHT_VECTOR))
+    }
+
+    /// Frame 0 of Anime `anime` in c: its `F_Ambient` and the
+    /// `F_DistantLight` of object `light`.
+    pub fn from_anime(c: &Ccs, anime: &str, light: &str) -> Result<Light> {
+        let d = &c.data;
+        let name = |i: u32| c.objects.get(i as usize).map(|o| o.name.as_str());
+        for ch in c.walk().chunks {
+            if ch.kind == ccs::FRAME {
+                break;
+            }
+            if ch.kind != ccs::ANIME || name(d.u32_at(ch.payload())?) != Some(anime) {
+                continue;
+            }
+            let words = d.u32_at(ch.payload() + 8)? as usize;
+            let (mut q, end) = (ch.payload() + 12, ch.payload() + 12 + 4 * words);
+            let (mut ambient, mut found) = (None, None);
+            while q < end {
+                let kind = d.u32_at(q)? & 0xffff;
+                let n = d.u32_at(q + 4)? as usize;
+                let w = |i: usize| d.u32_at(q + 8 + 4 * i);
+                match kind {
+                    TOP if w(0)? != 0 => break,
+                    F_AMBIENT => ambient = Some(w(0)?),
+                    F_DISTANT_LIGHT if name(w(0)?) == Some(light) => {
+                        if w(1)? & INTENSITY != 0 {
+                            return format_err(format!("{light}: an intensity other than 1 is not modelled"));
+                        }
+                        found = Some(([w(2)?, w(3)?, w(4)?], w(5)?));
+                    }
+                    _ => {}
+                }
+                q += 8 + 4 * n;
+            }
+            let (Some(ambient), Some((rotation, colour))) = (ambient, found) else {
+                return format_err(format!("{anime}: no frame-0 ambient or light {light}"));
+            };
+            if colour >> 24 != 0 {
+                return format_err(format!("{light}: an HSV colour is not modelled"));
+            }
+            return Ok(Light { ambient, rotation, colour });
+        }
+        format_err(format!("no Anime chunk {anime}"))
+    }
+}
+
+/// `Lambert`'s colour: each channel colour * (ambient + max(0, -n.L) *
+/// light colour), clamped to 0-255.
+fn lambert(direction: V4, n: V4, colour: [u32; 3], ambient: [u32; 3], light: [u32; 3]) -> [u32; 3] {
+    let dot = ee::mul(dot(n, direction), MINUS_ONE);
+    let dot = if ee::lt(dot, 0) { 0 } else { dot };
+    std::array::from_fn(|i| {
+        let v = ee::mul(colour[i], ee::add(ambient[i], ee::mul(dot, light[i])));
+        if ee::lt(v, 0) {
+            0
+        } else if !ee::le(v, COLOUR_MAX) {
+            COLOUR_MAX
+        } else {
+            v
+        }
+    })
+}
+
+/// What `CalcObjectVertexColor` (gcmn 0x005a4560) does to each vertex of a
+/// rigid model of the field's object clumps in `WORLD::Init`: its RGB lit
+/// like the ground, from its own bytes and its s8 normal / 64, back to bytes
+/// by fptosi; alpha kept. A clump listed twice in the tables is lit twice.
+pub fn object_colours(normals: &[[u8; 4]], colours: &[[u8; 4]], light: &Light) -> Vec<[u8; 4]> {
+    let direction = light.direction();
+    let (amb, lc) = (light.ambient_rgb(), light.colour_rgb());
+    normals
+        .iter()
+        .zip(colours)
+        .map(|(n, c)| {
+            let nf: V4 =
+                std::array::from_fn(
+                    |i| {
+                        if i < 3 { ee::div(ee::from_int(i32::from(n[i] as i8)), NORMAL_UNIT) } else { 0 }
+                    },
+                );
+            let lit = lambert(direction, nf, std::array::from_fn(|i| ee::from_int(i32::from(c[i]))), amb, lc);
+            [ee::to_int(lit[0]) as u8, ee::to_int(lit[1]) as u8, ee::to_int(lit[2]) as u8, c[3]]
+        })
+        .collect()
+}
+
+/// A ground tile as `FIELD_MESH::RelocateMesh` (0x005b0aa0) and `SetMESH2`
+/// leave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub chip: [u32; 2],
+    /// Not on a hidden chip (`FIELD_MESH.dispSW`).
+    pub visible: bool,
+    /// The translation it is drawn at: the chip's centre (float bits; z 0).
+    pub pos: [u32; 3],
+    /// (vertex, s16 z) for each vertex `SetMESH2` rewrites.
+    pub z: Vec<(u8, i16)>,
+    /// (vertex, RGB) likewise, when colours were given.
+    pub colours: Vec<(u8, [u8; 3])>,
+}
+
+/// A cover tile as `WORLD::SetCover` sets it up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoverMesh {
+    /// A `SmallMeshName` model.
+    pub mesh: &'static str,
+    /// Its translation: the chip's centre plus the quadrant's offset
+    /// (float bits), as `DrawMesh` adds them.
+    pub pos: [u32; 3],
+    pub z: Vec<(u8, i16)>,
+    pub colours: Vec<(u8, [u8; 3])>,
+}
+
+fn cell_colour(colours: &[[u32; 3]], x: i32, y: i32) -> [u32; 3] {
+    colours[x.rem_euclid(MAP as i32) as usize * MAP + y.rem_euclid(MAP as i32) as usize]
+}
+
+/// `WORLD::GetHeight` at world (x, y) before `Generate` has made the
+/// heights: `FIELD`'s constructor leaves the height map and the hidden
+/// chips as the heap had them, taken here as a fresh heap's zeros.
+pub fn blank_height(x: u32, y: u32) -> u32 {
+    static MAP_ZERO: [u32; 6400] = [0; 6400];
+    static HIDDEN_ZERO: [u8; 1600] = [0; 1600];
+    get_height(&MAP_ZERO, &HIDDEN_ZERO, x, y)
+}
+
+impl Field {
+    /// `WORLD::GetHeight` at world (x, y) (float bits) over the final
+    /// heights. The objects' z is the same query made as each was placed.
+    pub fn get_height(&self, x: u32, y: u32) -> u32 {
+        get_height(&self.map, &self.check3, x, y)
+    }
+
+    /// `FIELD::InitQuad`'s two normalised face normals per quad `[x][y]`:
+    /// face 0 of corners (x, y+1), (x, y), (x+1, y+1), face 1 of (x+1, y),
+    /// (x+1, y+1), (x, y+1).
+    fn quad_faces(&self) -> Vec<[V4; 2]> {
+        let h = |x: i32, y: i32| cell_height(&self.map, x, y);
+        let mut out = Vec::with_capacity(MAP * MAP);
+        for x in 0..MAP as i32 {
+            for y in 0..MAP as i32 {
+                let (px, px1) = (ee::mul(CELL, ee::from_int(x)), ee::mul(CELL, ee::from_int(x + 1)));
+                let (py, py1) = (ee::mul(CELL, ee::from_int(y)), ee::mul(CELL, ee::from_int(y + 1)));
+                let (p0, p1) = ([px, py, h(x, y)], [px1, py, h(x + 1, y)]);
+                let (p2, p3) = ([px, py1, h(x, y + 1)], [px1, py1, h(x + 1, y + 1)]);
+                let n0 = triangle_normal(p2, p0, p3);
+                let n1 = triangle_normal(p1, p3, p2);
+                out.push([normalize([n0[0], n0[1], n0[2], ONE]), normalize([n1[0], n1[1], n1[2], ONE])]);
+            }
+        }
+        out
+    }
+
+    /// `FIELD::CalcQuadVertexNormal` (0x005aea20): per vertex `[x][y]` (x-major)
+    /// the normalised mean of six faces - both of quads (x, y) and (x-1, y-1),
+    /// face 1 of (x-1, y) and face 0 of (x+1, y-1), the game's choice where
+    /// (x, y-1) would be the neighbour. Float bits.
+    pub fn vertex_normals(&self) -> Vec<[u32; 4]> {
+        let faces = self.quad_faces();
+        let q = |x: i32, y: i32| faces[x.rem_euclid(MAP as i32) as usize * MAP + y.rem_euclid(MAP as i32) as usize];
+        let mut out = Vec::with_capacity(MAP * MAP);
+        for x in 0..MAP as i32 {
+            for y in 0..MAP as i32 {
+                let mut s = vadd(q(x, y)[0], q(x, y)[1]);
+                s = vadd(s, q(x - 1, y - 1)[0]);
+                s = vadd(s, q(x - 1, y - 1)[1]);
+                s = vadd(s, q(x - 1, y)[1]);
+                s = vadd(s, q(x + 1, y - 1)[0]);
+                out.push(normalize(vdiv(s, SIX)));
+            }
+        }
+        out
+    }
+
+    /// `FIELD::CalcVertexColor` (0x005aed50) as `WORLD::Generate` runs it
+    /// after the objects: `FIELD.color[x][y]` (x-major, RGB float bits, from
+    /// 128) lit by the light at each vertex normal.
+    pub fn vertex_colours(&self, light: &Light) -> Vec<[u32; 3]> {
+        let direction = light.direction();
+        let (amb, lc) = (light.ambient_rgb(), light.colour_rgb());
+        self.vertex_normals().into_iter().map(|n| lambert(direction, n, [BASE_COLOUR; 3], amb, lc)).collect()
+    }
+
+    fn rewrite(&self, cells: &[MeshCell], x: i32, y: i32, scale: u32) -> Vec<(u8, i16)> {
+        cells
+            .iter()
+            .map(|&(k, dx, dy)| (k, fixed(cell_height(&self.map, x + i32::from(dx), y + i32::from(dy)), scale)))
+            .collect()
+    }
+
+    fn recolour(cells: &[MeshCell], x: i32, y: i32, colours: Option<&[[u32; 3]]>) -> Vec<(u8, [u8; 3])> {
+        let Some(colours) = colours else { return Vec::new() };
+        cells
+            .iter()
+            .map(|&(k, dx, dy)| (k, cell_colour(colours, x + i32::from(dx), y + i32::from(dy)).map(colour_byte)))
+            .collect()
+    }
+
+    /// The ground tile of chip (mx, my), for a template of vertexScale
+    /// `scale` (float bits; 600 for every field type's), with the colours of
+    /// [`Field::vertex_colours`] when given.
+    pub fn tile(&self, t: &Tables, mx: u32, my: u32, scale: u32, colours: Option<&[[u32; 3]]>) -> Tile {
+        let centre = |v: u32| ee::add(CELL, ee::mul(CHIP, ee::from_int(v as i32)));
+        let (x, y) = (2 * mx as i32, 2 * my as i32);
+        Tile {
+            chip: [mx, my],
+            visible: self.check3[mx as usize * CHIPS + my as usize] != 1,
+            pos: [centre(mx), centre(my), 0],
+            z: self.rewrite(t.mesh.tile, x, y, scale),
+            colours: Self::recolour(t.mesh.tile_colour, x, y, colours),
+        }
+    }
+
+    /// A cover tile, for a template of vertexScale `scale` (300 for every
+    /// field type's): `FCOVER::SetPosition`'s offset and `SetSmallMESH` for
+    /// cell (2i + 1 + (t & 1), 2j + 1 + (t >> 1)).
+    pub fn cover_mesh(&self, t: &Tables, cover: &Cover, scale: u32, colours: Option<&[[u32; 3]]>) -> CoverMesh {
+        let [ox, oy, oz] = cover_offset(cover.quadrant);
+        let centre = |v: u32| ee::add(CELL, ee::mul(CHIP, ee::from_int(v as i32)));
+        let (cx, cy) =
+            ((2 * cover.x + 1 + (cover.quadrant & 1)) as i32, (2 * cover.y + 1 + (cover.quadrant >> 1)) as i32);
+        CoverMesh {
+            mesh: cover.mesh,
+            pos: [ee::add(ox, centre(cover.x)), ee::add(oy, centre(cover.y)), oz],
+            z: self.rewrite(t.mesh.cover, cx, cy, scale),
+            colours: Self::recolour(t.mesh.cover_colour, cx, cy, colours),
+        }
+    }
+}
+
+/// `FCOVER::SetPosition` (0x005b1890): a cover's offset from its chip's
+/// centre by quadrant (x -300 for quadrants 0 and 2, y -300 for 0 and 1),
+/// and its z, as float bits.
+pub fn cover_offset(quadrant: u32) -> [u32; 3] {
+    let neg = ee::sub(0, COVER_OFFSET);
+    [if quadrant & 1 == 0 { neg } else { COVER_OFFSET }, if quadrant & 2 == 0 { neg } else { COVER_OFFSET }, COVER_Z]
+}
+
+/// The lake's water surface: `SetLake` plays the animation three times at
+/// the lake object's centre (z 0, no rotation or scale); `WORLD::Draw`
+/// scrolls their materials and draws two on objLayer and the third on
+/// refLayer, its `OBJ_water00` sampling the picture under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Water {
+    /// The CCS file (`WORLD.effccs`, `field_eff`) ...
+    pub ccs: &'static str,
+    /// ... and the Anime chunk in it.
+    pub anime: &'static str,
+    pub pos: [f32; 3],
+}
+
+/// What `WORLD::Init` (gcmn 0x005a4cd0) loads for `WORLD::DrawBG`
+/// (0x005a7ef0): a plain field's (`isHacked` 2) from `backccs`, `BGTBL` and
+/// `BgMatName`, a hacked one's from `backccs2`, `BGTBL2` and `BgMatName2`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Background {
+    /// The background CCS file (without `.cmp`).
+    pub ccs: String,
+    /// `WORLD` +0x60b0, +0x60b4, +0x60b8, +0x60bc and, hacked, +0x60c0:
+    /// Clump chunks in [`Background::ccs`]. Plain: the sky, two cloud
+    /// layers and the mountains; hacked: the sky, three data layers and the
+    /// mountains.
+    pub clumps: Vec<&'static str>,
+    /// +0x60c4: field type 6's aurora.
+    pub aurora: Option<&'static str>,
+    /// The material whose V `DrawBG` scrolls (`BgMatName` /
+    /// `BgMatName2`).
+    pub sky_material: Option<&'static str>,
+    /// `isHacked` is not 2: `DrawBG`'s second way.
+    pub hacked: bool,
+    /// `ccDrawEnv::SetFog`'s arguments.
+    pub fog: super::Fog,
+}
+
+/// Everything the game draws of a field that `WORLD::Generate` decides,
+/// ready for a renderer. Every transform is a translation: nothing is
+/// rotated or scaled.
+#[derive(Clone, Debug)]
+pub struct Scene {
+    /// The field's CCS file, which holds the ground, cover and object models.
+    pub ccs: &'static str,
+    /// The ground tile model (a `BaseMeshName`), its vertexScale, and one
+    /// [`Tile`] per chip: that model at the tile's translation with the
+    /// listed vertices' z (s16, `z * scale / 4096` in world units) and RGB
+    /// replaced; x, y and UVs are the model's.
+    pub ground_model: &'static str,
+    pub ground_scale: f32,
+    pub tiles: Vec<Tile>,
+    /// The cover tiles, each a `SmallMeshName` model likewise rewritten; all
+    /// of a field's share one vertexScale.
+    pub cover_scale: f32,
+    pub covers: Vec<CoverMesh>,
+    pub objects: Vec<super::Placement>,
+    pub water: Option<Water>,
+    pub background: Background,
+    /// The light the ground, the covers and (through [`object_colours`],
+    /// [`Tables::lit_clumps`] times per clump) the object models are lit by.
+    pub light: Light,
+}
+
+fn model_scale(c: &Ccs, name: &str) -> Result<f32> {
+    let Some(obj) = c.find_object(name) else {
+        return format_err(format!("{name} not in {}", c.name));
+    };
+    match crate::model::models(c)?.into_iter().find(|m| m.object == obj) {
+        Some(m) => Ok(m.scale),
+        None => format_err(format!("no Model chunk for {name}")),
+    }
+}
+
+impl Field {
+    /// The scene of this field: `field_ccs` is its CCS file
+    /// ([`Tables::ccs`]), `background` the background file of its field type
+    /// and weather ([`Backgrounds::ccs_name`](super::Backgrounds::ccs_name)).
+    pub fn scene(&self, t: &Tables, field_ccs: &Ccs, background: &Ccs) -> Result<Scene> {
+        self.scene_of(t, field_ccs, background, false)
+    }
+
+    /// [`Field::scene`] for a field whose `isHacked` is not 2 when `hacked`
+    /// (its background, light and fog from `BGTBL2`): `background` is
+    /// [`Backgrounds::file_name`](super::Backgrounds::file_name)'s.
+    pub fn scene_of(&self, t: &Tables, field_ccs: &Ccs, background: &Ccs, hacked: bool) -> Result<Scene> {
+        let (ft, weather) = (self.params.field_type, self.params.weather);
+        let Some(ccs) = t.ccs[ft as usize] else {
+            return format_err(format!("field type {ft} has no field"));
+        };
+        let hacked = hacked && t.backgrounds.has_hacked(ft);
+        let Some(row) = t.backgrounds.row_of(ft, weather, hacked) else {
+            return format_err(format!("no background for field type {ft}, weather {weather}"));
+        };
+        let light = Light::from_anime(background, row.anime, row.light)?;
+        let colours = self.vertex_colours(&light);
+        let ground_model = t.base_mesh[ft as usize][0];
+        let ground_scale = model_scale(field_ccs, ground_model)?;
+        let tiles = (0..CHIPS as u32)
+            .flat_map(|x| (0..CHIPS as u32).map(move |y| (x, y)))
+            .map(|(x, y)| self.tile(t, x, y, ground_scale.to_bits(), Some(&colours)))
+            .collect();
+        let cover_scale = match self.covers.first() {
+            Some(c) => model_scale(field_ccs, c.mesh)?,
+            None => 0.0,
+        };
+        let covers = self.covers.iter().map(|c| self.cover_mesh(t, c, cover_scale.to_bits(), Some(&colours))).collect();
+        let water = self.objects.iter().find(|o| o.kind == super::Kind::Lake).map(|o| Water {
+            ccs: t.effect_ccs,
+            anime: t.water,
+            pos: [f32::from_bits(o.pos[0]), f32::from_bits(o.pos[1]), 0.0],
+        });
+        // Hacked, the sky is BGTBL2's `p` and the four named clumps follow.
+        let clumps: Vec<&'static str> =
+            if hacked { row.p.into_iter().chain(row.clumps).collect() } else { row.clumps.to_vec() };
+        let aurora = (ft == AURORA_FIELD).then(|| t.backgrounds.aurora.get(weather as usize).copied()).flatten();
+        let materials = if hacked { t.backgrounds.material2 } else { t.backgrounds.material };
+        Ok(Scene {
+            ccs,
+            ground_model,
+            ground_scale,
+            tiles,
+            cover_scale,
+            covers,
+            objects: self.placements(t),
+            water,
+            background: Background {
+                ccs: t.backgrounds.file_name(ft, weather, hacked),
+                clumps,
+                aurora,
+                sky_material: materials[ft as usize].get(weather as usize).copied(),
+                hacked,
+                fog: row.fog,
+            },
+            light,
+        })
+    }
+}
+
+/// The field type whose background adds an aurora (`WORLD::Init`,
+/// `WORLD::DrawBG`: `fieldType == 6`).
+const AURORA_FIELD: u32 = 6;
+
+impl Tables {
+    /// The clumps `WORLD::Init` runs `CalcObjectVertexColor` over for a field
+    /// type, and how many times: every row of the entrance, base, sub, key and
+    /// tree tables, and of the lake table on the lake fields. Lighting changes
+    /// the loaded models in place, so a clump listed twice is lit twice.
+    pub fn lit_clumps(&self, field_type: u32) -> Vec<(&'static str, u32)> {
+        let ft = field_type as usize;
+        let mut tables = vec![&self.enter, &self.base, &self.sub, &self.key, &self.tree];
+        if self.lake_fields.contains(&field_type) {
+            tables.push(&self.lake);
+        }
+        let mut out: Vec<(&'static str, u32)> = Vec::new();
+        for row in tables.into_iter().flat_map(|t| t.by_type[ft].iter()) {
+            match out.iter_mut().find(|(c, _)| *c == row.clump) {
+                Some((_, n)) => *n += 1,
+                None => out.push((row.clump, 1)),
+            }
+        }
+        out
+    }
+}

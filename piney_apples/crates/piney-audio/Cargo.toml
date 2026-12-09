@@ -1,0 +1,23 @@
+[package]
+name = "piney-audio"
+version = "0.1.0"
+description = "The game's sound, as the IOP makes it: sound effects and sequenced music through a port of the hardware synthesizer and MIDI sequencer, mixed by an SPU2 model at 48 kHz, played through cpal or rendered headless."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+piney-data.workspace = true
+cpal = { version = "0.18.2", optional = true }
+tracing.workspace = true
+
+[dev-dependencies]
+piney-stream.workspace = true
+
+[features]
+# Playing through the default output device with cpal. Off for the Vita.
+default = ["output"]
+output = ["dep:cpal"]
+
+[lints]
+workspace = true

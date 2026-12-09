@@ -1,0 +1,394 @@
+//! The four volumes as the launcher shows them: which disc image the player
+//! gave for each (the disc list, `discs.txt` in the data folder), what the
+//! build in the data folder holds and its stamp, and from these each
+//! card's [`State`]. At start every remembered disc is checked again by
+//! its own data; a stale stamp asks for the build to be made again from
+//! them ([`Library::auto_rebuild`]).
+
+use std::path::{Path, PathBuf};
+
+use piney_build::disc::{self, DiscId, Verdict};
+use piney_build::stamp::Stamp;
+use piney_data::home::Places;
+use piney_data::pack;
+use piney_data::volume::Volume;
+
+/// A remembered disc image, checked again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remembered {
+    pub path: PathBuf,
+    pub check: Check,
+}
+
+/// What a remembered image is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// There, and still this volume's disc.
+    Found(DiscId),
+    /// Not there any more.
+    Moved,
+    /// There, but no longer this volume's disc (its verdict's message).
+    Changed(String),
+}
+
+/// A card's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    /// No disc given.
+    NoDisc,
+    /// The disc given is not where it was; the player points at it again.
+    Moved(PathBuf),
+    /// A later volume whose data needs Infection's disc too.
+    WantsInfection,
+    /// A disc given and not built yet.
+    ReadyToBuild,
+    /// Built, but by another version of the port, or from another disc.
+    NeedsRebuild(Why),
+    /// Built and current: Play.
+    Ready,
+}
+
+/// Why a build is made again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// Built by another version of the port (another stamp, or none).
+    OtherVersion,
+    /// The disc given is not the one it was built from.
+    OtherDisc,
+}
+
+/// What the launcher does about the build at start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutoRebuild {
+    /// Nothing to do.
+    Nothing,
+    /// Make the build again from these images.
+    Start(Vec<PathBuf>),
+    /// Stale, but these volumes' discs moved: the player points at them.
+    Waiting(Vec<Volume>),
+}
+
+/// A card's state from what is known of its volume.
+pub fn state(v: Volume, disc: Option<&Remembered>, built: bool, stamp: Option<&Stamp>, infection_there: bool) -> State {
+    let found = disc.and_then(|d| match &d.check {
+        Check::Found(id) => Some(id),
+        _ => None,
+    });
+    if built {
+        let made_from = stamp.filter(|s| s.is_current()).and_then(|s| s.disc(v));
+        return match (made_from, found) {
+            (None, _) => State::NeedsRebuild(Why::OtherVersion),
+            (Some(was), Some(now)) if was != now => State::NeedsRebuild(Why::OtherDisc),
+            _ => State::Ready,
+        };
+    }
+    match (disc, found) {
+        (None, _) => State::NoDisc,
+        (Some(_), Some(_)) if v != Volume::Inf && !infection_there => State::WantsInfection,
+        (Some(_), Some(_)) => State::ReadyToBuild,
+        (Some(d), None) => State::Moved(d.path.clone()),
+    }
+}
+
+/// The disc list's file: `<volume number> <path>` a line.
+fn parse_list(text: &str) -> Vec<(Volume, PathBuf)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let (n, path) = l.split_once(' ')?;
+            Some((Volume::from_number(n.parse().ok()?)?, PathBuf::from(path.trim())))
+        })
+        .collect()
+}
+
+fn list_text(discs: &[Option<Remembered>; 4]) -> String {
+    let mut t = String::from("# The disc images piney-apples was given: volume, then path.\n");
+    for (v, d) in Volume::ALL.iter().zip(discs) {
+        if let Some(d) = d {
+            t.push_str(&format!("{} {}\n", v.number(), d.path.display()));
+        }
+    }
+    t
+}
+
+/// What adding an image did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    /// The verdict's message, for the player.
+    pub message: String,
+    /// The volume it now stands for, when it is one.
+    pub volume: Option<Volume>,
+}
+
+pub struct Library {
+    places: Places,
+    discs: [Option<Remembered>; 4],
+    built: [bool; 4],
+    stamp: Option<Stamp>,
+}
+
+impl Library {
+    /// The library in the data folder, every remembered image checked
+    /// again by its own data.
+    pub fn load(places: Places) -> Library {
+        let mut discs: [Option<Remembered>; 4] = Default::default();
+        let text = std::fs::read_to_string(places.discs()).unwrap_or_default();
+        for (v, path) in parse_list(&text) {
+            let check = recheck(v, &path);
+            discs[v as usize] = Some(Remembered { path, check });
+        }
+        let mut lib = Library { places, discs, built: [false; 4], stamp: None };
+        lib.reload_build();
+        lib
+    }
+
+    /// The build's volumes and stamp read again (after a build). Its discs
+    /// become their volumes' tables (`store::use_disc`): the save import
+    /// names the save directories by them, which without would be read
+    /// from the tools' `work/` a player never has (worklog 637).
+    pub fn reload_build(&mut self) {
+        let build = self.places.build();
+        self.built = [false; 4];
+        for (v, disc) in pack::volumes_in(&build) {
+            self.built[v as usize] = true;
+            piney_data::store::use_disc(v, disc);
+        }
+        self.stamp = Stamp::read(&build);
+    }
+
+    pub fn disc(&self, v: Volume) -> Option<&Remembered> {
+        self.discs[v as usize].as_ref()
+    }
+
+    pub fn is_built(&self, v: Volume) -> bool {
+        self.built[v as usize]
+    }
+
+    /// Volume `v`'s card.
+    pub fn state(&self, v: Volume) -> State {
+        let inf = Volume::Inf as usize;
+        let infection_there =
+            self.built[inf] || matches!(self.discs[inf], Some(Remembered { check: Check::Found(_), .. }));
+        state(v, self.disc(v), self.built[v as usize], self.stamp.as_ref(), infection_there)
+    }
+
+    /// An image the player gave: checked, and remembered for its volume
+    /// (in place of an earlier one) when it is one the port plays.
+    pub fn add(&mut self, path: &Path) -> Added {
+        let verdict = disc::identify(path);
+        let message = verdict.message();
+        let Verdict::Hack(id) = verdict else { return Added { message, volume: None } };
+        let v = id.volume;
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.discs[v as usize] = Some(Remembered { path, check: Check::Found(id) });
+        // The list is the player's record; a failed write shows next start.
+        let _ = self.save();
+        Added { message, volume: Some(v) }
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.places.root)?;
+        std::fs::write(self.places.discs(), list_text(&self.discs))
+    }
+
+    /// How many volumes are ready to play.
+    pub fn ready(&self) -> usize {
+        Volume::ALL.iter().filter(|&&v| self.state(v) == State::Ready).count()
+    }
+
+    /// Whether anything is built.
+    pub fn any_built(&self) -> bool {
+        self.built.iter().any(|&b| b)
+    }
+
+    /// The images a build is made from: every remembered disc found, but
+    /// a later volume's without Infection (its row says why).
+    pub fn build_inputs(&self) -> Vec<PathBuf> {
+        Volume::ALL
+            .into_iter()
+            .filter(|&v| self.state(v) != State::WantsInfection)
+            .filter_map(|v| self.disc(v))
+            .filter(|d| matches!(d.check, Check::Found(_)))
+            .map(|d| d.path.clone())
+            .collect()
+    }
+
+    /// Whether a disc is given and not built (or built from another).
+    pub fn wants_build(&self) -> bool {
+        Volume::ALL.iter().any(|&v| matches!(self.state(v), State::ReadyToBuild | State::NeedsRebuild(Why::OtherDisc)))
+    }
+
+    /// Whether volume `v`'s build can be made again from the build itself:
+    /// its chunk file is of this builder's format and its stamp names the
+    /// disc it was made from. The builder keeps such a volume's files and
+    /// makes its port data again from them, so its image is not needed.
+    pub fn rebuilds_from_build(&self, v: Volume) -> bool {
+        self.built[v as usize] && self.stamp.as_ref().is_some_and(|s| s.pack == pack::VERSION && s.disc(v).is_some())
+    }
+
+    /// At start: a build of another version is made again, from the
+    /// remembered discs and the build itself, once every built volume can
+    /// be: its disc found, or its build readable ([`Self::rebuilds_from_build`]).
+    pub fn auto_rebuild(&self) -> AutoRebuild {
+        let stale = Volume::ALL.iter().any(|&v| self.state(v) == State::NeedsRebuild(Why::OtherVersion));
+        if !stale {
+            return AutoRebuild::Nothing;
+        }
+        let missing: Vec<Volume> = Volume::ALL
+            .into_iter()
+            .filter(|&v| self.built[v as usize] && !matches!(self.disc(v).map(|d| &d.check), Some(Check::Found(_))))
+            .filter(|&v| !self.rebuilds_from_build(v))
+            .collect();
+        if missing.is_empty() { AutoRebuild::Start(self.build_inputs()) } else { AutoRebuild::Waiting(missing) }
+    }
+}
+
+/// A remembered image of `v`, checked again.
+fn recheck(v: Volume, path: &Path) -> Check {
+    if !path.is_file() {
+        return Check::Moved;
+    }
+    match disc::identify(path) {
+        Verdict::Hack(id) if id.volume == v => Check::Found(id),
+        other => Check::Changed(other.message()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(v: Volume, size: u64) -> DiscId {
+        DiscId { volume: v, boot: v.executable().into(), size, gcmn: 1 }
+    }
+
+    fn found(v: Volume, size: u64) -> Remembered {
+        Remembered { path: PathBuf::from(format!("/isos/{v:?}.iso")), check: Check::Found(id(v, size)) }
+    }
+
+    #[test]
+    fn the_cards() {
+        let stamp = Stamp::current(vec![id(Volume::Inf, 10)]);
+        let inf = found(Volume::Inf, 10);
+        assert_eq!(state(Volume::Inf, None, false, None, false), State::NoDisc);
+        assert_eq!(state(Volume::Inf, Some(&inf), false, None, true), State::ReadyToBuild);
+        assert_eq!(state(Volume::Inf, Some(&inf), true, Some(&stamp), true), State::Ready);
+        // Built from another dump of the same volume.
+        let other = found(Volume::Inf, 11);
+        assert_eq!(state(Volume::Inf, Some(&other), true, Some(&stamp), true), State::NeedsRebuild(Why::OtherDisc));
+        // A build with no stamp, or a stamp of other formats.
+        assert_eq!(state(Volume::Inf, Some(&inf), true, None, true), State::NeedsRebuild(Why::OtherVersion));
+        let mut old = stamp.clone();
+        old.data -= 1;
+        assert_eq!(state(Volume::Inf, Some(&inf), true, Some(&old), true), State::NeedsRebuild(Why::OtherVersion));
+        // A moved disc: a current build still plays; an unbuilt one asks.
+        let moved = Remembered { path: "/gone.iso".into(), check: Check::Moved };
+        assert_eq!(state(Volume::Inf, Some(&moved), true, Some(&stamp), true), State::Ready);
+        assert_eq!(state(Volume::Inf, Some(&moved), false, None, true), State::Moved("/gone.iso".into()));
+        // Mutation needs Infection's disc or build beside it.
+        let m = found(Volume::Mut, 20);
+        assert_eq!(state(Volume::Mut, Some(&m), false, None, false), State::WantsInfection);
+        assert_eq!(state(Volume::Mut, Some(&m), false, None, true), State::ReadyToBuild);
+    }
+
+    /// The one build takes every disc it can; a later volume without
+    /// Infection is left out and does not stop the others.
+    #[test]
+    fn the_build_leaves_out_what_wants_infection() {
+        let (m, o) = (found(Volume::Mut, 20), found(Volume::Out, 30));
+        let lib = library([None, Some(m.clone()), Some(o), None], [false; 4], None);
+        assert!(lib.build_inputs().is_empty());
+        assert!(!lib.wants_build());
+        let inf = found(Volume::Inf, 10);
+        let lib = library([Some(inf.clone()), Some(m.clone()), None, None], [false; 4], None);
+        assert_eq!(lib.build_inputs(), [inf.path.clone(), m.path.clone()]);
+        assert!(lib.wants_build());
+        let built = Stamp::current(vec![id(Volume::Inf, 10), id(Volume::Mut, 20)]);
+        let lib = library([Some(inf), Some(m), None, None], [true, true, false, false], Some(built));
+        assert!(!lib.wants_build());
+    }
+
+    #[test]
+    fn the_list_round_trips() {
+        let mut discs: [Option<Remembered>; 4] = Default::default();
+        discs[1] = Some(found(Volume::Mut, 1));
+        discs[3] = Some(Remembered { path: "/x y/quarantine.iso".into(), check: Check::Moved });
+        let back = parse_list(&list_text(&discs));
+        assert_eq!(back, [(Volume::Mut, "/isos/Mut.iso".into()), (Volume::Qua, "/x y/quarantine.iso".into())]);
+    }
+
+    fn library(discs: [Option<Remembered>; 4], built: [bool; 4], stamp: Option<Stamp>) -> Library {
+        Library { places: Places::new("/nowhere".into()), discs, built, stamp }
+    }
+
+    /// A stale build is made again from the remembered discs, or waits
+    /// for a moved one; a current build is left alone.
+    #[test]
+    fn rebuilds_a_stale_build_by_itself() {
+        let inf = found(Volume::Inf, 10);
+        let current = Stamp::current(vec![id(Volume::Inf, 10)]);
+        let lib = library([Some(inf.clone()), None, None, None], [true, false, false, false], Some(current.clone()));
+        assert_eq!(lib.auto_rebuild(), AutoRebuild::Nothing);
+        let mut stale = current;
+        stale.pack += 1;
+        let lib = library([Some(inf.clone()), None, None, None], [true, false, false, false], Some(stale.clone()));
+        assert_eq!(lib.auto_rebuild(), AutoRebuild::Start(vec![inf.path]));
+        // A moved disc: a build of this chunk format is made again from
+        // itself; one of another format waits for the image.
+        let moved = Remembered { path: "/gone.iso".into(), check: Check::Moved };
+        let mut old_data = Stamp::current(vec![id(Volume::Inf, 10)]);
+        old_data.data -= 1;
+        let lib = library([Some(moved.clone()), None, None, None], [true, false, false, false], Some(old_data));
+        assert!(lib.rebuilds_from_build(Volume::Inf));
+        assert_eq!(lib.auto_rebuild(), AutoRebuild::Start(vec![]));
+        let lib = library([Some(moved.clone()), None, None, None], [true, false, false, false], Some(stale));
+        assert!(!lib.rebuilds_from_build(Volume::Inf));
+        assert_eq!(lib.auto_rebuild(), AutoRebuild::Waiting(vec![Volume::Inf]));
+        // No stamp: the disc it was made from is not known, so it waits.
+        let lib = library([Some(moved), None, None, None], [true, false, false, false], None);
+        assert_eq!(lib.auto_rebuild(), AutoRebuild::Waiting(vec![Volume::Inf]));
+    }
+
+    /// A loaded library's build names every built part's save directory,
+    /// so a PCSX2 card holding all four imports with no `work/` to fall
+    /// back on (worklog 637; run with `work/` hidden to see it). Uses the
+    /// repository's `dist/` build, and says so when there is none. Run in
+    /// a process of its own: a disc registered is the whole process's.
+    #[cfg(unix)]
+    #[test]
+    fn the_build_names_the_save_directories() {
+        use piney_desktop::card::{self, Take, own_dir_name};
+        const ALONE: &str = "PINEY_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "library::tests::the_build_names_the_save_directories";
+            let _spawning = crate::job::SPAWNING.lock().unwrap_or_else(|e| e.into_inner());
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--test-threads", "1", "--nocapture"])
+                .env(ALONE, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist");
+        if pack::volumes_in(&dist).len() < 4 {
+            eprintln!("no four-disc build in {}: not checked", dist.display());
+            return;
+        }
+        let root = std::env::current_exe().unwrap().with_file_name("piney-launcher-library-build");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(std::fs::canonicalize(&dist).unwrap(), root.join("game")).unwrap();
+        let lib = Library::load(Places::new(root.clone()));
+        assert!(Volume::ALL.iter().all(|&v| lib.is_built(v)));
+        let dirs: Vec<piney_data::ps2card::DirFiles> =
+            Volume::ALL.iter().map(|&v| (own_dir_name(v), vec![("dhdata01", vec![1u8; 64])])).collect();
+        let src = root.join("Mcd001.ps2");
+        std::fs::write(&src, piney_data::ps2card::image(&dirs, true).unwrap()).unwrap();
+        let done = card::import(&src, &root.join("memcard").join("slot1"), Take::All { hint: None }).unwrap();
+        let parts: Vec<Volume> = done.brought.iter().map(|b| b.part).collect();
+        assert_eq!(parts, Volume::ALL);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

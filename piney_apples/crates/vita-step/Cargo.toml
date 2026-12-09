@@ -1,0 +1,55 @@
+[package]
+name = "vita-step"
+version = "0.1.0"
+description = "Runs Infection's Session on the Vita: each game frame drawn by the CPU GS and shown with vitaGL."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+piney-data.workspace = true
+piney-desktop.workspace = true
+piney-input.workspace = true
+piney-draw.workspace = true
+piney-game = { path = "../piney-game", default-features = false }
+# The game's sound, rendered by vita-step's own thread into sceAudio.
+piney-audio = { path = "../piney-audio", default-features = false }
+# Movies: their pictures shown from the decoder's planes.
+piney-mpeg.workspace = true
+# bench.rs times a Mat4 product.
+glam.workspace = true
+
+# The disc's port data (its event scripts and tables), made on the
+# console from the disc at the first boot, as the desktop launcher makes it.
+piney-build = { path = "../piney-build" }
+
+[dev-dependencies]
+# field_probe's reference picture: the desktop's wgpu renderer.
+piney-gs = { path = "../piney-gs" }
+
+[features]
+# The gl_probe example: gl_draw against Mesa's software OSMesa on a PC.
+osmesa = []
+
+[[example]]
+name = "bench"
+
+[[example]]
+name = "gl_probe"
+required-features = ["osmesa"]
+
+[[example]]
+name = "movie_gl_probe"
+required-features = ["osmesa"]
+
+[[example]]
+name = "field_probe"
+required-features = ["osmesa"]
+
+[[example]]
+name = "read_probe"
+required-features = ["osmesa"]
+
+[package.metadata.vita]
+title_id = "DHACK0003"
+title_name = "Infection"

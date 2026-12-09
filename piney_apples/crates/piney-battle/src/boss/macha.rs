@@ -1,0 +1,1327 @@
+//! Macha (`ccBoss06`, boss06.cpp), Quarantine's first phase boss: `bossTbl`
+//! row 5, `bossFunc` code 5, fought in event 307 (M407) in field 6. Ported
+//! from Quarantine's gcmn.prg (0x003a3460-0x003a81e0; names and layouts
+//! from Infection's DWARF, whose gcmn carries the class unused), with the
+//! `ccBoss` base Outbreak's and Quarantine's share (`defs::MACHA`'s steps).
+//! Its light ball, charm, eye lasers, skill and magic.
+//! docs/engine/boss-macha.md.
+
+pub mod eff;
+#[cfg(test)]
+mod tests;
+
+use piney_data::field::ee;
+use piney_data::libm;
+use piney_data::tables::combat;
+use piney_data::volume::Volume;
+
+use self::eff::Fx;
+use super::blur::{BlurFunc, Set};
+use super::systems::wave::Wave;
+use super::systems::{BossSystem, Hook, Others};
+use super::{
+    AfterImageParams, Anm, BaseActs, Boss, BossBase, Cx, EffKind, Fx as BossFx, Out, PassMode, Patterns, Tbl, VF0,
+    base_exec_pattern_index, word,
+};
+use crate::enemy_ai::rand_f;
+use crate::geom::get_dirc;
+use crate::geom::{self, V4};
+use crate::item;
+use crate::param::cond;
+
+type F = u32;
+
+const ONE: F = 0x3f80_0000;
+const PI: F = 0x4049_0fdb;
+const NEG_PI: F = 0xc049_0fdb;
+const TWO_PI: F = 0x40c9_0fdb;
+const HALF_PI: F = 0x3fc9_0fdb;
+const NEG_HALF_PI: F = 0xbfc9_0fdb;
+/// The stage fader's colour (`BeginStageEffect(0x64000000, ...)`), and the
+/// charm's pink.
+const DARK: u32 = 0x6400_0000;
+const PINK: u32 = 0x64ff_7fff;
+
+/// `bossFunc`'s code for Macha, its `bossTbl` row and its file.
+pub const CODE: i32 = 5;
+pub const ROW: usize = 5;
+pub const FILE: &str = "x61";
+/// `InitBossCamera(250, 1000)`.
+pub const CAM_Z: F = 0x437a_0000;
+pub const CAM_Y: F = 0x447a_0000;
+/// The drain's HP (`OnThinkDrain`).
+pub const EPITAPH_HP: i16 = 6000;
+/// The skill `OnThinkSkill` always casts (`m_skillID` = 161; `@1414`'s
+/// three are copied and never read).
+pub const SKILL: i32 = 161;
+/// The light ball's clips (`anmBallCharge`, `anmBall`), in [`FILE`].
+pub const BALL_CHARGE: &str = "ANM_ex61efc0";
+pub const BALL: &str = "ANM_ex61efc1";
+/// The eyes the lasers leave from (`GetSubstAdrsF`).
+pub const EYES: [&str; 2] = ["OBJ_dummy_r_eye", "OBJ_dummy_l_eye"];
+
+/// Macha's acts (`actNum`, `Think`'s switch at 0x003a4310, table `@1261`;
+/// any other is `ChangeAction(0, 0, 1)`).
+pub mod act {
+    pub const NEUTRAL: i16 = 0;
+    pub const DAMAGE0: i16 = 1;
+    pub const DAMAGE1: i16 = 2;
+    pub const LIGHT_BALL: i16 = 3;
+    pub const WAVE: i16 = 4;
+    pub const CHARM: i16 = 5;
+    pub const EYE_LASER: i16 = 6;
+    pub const DASH_CENTER: i16 = 7;
+    pub const DRAIN: i16 = 11;
+    pub const EPITAPH: i16 = 12;
+    pub const EPITAPH_WAVE: i16 = 13;
+    pub const DEAD: i16 = 14;
+    pub const ESCAPE: i16 = 16;
+    pub const CHASE: i16 = 18;
+    /// `OnThinkBackDash` and `OnThinkTransfer`: in the table, but no
+    /// pattern or affect of Macha's changes to either.
+    pub const BACK_DASH: i16 = 20;
+    pub const TRANSFER: i16 = 21;
+    pub const SKILL: i16 = 22;
+    pub const DATA_DRAIN_ATK: i16 = 23;
+    pub const MAGIC: i16 = 24;
+}
+
+/// Macha's tables, the volume's (`tables::combat`): `boss06NormalActTbl`,
+/// `boss06ExpertActTbl`, `boss6EpitaphActTbl` (`@1143`'s rows 0, 2 and 3;
+/// row 1, `boss06SuperActTbl`, is a lone -1 nothing selects), each through
+/// its closing -1, as `patTbl` points at them: `Super` stands for the
+/// expert one.
+fn words(v: Volume, t: Tbl) -> &'static [i32] {
+    let c = combat::of(v);
+    match t {
+        Tbl::None => &[],
+        Tbl::Normal => c.macha_normal,
+        Tbl::Super => c.macha_expert,
+        Tbl::Epitaph => c.macha_epitaph,
+    }
+}
+
+/// `@1913`: `OnThinkMagic`'s spells, by the frame count (a word past the
+/// table's end 0).
+fn magic_skill(cx: &Cx, k: usize) -> i32 {
+    combat::of(cx.volume()).macha_magic_skills.get(k).copied().unwrap_or(0)
+}
+
+/// What Macha shows beside its body, each frame it is drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pic {
+    /// `effSmoke(pos, vel, 8, 60, 114, 512, 32)`: the back dash's dust.
+    Smoke { pos: V4, vel: V4 },
+    /// A laser's bolt (`xeffect`'s `CMP_ex31les0`) drawn at a tenth of its
+    /// size at `pos`, `Rx(-pi/2) Rx(pitch) Rz(heading)`.
+    Laser { pos: V4, pitch: F, heading: F },
+    /// A laser on the land at `pos`: `ccParticleExplode(pos, (0, 0, 5), 5,
+    /// 1)` and `(0, 0, 2)`, then `effSmokeRock(pos, (-pi/2, 0, turn), 45, 2,
+    /// 2, -1)`.
+    LaserHit { pos: V4, turn: F },
+    /// The light ball's blast (`CMP_ex31exp1`) at `pos`, `scale` each way,
+    /// at `transparency`.
+    Blast { pos: V4, scale: F, transparency: F },
+    /// One of its bursts at `pos`: `ccParticleExplode(pos, 0, size, kind)`,
+    /// `effSmoke(pos, 0, size, 30, 31, 512, 32)`, `effSmokeRock(pos, (-pi/2,
+    /// 0, 0), rock, 0, 1, -1)`.
+    Burst { pos: V4, rock: F, size: F, kind: i32 },
+}
+
+/// `ccBoss06`'s own members (+0x29350 on) beside its wave (`anmw`), as
+/// its constructor starts them (the transfer's place the arena's centre,
+/// set once the centre is).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Macha {
+    /// `anmBallCharge`, `anmBall`.
+    pub anm_ball_charge: Anm,
+    pub anm_ball: Anm,
+    /// `m_effLaser`: the first eye's laser, whose `m_bEnabled` the lasers'
+    /// act waits on.
+    pub eff_laser: Option<i32>,
+    pub eff_dead: Option<i32>,
+    pub skill_id: i32,
+    /// `m_effStart`: `effSkillStart`'s controller, the frames before its
+    /// `endFlag` is seen.
+    pub eff_start: Option<i32>,
+    pub pat_mode: i32,
+    /// `m_light` made, and `m_lightRot`.
+    pub light: bool,
+    pub light_rot: F,
+    pub stage_eff: i32,
+    pub ball_pos: V4,
+    pub transfer_pos: V4,
+    pub ball_speed: F,
+    /// The blur's callback as Macha last set it, and the one `Transfer`
+    /// keeps to give back (`m_orgBlurParamFunc`).
+    pub blur_func: Option<BlurFunc>,
+    pub org_blur: Option<BlurFunc>,
+}
+
+impl Default for Macha {
+    fn default() -> Macha {
+        Macha {
+            anm_ball_charge: Anm::new(),
+            anm_ball: Anm::new(),
+            eff_laser: None,
+            eff_dead: None,
+            skill_id: 0,
+            eff_start: None,
+            pat_mode: 0,
+            light: false,
+            light_rot: 0,
+            stage_eff: -1,
+            ball_pos: [0; 4],
+            transfer_pos: [0; 4],
+            ball_speed: 0,
+            blur_func: Some(BlurFunc::Boss03),
+            org_blur: None,
+        }
+    }
+}
+
+impl BossSystem for Macha {
+    fn step(&mut self, hook: Hook, b: &mut BossBase, o: &mut Others, cx: &mut Cx) {
+        match hook {
+            Hook::Pass => manager_pass(b, cx),
+            Hook::Think => think(b, self, o, cx),
+            Hook::Late => {
+                if (b.lock_player != 0 || b.erase_target != 0) && b.epitaph == 0 {
+                    cx.pp_count_tick();
+                }
+            }
+            Hook::Affect => affect(b, self, cx),
+            _ => {}
+        }
+    }
+}
+
+/// Its wave, beside it.
+fn wave<'a>(o: &'a mut Others) -> &'a mut Wave {
+    o.get_mut::<Wave>().expect("Macha's def has a wave")
+}
+
+// --- small rules ------------------------------------------------------------------------
+
+/// An angle wrapped once: below -pi a turn on, else above pi a turn off.
+fn wrap(v: F) -> F {
+    if ee::lt(v, NEG_PI) {
+        ee::add(v, TWO_PI)
+    } else if !ee::le(v, PI) {
+        ee::sub(v, TWO_PI)
+    } else {
+        v
+    }
+}
+
+/// The white after-image the light ball and the charm leave
+/// (`ENTRYAFTERIMAGE_T`): colour 0xffffffff at 0, transparency 1 by -1/30.
+pub const WHITE_IMAGE: AfterImageParams = AfterImageParams {
+    color: 0xffff_ffff,
+    color_alpha: 0,
+    color_spd: 0,
+    max_frame: 0,
+    transparency: ONE,
+    trans_spd: 0xbd08_8889,
+    ss: VF0,
+    es: VF0,
+    scale_time: 0,
+};
+
+// --- the constructor ------------------------------------------------------------------------
+
+/// `ccBoss06::ccBoss06` (QUA gcmn 0x003a3640): the boss is
+/// `scene.chars[cx.me]` (`bossTbl` row 5); it stands 500 behind Kite and 50
+/// up. `center` is the arena's `DMY_center01`.
+pub fn new(cx: &mut Cx, kite_pos: V4, kite_dirc: V4, center: V4) -> Boss {
+    let me = cx.me;
+    let mut b = super::kyvia::plain_boss();
+    b.anm_tbl = combat::of(cx.volume()).macha_anims;
+    // OffExit, OnDraw, OnBodyHit, OnCheatHP.
+    b.exit = 0;
+    b.draw_sw = 1;
+    b.body_hit_sw = 1;
+    b.cheat_hp = 1;
+    let mut pos = kite_pos;
+    pos[1] = ee::sub(pos[1], 0x43fa_0000);
+    pos[2] = ee::add(pos[2], 0x4248_0000);
+    cx.scene.chars[me].pos = pos;
+    b.dirc = kite_dirc;
+    b.change_action(cx, act::NEUTRAL, 0, true);
+    crate::fellow::entry_cmnd(cx.scene, me);
+    // InitCenterPos, InitAfterImage(anm, 32), InitBossEffect(32),
+    // InitStageEffect, InitBossCamera(250, 1000).
+    b.center_pos = [center[0], center[1], center[2], ONE];
+    b.center_pos_p = super::w2p(cx, b.center_pos);
+    b.use_stage_eff = true;
+    b.init_boss_camera(cx, 0x437a_0000, 0x447a_0000);
+    // The blur on (m_exit 0) under ccBoss03BlurParamCB.
+    cx.out(Out::Blur(Set::Enable));
+    cx.out(Out::Blur(Set::Func(BlurFunc::Boss03)));
+    // SetBlendTypeAfterImage(0): +0x292f8, which nothing reads.
+    let mut boss = Boss::build(&crate::boss::defs::MACHA, b);
+    let Boss { base: b, systems, .. } = &mut boss;
+    let (x, _) = systems.split::<Macha>().expect("Macha's def has it");
+    x.transfer_pos = b.center_pos;
+    set_pattern_mode(b, x, cx, 0);
+    boss
+}
+
+/// `SetPatternMode(m)` (0x003a3b00): `@1143[m]` set and run from its start.
+fn set_pattern_mode(b: &mut BossBase, x: &mut Macha, cx: &mut Cx, m: i32) {
+    let t = match m {
+        0 => Tbl::Normal,
+        2 => Tbl::Super,
+        3 => Tbl::Epitaph,
+        _ => Tbl::None,
+    };
+    b.pat_tbl = t;
+    b.pat_index = 0;
+    x.pat_mode = m;
+    let tbl = words(cx.volume(), t);
+    b.pat_index = x.exec_pattern_index(b, cx, tbl, 0);
+}
+
+// --- the frame --------------------------------------------------------------------------------
+
+/// The light ball's light (`OnThinkLightBall` step 0): `ccLight(4, 1)` at
+/// `pos`, white (`ccSetColor(0x00ffffff, 1.0)`), intensity 1, full to 0
+/// and gone at 500 (`farDownEnd2` 250000).
+fn ball_light(pos: V4) -> crate::prim::OmniLight {
+    let mut matrix = geom::UNIT;
+    matrix[3] = pos;
+    crate::prim::OmniLight {
+        matrix,
+        mat_calc: false,
+        rgb: 0x00ff_ffff,
+        intensity: ONE,
+        far_start: 0,
+        far_end: 0x43fa_0000,
+        far_end2: 0x4874_2400,
+    }
+}
+
+/// `ccBossEffManager::Draw`'s pass: each enabled effect's `Draw` in slot
+/// order, a disabled one freed. The lasers fly and the shock fades
+/// ([`eff`]); the others are the lives [`super::Eff::draw`] keeps.
+fn manager_pass(b: &mut BossBase, cx: &mut Cx) {
+    b.effect_pass(PassMode::Set, |_, _, _, fx| {
+        let BossFx::Macha(fx) = fx else { return true };
+        fx.draw(cx)
+    });
+}
+
+// --- the patterns --------------------------------------------------------------------------------
+
+impl Patterns for Macha {
+    const ACTS: BaseActs = BaseActs { dash_w: 0x3f80_0000, still_w: 0x3f80_0000 };
+
+    fn words(&self, b: &BossBase, v: Volume) -> &'static [i32] {
+        words(v, b.pat_tbl)
+    }
+
+    /// `ccBoss06::ExecPatternIndex(tbl, i)` (0x003a3bb0), falling back on
+    /// `ccBoss::ExecPatternIndex` (from 0x003a4228; its unknown word's neutral
+    /// let go, forbid 1 at 0x00360c94): the next index. The pattern is `tbl`'s word,
+    /// but every operand of its own patterns (2, 9, 10, 11) is read from
+    /// `patTbl` at the running index, whatever `tbl` is: `ExecPattern(2, 30)`
+    /// waits for `patTbl[1]`.
+    fn exec_pattern_index(&mut self, b: &mut BossBase, cx: &mut Cx, tbl: &[i32], i: i32) -> i32 {
+        let x = self;
+        let orig = i;
+        let mut s = i;
+        let mut pat = word(tbl, s);
+        s += 1;
+        b.move_spd = 0;
+        b.move_vector = VF0;
+        if pat == -1 {
+            pat = word(tbl, 0);
+            s = 1;
+        }
+        b.pat_num = pat;
+        let me = cx.me;
+        let own = words(cx.volume(), b.pat_tbl);
+        match pat {
+            18 => b.change_action(cx, act::MAGIC, 3, true),
+            17 => b.change_action(cx, act::DATA_DRAIN_ATK, 3, true),
+            16 => b.change_action(cx, act::EYE_LASER, 3, true),
+            15 => b.change_action(cx, act::CHARM, 3, true),
+            14 => b.change_action(cx, act::LIGHT_BALL, 3, true),
+            1 => {
+                let n = if b.epitaph != 0 { act::EPITAPH_WAVE } else { act::WAVE };
+                b.change_action(cx, n, 3, true);
+            }
+            2 => {
+                let mut t = word(own, s);
+                s += 1;
+                if t == -1 && !cx.annihilated() {
+                    t = 30;
+                }
+                b.stop_time = t;
+                b.stop_counter = 0;
+                if b.epitaph != 0 {
+                    b.change_action(cx, act::EPITAPH, 3, true);
+                } else {
+                    b.change_action(cx, act::NEUTRAL, 1, true);
+                }
+            }
+            9..=11 => {
+                if pat != 11 {
+                    let ty = word(own, s);
+                    s += 1;
+                    if ty < 0 {
+                        // A living member's pick: those on the lists and up, one
+                        // by ccRand (the first draw dropped).
+                        let _ = cx.cc.rand();
+                        let up: Vec<usize> = cx
+                            .party
+                            .members
+                            .into_iter()
+                            .flatten()
+                            .filter(|&m| cx.valid(Some(m)) && !cx.dead(m))
+                            .collect();
+                        if up.is_empty() {
+                            x.exec_pattern(b, cx, 2, -1);
+                            return s;
+                        }
+                        let r = cx.cc.rand().unsigned_abs() as usize;
+                        cx.scene.chars[me].target_char = Some(up[r % up.len()]);
+                    } else {
+                        b.select(cx, ty);
+                    }
+                }
+                if !cx.target_ok(cx.scene.chars[me].target_char) {
+                    let t = b.select(cx, 3);
+                    if !cx.target_ok(t) {
+                        x.exec_pattern(b, cx, 2, 30);
+                        return orig;
+                    }
+                }
+                b.calc_target_info(cx);
+                if pat == 10 {
+                    // @1198 read, a skill drawn and dropped: OnThinkSkill casts
+                    // its own.
+                    let _ = (cx.cc.rand() % 3).abs();
+                    b.change_action(cx, act::SKILL, 3, true);
+                    return s;
+                }
+                let sid = word(own, s);
+                s += 1;
+                let on = if pat == 9 { cx.scene.chars[me].target_char } else { Some(me) };
+                if let Some(tp) = on
+                    && let Some(k) = item::item_skill_request(cx.t, cx.scene, me, tp, sid, 1, false, cx.rand)
+                {
+                    cx.out(Out::Skill(tp, k));
+                }
+                x.exec_pattern(b, cx, 2, -2);
+            }
+            _ => return base_exec_pattern_index(x, b, cx, tbl, orig),
+        }
+        s
+    }
+}
+
+// --- Think ----------------------------------------------------------------------------------
+
+/// `ccBoss06::Think` (0x003a4310).
+fn think(b: &mut BossBase, x: &mut Macha, o: &mut Others, cx: &mut Cx) {
+    match b.act_num {
+        act::NEUTRAL => on_neutral(b, x, cx, false),
+        act::DAMAGE0 | act::DAMAGE1 => on_damage(b, cx),
+        act::LIGHT_BALL => on_light_ball(b, x, cx),
+        act::WAVE => on_wave(b, x, wave(o), cx),
+        act::CHARM => on_charm(b, x, cx),
+        act::EYE_LASER => on_eye_laser(b, x, cx),
+        act::DASH_CENTER => on_dash_center(b, x, cx),
+        act::DRAIN => on_drain(b, x, cx),
+        act::EPITAPH => on_neutral(b, x, cx, true),
+        act::EPITAPH_WAVE => on_epitaph_wave(b, wave(o), cx),
+        act::DEAD => on_dead(b, x, cx),
+        act::ESCAPE => on_escape(b, x, cx),
+        act::CHASE => on_chase(b, x, cx),
+        act::BACK_DASH => on_back_dash(b, cx),
+        act::TRANSFER => on_transfer(b, x, cx),
+        act::SKILL => on_skill(b, x, cx),
+        act::DATA_DRAIN_ATK => on_data_drain_atk(b, x, cx),
+        act::MAGIC => on_magic(b, x, cx),
+        _ => b.change_action(cx, act::NEUTRAL, 0, true),
+    }
+}
+
+/// `OnThinkNeutral` (0x003a4980) and `OnThinkEpitaph` (0x003a76b0, which
+/// also counts): turned to the target, the wait, then the next pattern at
+/// the nearest.
+fn on_neutral(b: &mut BossBase, x: &mut Macha, cx: &mut Cx, epitaph: bool) {
+    if epitaph {
+        b.act_count += 1;
+        b.move_spd = 0;
+        b.move_vector = VF0;
+        b.set_dirc(b.target_dirc);
+    } else {
+        b.set_dirc(b.target_dirc);
+        b.move_spd = 0;
+        b.move_vector = VF0;
+    }
+    if !b.wait_over(cx) {
+        return;
+    }
+    let t = b.select(cx, 0);
+    if !cx.valid(t) {
+        return;
+    }
+    b.calc_target_info(cx);
+    x.change_next_pattern(b, cx);
+}
+
+/// `OnThinkDamage` (0x003a4ae0): SE 243 once; back to the neutral as the
+/// clip ends, the wait counted on through it.
+fn on_damage(b: &mut BossBase, cx: &mut Cx) {
+    if b.act_proccess == 0 {
+        b.act_proccess += 1;
+        cx.se3d(243);
+    }
+    let (time, mut counter) = (b.stop_time, b.stop_counter);
+    if time > 0 && time != counter {
+        counter += 1;
+    }
+    if b.anm_status != 0 {
+        b.change_action(cx, act::NEUTRAL, 0, true);
+    }
+    b.stop_time = time;
+    b.stop_counter = counter;
+}
+
+/// `OnThinkChase` (0x003a4be0): after the target at 100 until within 300
+/// or 301 frames, an after-image every fourth; out of the arena a dash of
+/// 500.
+fn on_chase(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    let c = b.act_count;
+    b.act_count += 1;
+    if c & 3 == 0 {
+        // SetBlendTypeAfterImage(1), EntryAfterImage(0), (0); its SE 224 at
+        // c == 1 cannot come.
+        cx.out(Out::AfterImage);
+    }
+    match b.act_proccess {
+        0 => {
+            let t = b.select(cx, 4);
+            if !cx.target_ok(t) {
+                x.exec_pattern(b, cx, 2, -1);
+                return;
+            }
+            b.calc_target_info(cx);
+            b.erase_cmnd_target(cx);
+            cx.cursor(true);
+            b.move_dirc = b.target_dirc;
+            b.move_spd = 0x42c8_0000;
+            b.act_proccess += 1;
+        }
+        1 => {
+            if ee::lt(b.target_dist, 0x4396_0000) || c >= 301 {
+                b.entry_cmnd_target(cx);
+                cx.cursor(false);
+                x.change_next_pattern(b, cx);
+                return;
+            }
+            let pp = cx.scene.chars[me].pos_p;
+            if !super::fidchell::valid_area(b, cx, pp) {
+                b.entry_cmnd_target(cx);
+                cx.cursor(false);
+                x.exec_pattern(b, cx, 6, 500);
+                return;
+            }
+        }
+        _ => {}
+    }
+    b.move_dirc = b.target_dirc;
+    b.dirc[2] = b.target_dirc;
+}
+
+/// `OnThinkDashCenter` (0x003a4e90): the base's dash (act 7) at 50 to
+/// `dashPos`, 121 frames at most, off the targets.
+fn on_dash_center(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    b.spd_up(0x4248_0000, 0x4248_0000);
+    match b.act_proccess {
+        0 => {
+            b.erase_cmnd_target(cx);
+            cx.cursor(true);
+            b.act_proccess += 1;
+            cx.se3d(229);
+        }
+        1 => {
+            if b.act_count & 3 == 3 {
+                cx.out(Out::AfterImage);
+                if b.act_count == 3 {
+                    let pos = cx.pos();
+                    cx.out(Out::Se3dNote { se: 57, pos, note: 55 });
+                    cx.se3d(57);
+                }
+            }
+            if b.act_count >= 121 {
+                b.act_proccess += 1;
+                return;
+            }
+            let p = super::w2p(cx, b.dash_pos);
+            let pp = cx.scene.chars[me].pos_p;
+            b.move_dirc = get_dirc(pp, p);
+            if ee::lt(super::dist(cx, pp, p), 0x4348_0000) {
+                b.act_proccess += 1;
+            }
+            b.dirc[2] = b.move_dirc;
+            b.act_count += 1;
+        }
+        2 => {
+            b.entry_cmnd_target(cx);
+            cx.cursor(false);
+            x.change_next_pattern(b, cx);
+        }
+        _ => {}
+    }
+}
+
+/// `OnThinkSkill` (0x003a50a0): skill 161 on the target under the boss
+/// camera's free eye, the stage darkened; its start at 45, the skill once
+/// the start ends (15 frames at least), the stage back 50 frames on.
+fn on_skill(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    let c = b.act_count;
+    b.act_count += 1;
+    b.set_dirc(b.target_dirc);
+    match b.act_proccess {
+        0 => {
+            // SelectTarget's type is a1 as the switch left it: 4, the most
+            // physical attack.
+            let t = b.select(cx, 4);
+            if !cx.target_ok(t) {
+                x.exec_pattern(b, cx, 2, -1);
+                return;
+            }
+            b.calc_target_info(cx);
+            cx.out(Out::SwitchLayer);
+            x.stage_eff = b.begin_stage_effect(cx, DARK, [15, 15, 30000]);
+            let mut vp = b.target_pos;
+            vp[2] = 0x4348_0000;
+            b.free_cam_from(cx, vp, [0, 0, b.target_dirc, 0], [0x447a_0000, 0, 0, ONE]);
+            b.erase_cmnd_target(cx);
+            cx.cursor(true);
+            b.lock_player(cx, true);
+            x.skill_id = SKILL;
+            cx.out(Out::CinemaSkill(x.skill_id));
+            b.act_count = 0;
+            b.act_proccess += 1;
+        }
+        1 => {
+            if c < 45 {
+                return;
+            }
+            cx.out(Out::SkillStart { who: me, sid: x.skill_id });
+            x.eff_start = Some(super::fidchell::eff::SKILL_START_LIFE);
+            b.act_count = 0;
+            b.act_proccess += 1;
+        }
+        2 => {
+            // The start's controller: its endFlag once its life is out.
+            if let Some(n) = x.eff_start {
+                x.eff_start = (n > 1).then_some(n - 1);
+            }
+            if c < 15 || x.eff_start.is_some() {
+                return;
+            }
+            b.entry_cmnd_target(cx);
+            cx.cursor(false);
+            if let Some(tp) = cx.scene.chars[me].target_char
+                && let Some(k) = item::item_skill_compel(cx.t, cx.scene, me, tp, x.skill_id, 0, false, cx.rand)
+            {
+                cx.out(Out::Skill(tp, k));
+            }
+            b.erase_cmnd_target(cx);
+            cx.cursor(true);
+            b.act_count = 0;
+            b.act_proccess += 1;
+        }
+        3 if c == 50 => {
+            let id = std::mem::replace(&mut x.stage_eff, -1);
+            b.end_stage_effect(cx, id, DARK, 15);
+            b.act_proccess += 1;
+            b.act_count = 0;
+        }
+        4 if c == 15 => {
+            b.unlock_player();
+            b.entry_cmnd_target(cx);
+            cx.cursor(false);
+            b.cam_mode(cx, 6);
+            cx.out(Out::SwitchLayer);
+            cx.out(Out::Cinema(None));
+            x.change_next_pattern(b, cx);
+        }
+        _ => {}
+    }
+}
+
+/// `OnThinkEscape` (0x003a55e0): away from the target at 30, turned a
+/// quarter off it every 32 frames (toward the centre out of the arena),
+/// for 300 frames.
+fn on_escape(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    let c = b.act_count;
+    b.act_count += 1;
+    b.move_spd = 0x41f0_0000;
+    if c & 31 == 0 {
+        let off = libm::fabsf(ee::sub(b.target_dirc, b.center_dirc));
+        let mut r =
+            if ee::lt(off, HALF_PI) { ee::sub(b.target_dirc, HALF_PI) } else { ee::add(HALF_PI, b.target_dirc) };
+        if ee::le(r, PI) && ee::lt(r, NEG_PI) {
+            r = ee::add(r, TWO_PI);
+        }
+        b.act_dirc[2] = r;
+    }
+    b.move_dirc = geom::set_dirc(b.move_dirc, b.act_dirc[2], 256);
+    let pp = cx.scene.chars[me].pos_p;
+    if !super::fidchell::valid_area(b, cx, pp) {
+        b.act_dirc[2] = b.center_dirc;
+    }
+    match b.act_proccess {
+        0 => {
+            let t = b.select(cx, 0);
+            if !cx.target_ok(t) {
+                x.exec_pattern(b, cx, 2, -1);
+                return;
+            }
+            b.calc_target_info(cx);
+            let pp = cx.scene.chars[me].pos_p;
+            if !super::fidchell::valid_area(b, cx, pp) {
+                b.move_dirc = b.center_dirc;
+            }
+            b.act_proccess += 1;
+        }
+        1 => {
+            if c == 300 {
+                x.change_next_pattern(b, cx);
+                return;
+            }
+            if b.stop != 0 || cx.scene.chars[me].cond[cond::HOLD] != 0 {
+                b.move_spd = 0;
+            }
+        }
+        _ => {}
+    }
+    b.dirc[2] = b.move_dirc;
+}
+
+/// `OnThinkTransfer` (0x003a58a0), which nothing reaches: off the targets,
+/// the blur's callback swapped for `ccBoss06BlurParamFuncCB`, a fade out
+/// to `m_transferPos`, a fade in, the blur eased home, then the neutral.
+fn on_transfer(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    match b.act_proccess {
+        0 => {
+            b.erase_cmnd_target(cx);
+            cx.cursor(true);
+            x.org_blur = x.blur_func;
+            x.blur_func = Some(BlurFunc::Boss06);
+            cx.out(Out::Blur(Set::Func(BlurFunc::Boss06)));
+            cx.out(Out::BlurSinRot(NEG_HALF_PI));
+            b.act_proccess += 1;
+        }
+        1 => {
+            let mut t = ee::sub(b.set_transparency, 0x3c36_0b61);
+            if ee::lt(t, 0) {
+                t = 0;
+                cx.scene.chars[me].pos = x.transfer_pos;
+                b.act_proccess += 1;
+            }
+            b.transparency = t;
+            b.set_transparency = t;
+        }
+        2 => {
+            let mut t = ee::add(b.set_transparency, 0x3d88_8889);
+            if !ee::le(t, ONE) {
+                t = ONE;
+                cx.out(Out::Blur(Set::Ease));
+                b.act_proccess += 1;
+            }
+            b.transparency = t;
+            b.set_transparency = t;
+        }
+        3 if cx.disc.blur_exit != 0 => {
+            b.entry_cmnd_target(cx);
+            cx.cursor(false);
+            b.change_action(cx, act::NEUTRAL, 1, false);
+            if let Some(f) = x.org_blur {
+                cx.out(Out::Blur(Set::Func(f)));
+            }
+            x.blur_func = x.org_blur;
+            cx.out(Out::Blur(Set::Enable));
+            x.transfer_pos = b.center_pos;
+        }
+        _ => {}
+    }
+    b.set_dirc(b.target_dirc);
+}
+
+/// `OnThinkBackDash` (0x003a5b60), which nothing reaches: back from the
+/// camera at 150, zigzagging a third of a turn every 10 frames with dust,
+/// for 31 frames; out of the arena it stops at once.
+fn on_back_dash(b: &mut BossBase, cx: &mut Cx) {
+    let me = cx.me;
+    let c = b.act_count;
+    b.act_count += 1;
+    if c == 0 {
+        b.erase_cmnd_target(cx);
+        cx.cursor(true);
+        b.spd_up(0x4316_0000, 0x4316_0000);
+        let pp = cx.scene.chars[me].pos_p;
+        if !super::fidchell::valid_area(b, cx, pp) {
+            b.move_dirc = wrap(ee::add(PI, cx.cams_ref().rot()[2]));
+        }
+        b.dirc[2] = b.move_dirc;
+        return;
+    }
+    let pp = cx.scene.chars[me].pos_p;
+    if !super::fidchell::valid_area(b, cx, pp) {
+        b.entry_cmnd_target(cx);
+        cx.cursor(false);
+        b.move_spd = 0;
+        b.move_vector = VF0;
+        b.change_action(cx, act::NEUTRAL, 1, false);
+        return;
+    }
+    if b.act_count % 10 == 0 {
+        let r = cx.cams_ref().rot()[2];
+        b.move_dirc = if b.act_proccess != 0 { ee::add(0x3f86_0a92, r) } else { ee::sub(r, 0x3f86_0a92) };
+        b.act_proccess ^= 1;
+        b.move_dirc = wrap(b.move_dirc);
+        let vel =
+            [ee::mul(0x4040_0000, libm::cosf(b.move_dirc)), ee::mul(0x4040_0000, libm::sinf(b.move_dirc)), 0, ONE];
+        let pos = cx.pos();
+        cx.out(Pic::Smoke { pos, vel });
+    }
+    if b.act_count >= 31 {
+        b.entry_cmnd_target(cx);
+        cx.cursor(false);
+        b.move_spd = 0;
+        b.move_vector = VF0;
+        b.change_action(cx, act::NEUTRAL, 3, false);
+    }
+    b.dirc[2] = b.move_dirc;
+}
+
+/// `OnThinkLightBall` (0x003a5f10), on effLayer: the ball charged over the
+/// head with a light circling it, then thrown at the target, quickening by
+/// 2.5 a frame to 500; boss skill 21 where it lands, and its shock.
+fn on_light_ball(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    let f = b.anm.frame();
+    if f < 41 && f & 3 == 0 {
+        cx.out(Out::AfterImageWith(WHITE_IMAGE));
+    }
+    match b.act_proccess {
+        0 => {
+            x.ball_speed = 0x42c8_0000;
+            x.anm_ball_charge.set(BALL_CHARGE, cx.clips);
+            x.anm_ball.set(BALL, cx.clips);
+            x.ball_pos = cx.pos();
+            x.ball_pos[2] = 0x4409_8000;
+            // The light made at the origin (ccLight's unit matrix); it
+            // follows the ball from frame 20.
+            x.light = true;
+            cx.out(Out::Light(Some(ball_light([0, 0, 0, ONE]))));
+            x.light_rot = rand_f(cx.cc, PI);
+            b.lock_player(cx, true);
+            b.erase_cmnd_target(cx);
+            cx.cursor(true);
+            cx.out(Out::Cinema(Some(21)));
+            cx.out(Out::SwitchLayer);
+            x.stage_eff = b.begin_stage_effect(cx, DARK, [15, 15, 30000]);
+            let mut vp = cx.pos();
+            vp[2] = ee::add(vp[2], 0x4396_0000);
+            let d = [b.dirc[0], b.dirc[1], b.target_dirc, b.dirc[3]];
+            b.free_cam_from(cx, vp, d, [0x44fa_0000, 0, 0, ONE]);
+            b.dirc[2] = b.target_dirc;
+            cx.out(Out::Se { se: 242 });
+            b.act_proccess += 1;
+        }
+        1 => {
+            if f < 20 {
+                return;
+            }
+            let done = x.anm_ball_charge.forward();
+            let mut p = cx.pos();
+            p[2] = 0x4409_8000;
+            let (clip, time) = (BALL_CHARGE.to_string(), x.anm_ball_charge.posed);
+            cx.out(crate::boss::Picture::anm(clip, time, p, b.dirc, crate::boss::AnmLayer::Eff));
+            let mut p = cx.pos();
+            p[2] = 0x4396_0000;
+            x.light_rot = ee::add(x.light_rot, 0x3e56_7750);
+            if !ee::le(x.light_rot, PI) {
+                x.light_rot = ee::sub(x.light_rot, TWO_PI);
+            }
+            let m = geom::rot_matrix_z(&geom::rot_matrix_z(&geom::UNIT, NEG_HALF_PI), x.light_rot);
+            let v = geom::apply(&m, [0x4348_0000, 0, 0, ONE]);
+            let p = super::p2w(cx, geom::vadd(super::w2p(cx, p), v));
+            cx.out(Out::Light(Some(ball_light(p))));
+            if f == 20 {
+                cx.out(Out::SeNote { se: 246, note: 55 });
+            }
+            if done {
+                cx.out(Out::SeNote { se: 57, note: 60 });
+                cx.out(Out::Light(None));
+                x.light = false;
+                b.act_proccess += 1;
+            }
+        }
+        2 => {
+            let a = wrap(libm::atan2f(0x4409_8000, b.target_dist));
+            let m = geom::rot_matrix_y(&geom::UNIT, a);
+            let m = geom::rot_matrix_z(&m, b.target_dirc);
+            let m = geom::rot_matrix_z(&m, NEG_HALF_PI);
+            let v = geom::apply(&m, [x.ball_speed, 0, 0, ONE]);
+            x.ball_pos = super::p2w(cx, geom::vadd(super::w2p(cx, x.ball_pos), v));
+            x.anm_ball.forward();
+            let (clip, time) = (BALL.to_string(), x.anm_ball.posed);
+            cx.out(crate::boss::Picture::anm(clip, time, x.ball_pos, b.dirc, crate::boss::AnmLayer::Eff));
+            if f == 140 {
+                let vp = b.target_pos;
+                b.free_cam_from(cx, vp, b.dirc, [0x44bb_8000, 0, 0x42c8_0000, ONE]);
+            }
+            x.ball_speed = ee::add(x.ball_speed, 0x4020_0000);
+            if !ee::le(x.ball_speed, 0x43fa_0000) {
+                x.ball_speed = 0x43fa_0000;
+            }
+            if ee::le(x.ball_pos[2], 0) {
+                b.act_proccess += 1;
+                let tp = b.target_pos;
+                b.skill_damage(cx, None, Some(tp), 21);
+                x.ball_pos[2] = 0;
+                let pos = x.ball_pos;
+                // ccBossEffLightBallShock's constructor makes its ring
+                // first: (0, 2/3, 10), model 180.
+                let param = [0, 0x3f2a_aaab, 0x4120_0000, 0];
+                b.effect_at(cx, EffKind::AutoSamonRingOf { n: 180, param }, pos, [0, 0, 0, ONE]);
+                b.make_fx(cx, EffKind::LightBallShock, Fx::Shock(eff::Shock::new(pos)), pos, VF0);
+                cx.out(Out::SeNote { se: 35, note: 60 });
+                b.act_count = 0;
+            }
+        }
+        3 => {
+            let c = b.act_count;
+            b.act_count += 1;
+            if c < 60 || b.anm_status == 0 {
+                return;
+            }
+            b.cam_mode(cx, 6);
+            let id = std::mem::replace(&mut x.stage_eff, -1);
+            b.end_stage_effect(cx, id, DARK, 15);
+            b.act_count = 0;
+            b.act_proccess += 1;
+        }
+        4 => {
+            let c = b.act_count;
+            b.act_count += 1;
+            if c != 15 {
+                return;
+            }
+            cx.out(Out::Cinema(None));
+            cx.out(Out::SwitchLayer);
+            b.entry_cmnd_target(cx);
+            cx.cursor(false);
+            b.unlock_player();
+            x.change_next_pattern(b, cx);
+        }
+        _ => {}
+    }
+    let _ = me;
+}
+
+/// `OnThinkWave` (0x003a6ad0): the wave twice its size at 40 frames of the
+/// clip, a clear flash, boss skill 22 15 frames on with Macha's SP drain
+/// at 100.
+fn on_wave(b: &mut BossBase, x: &mut Macha, w: &mut Wave, cx: &mut Cx) {
+    let me = cx.me;
+    match b.act_proccess {
+        0 => {
+            w.anm.set(super::ANM_WAVE, cx.clips);
+            w.anm.speed = 512;
+            b.act_proccess += 1;
+            let pos = cx.pos();
+            cx.out(Out::Se3dNote { se: 242, pos, note: 62 });
+        }
+        1 => {
+            let f = b.anm.frame();
+            if (f as u32) < 40 {
+                return;
+            }
+            if f == 40 {
+                let (pos, dirc) = (cx.pos(), b.dirc);
+                b.effect_at(cx, EffKind::WaveShock, pos, dirc);
+                cx.out(Out::Flash { t: 15, colour: 0x00e0_ffff });
+            } else {
+                let c = b.act_count;
+                b.act_count += 1;
+                if c == 15 {
+                    wave_damage(b, cx);
+                }
+            }
+            let done = w.anm.forward();
+            let mut pos = cx.pos();
+            pos[2] = ee::add(pos[2], 0x4248_0000);
+            cx.out(Out::Wave {
+                who: cx.me,
+                time: w.anm.posed,
+                pos,
+                dirc: b.dirc,
+                place: crate::boss::WavePlace::ZyxScale(0x4000_0000),
+            });
+            if done && b.anm_status != 0 {
+                x.change_next_pattern(b, cx);
+            }
+            if cx.in_shake_range(cx.pos()) {
+                b.quake_cam(cx, 0x420c_0000);
+            }
+        }
+        _ => {}
+    }
+    let _ = me;
+}
+
+/// Boss skill 22 at the boss with its `DRAIN_SP` at 100 (`condition[3]`),
+/// both drains cleared after.
+fn wave_damage(b: &mut BossBase, cx: &mut Cx) {
+    let me = cx.me;
+    cx.scene.chars[me].cond[cond::DRAIN_SP] = 100;
+    let pos = cx.pos();
+    b.skill_damage(cx, None, Some(pos), 22);
+    cx.scene.chars[me].cond[cond::DRAIN_HP] = 0;
+    cx.scene.chars[me].cond[cond::DRAIN_SP] = 0;
+}
+
+/// `OnThinkEpitaphWave` (0x003a7810): the Epitaph's wave, a flash at 35
+/// frames of the clip, boss skill 22 15 frames on.
+fn on_epitaph_wave(b: &mut BossBase, w: &mut Wave, cx: &mut Cx) {
+    match b.act_proccess {
+        0 => {
+            w.anm.set(super::ANM_WAVE, cx.clips);
+            w.anm.speed = 512;
+            b.act_proccess += 1;
+        }
+        1 => {
+            let f = b.anm.frame();
+            if f == 16 {
+                cx.se3d(223);
+                return;
+            }
+            if f == 30 {
+                cx.se3d(224);
+                return;
+            }
+            if (f as u32) < 35 {
+                return;
+            }
+            let c = b.act_count;
+            b.act_count += 1;
+            // The count read again after the step: the blow at its 15th.
+            if c == 0 {
+                let (pos, dirc) = (cx.pos(), b.dirc);
+                b.effect_at(cx, EffKind::WaveShockScaled { scale: 0x4000_0000 }, pos, dirc);
+                cx.out(Out::Flash { t: 15, colour: 0x80e0_ffff });
+            } else if b.act_count == 15 {
+                wave_damage(b, cx);
+            }
+            let done = w.anm.forward();
+            let pos = cx.pos();
+            cx.out(Out::Wave { who: cx.me, time: w.anm.posed, pos, dirc: b.dirc, place: crate::boss::WavePlace::Zyx });
+            if b.anm_status != 0 && done {
+                b.change_action(cx, act::EPITAPH, 3, true);
+            }
+            if cx.in_shake_range(cx.pos()) {
+                b.quake_cam(cx, 0x420c_0000);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `OnThinkCharm` (0x003a6d70): with any member up, the stage turned pink
+/// under the boss camera's free eye; at 95 frames of the clip skill 159
+/// compelled on each member up; back as the clip ends.
+fn on_charm(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    let f = b.anm.frame();
+    if f & 7 == 0 {
+        cx.out(Out::AfterImageWith(WHITE_IMAGE));
+    }
+    match b.act_proccess {
+        0 => {
+            let up = cx.party.members.into_iter().flatten().any(|m| cx.valid(Some(m)) && !cx.dead(m));
+            if !up {
+                x.exec_pattern(b, cx, 2, -1);
+                return;
+            }
+            b.lock_player(cx, true);
+            b.erase_cmnd_target(cx);
+            cx.cursor(true);
+            cx.out(Out::Cinema(Some(69)));
+            cx.out(Out::SwitchLayer);
+            x.stage_eff = b.begin_stage_effect(cx, PINK, [15, 15, 30000]);
+            b.dirc[2] = b.target_dirc;
+            let mut vp = cx.pos();
+            vp[2] = ee::add(vp[2], 0x4348_0000);
+            b.free_cam_from(cx, vp, [0, 0, b.target_dirc, 0], [0x447a_0000, 0, 0x4316_0000, ONE]);
+            b.act_proccess += 1;
+        }
+        1 => {
+            match f {
+                2 => cx.out(Out::SeNote { se: 242, note: 59 }),
+                40 => cx.out(Out::SeNote { se: 242, note: 62 }),
+                70 => cx.out(Out::SeNote { se: 242, note: 60 }),
+                _ => {}
+            }
+            if f == 95 {
+                for m in cx.party.members.into_iter().flatten() {
+                    if cx.target_ok(Some(m))
+                        && let Some(k) = item::item_skill_compel(cx.t, cx.scene, me, m, 159, 0, false, cx.rand)
+                    {
+                        cx.out(Out::Skill(m, k));
+                    }
+                }
+                return;
+            }
+            if b.anm_status != 0 {
+                let id = std::mem::replace(&mut x.stage_eff, -1);
+                b.end_stage_effect(cx, id, PINK, 15);
+                b.act_count = 0;
+                b.act_proccess += 1;
+            }
+        }
+        2 => {
+            let c = b.act_count;
+            b.act_count += 1;
+            if c == 15 {
+                cx.out(Out::Cinema(None));
+                cx.out(Out::SwitchLayer);
+                b.cam_mode(cx, 6);
+                b.unlock_player();
+                b.entry_cmnd_target(cx);
+                cx.cursor(false);
+                x.change_next_pattern(b, cx);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `OnThinkEyeLaser` (0x003a72f0): a laser from each eye at where the
+/// target stands, at 100; once the first has struck the land, a blow of
+/// nothing on the target and the neutral.
+fn on_eye_laser(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    match b.act_proccess {
+        0 => {
+            let tp = b.target_pos;
+            // The eyes, where the lasers leave from: the body as last
+            // drawn (`GetSubstAdrsF`'s LW matrix).
+            let [r, l] = EYES.map(|name| cx.field.node(me, name).unwrap_or_default());
+            let first = b.make_fx(cx, EffKind::LaserShot, Fx::Laser(eff::Laser::new(cx, r, tp, 0x42c8_0000)), r, VF0);
+            b.make_fx(cx, EffKind::LaserShot, Fx::Laser(eff::Laser::new(cx, l, tp, 0x42c8_0000)), l, VF0);
+            x.eff_laser = Some(first);
+            b.act_proccess += 1;
+        }
+        1 => {
+            if b.effects.enabled(x.eff_laser) {
+                return;
+            }
+            if let Some(t) = cx.scene.chars[me].target_char.filter(|&t| cx.valid(Some(t))) {
+                cx.affect(t, 1, 0);
+            }
+            b.change_action(cx, act::NEUTRAL, 1, true);
+        }
+        _ => {}
+    }
+}
+
+/// `OnThinkDead` (0x003a7500): off the lists, the dead effect; exit once
+/// it ends.
+fn on_dead(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    match b.act_proccess {
+        0 => {
+            crate::fellow::delete_cmnd(cx.scene, cx.me);
+            cx.out(Out::DeleteCmnd);
+            x.eff_dead = Some(b.begin_dead_effect(cx, 0x44fa_0000, 0x44fa_0000));
+            b.act_proccess += 1;
+        }
+        1 if !b.effects.enabled(x.eff_dead) => b.exit = 1,
+        _ => {}
+    }
+}
+
+/// `OnThinkDrain` (0x003a75d0): drained; 6000 HP, the Epitaph's table,
+/// act 12.
+fn on_drain(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    b.cheat_hp = 0;
+    cx.scene.chars[me].hp = EPITAPH_HP;
+    cx.scene.chars[me].max_hp = EPITAPH_HP;
+    set_pattern_mode(b, x, cx, 3);
+    b.change_action(cx, act::EPITAPH, 3, true);
+    b.move_spd = 0;
+}
+
+/// `OnThinkDataDrainAtk` (0x003a7aa0): a member drained through menu 74
+/// (stream 98).
+fn on_data_drain_atk(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    let c = b.act_count;
+    b.act_count += 1;
+    match b.act_proccess {
+        0 => {
+            let t = b.select(cx, 0);
+            if !cx.target_ok(t) {
+                x.exec_pattern(b, cx, 2, -1);
+                return;
+            }
+            b.calc_target_info(cx);
+            b.lock_player(cx, false);
+            b.erase_cmnd_target(cx);
+            cx.cursor(true);
+            cx.out(Out::Cinema(Some(-1)));
+            b.act_count = 0;
+            b.act_proccess += 1;
+        }
+        1 if c == 45 => {
+            let id = cx.scene.chars[me].target_char.map_or(-1, |t| i32::from(cx.scene.chars[t].id()));
+            let slot = cx.party.slot_of(id);
+            cx.out(Out::StreamMenu { stream: 98, mask: 1 << slot });
+            b.act_count = 0;
+            b.act_proccess += 1;
+        }
+        2 if cx.env.menu_type == -1 => {
+            b.unlock_player();
+            b.entry_cmnd_target(cx);
+            cx.cursor(false);
+            let t = cx.scene.chars[me].target_char;
+            if let Some(tp) = t
+                && cx.target_ok(t)
+            {
+                cx.affect(tp, 13, 0);
+            }
+            cx.out(Out::Cinema(None));
+            x.change_next_pattern(b, cx);
+        }
+        _ => {}
+    }
+}
+
+/// `OnThinkMagic` (0x003a7d30): one of `@1913` by the frame count on the
+/// target under the boss camera's free eye, the stage darkened; the spell
+/// at 45, the stage back when it is over (90-150 frames by spell).
+fn on_magic(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    let c = b.act_count;
+    b.act_count += 1;
+    match b.act_proccess {
+        0 => {
+            let t = b.select(cx, 0);
+            if !cx.target_ok(t) {
+                x.exec_pattern(b, cx, 2, -1);
+                return;
+            }
+            b.calc_target_info(cx);
+            cx.out(Out::SwitchLayer);
+            x.stage_eff = b.begin_stage_effect(cx, DARK, [15, 15, 3000]);
+            b.lock_player(cx, true);
+            b.erase_cmnd_target(cx);
+            cx.cursor(true);
+            x.skill_id = magic_skill(cx, (cx.env.count & 3) as usize);
+            cx.out(Out::CinemaSkill(x.skill_id));
+            let mut vp = b.target_pos;
+            vp[2] = 0x4348_0000;
+            b.free_cam_from(cx, vp, [0, 0, b.target_dirc, 0], [0x44fa_0000, 0, 0, ONE]);
+            b.act_proccess += 1;
+        }
+        1 if c == 45 => {
+            if let Some(tp) = cx.scene.chars[me].target_char
+                && let Some(k) = item::item_skill_request(cx.t, cx.scene, me, tp, x.skill_id, 1, false, cx.rand)
+            {
+                cx.out(Out::Skill(tp, k));
+            }
+            b.act_count = 0;
+            b.act_proccess += 1;
+        }
+        2 => {
+            let wait = match x.skill_id {
+                260 | 220 => 120,
+                204 => 150,
+                228 => 90,
+                _ => -1,
+            };
+            if c == wait {
+                let id = std::mem::replace(&mut x.stage_eff, -1);
+                b.end_stage_effect(cx, id, DARK, 15);
+                b.act_count = 0;
+                b.act_proccess += 1;
+            }
+        }
+        3 if c == 15 => {
+            cx.out(Out::Cinema(None));
+            b.entry_cmnd_target(cx);
+            cx.cursor(false);
+            cx.out(Out::SwitchLayer);
+            b.unlock_player();
+            b.cam_mode(cx, 6);
+            x.change_next_pattern(b, cx);
+        }
+        _ => {}
+    }
+}
+
+// --- Affect ---------------------------------------------------------------------------------
+
+/// `ccBoss06::Affect` (0x003a44a0): its own hits (1 and 3), the base's for
+/// the rest. A hit lands whatever `actForbid` or the player's lock; under
+/// the cheat it takes a tenth, never below half. At half its gauge in the
+/// normal table, the expert table.
+fn affect(b: &mut BossBase, x: &mut Macha, cx: &mut Cx) {
+    let me = cx.me;
+    let (t, p0, person) = {
+        let a = &cx.scene.chars[me].affect;
+        (a.ty, a.param[0], a.person)
+    };
+    if t != 1 && t != 3 {
+        b.base_affect(cx);
+        return;
+    }
+    if cx.annihilated() || cx.game_over {
+        return;
+    }
+    cx.out(Out::FlyFont { kind: 2, n: i32::from(p0) });
+    if p0 < 0 {
+        return;
+    }
+    cx.out(Out::HitMark { by: person });
+    let (hp, mhp) = (cx.scene.chars[me].hp, cx.scene.chars[me].max_hp);
+    let mut h = super::hit_hp(hp, p0, (b.cheat_hp != 0).then_some(10), mhp);
+    if h <= 0 {
+        h = 0;
+        cx.out(Out::ClearSpcCondition);
+        crate::affect::clear_conditions(&mut cx.scene.chars[me]);
+        b.move_spd = 0;
+        b.move_vector = VF0;
+        b.change_action(cx, act::DEAD, 2, true);
+    } else if t == 1 && b.act_num == act::NEUTRAL {
+        let (time, counter) = (b.stop_time, b.stop_counter);
+        let n = if cx.env.count & 1 != 0 { act::DAMAGE0 } else { act::DAMAGE1 };
+        b.change_action(cx, n, 0, true);
+        b.stop_time = time;
+        b.stop_counter = counter;
+    }
+    cx.scene.chars[me].hp = h;
+    let pp = cx.scene.param(me).map_or(0, |p| p.pp);
+    let id = usize::try_from(cx.scene.chars[me].id()).unwrap_or(0);
+    let max = cx.t.bosses.get(id).map_or(0, |r| r.max_pp);
+    if pp < max >> 1 || x.pat_mode != 0 {
+        return;
+    }
+    set_pattern_mode(b, x, cx, 2);
+}

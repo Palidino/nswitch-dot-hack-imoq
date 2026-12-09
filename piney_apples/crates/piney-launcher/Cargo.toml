@@ -1,0 +1,36 @@
+[package]
+name = "piney-launcher"
+version = "0.1.9"
+description = "piney-apples: the player's program, one portable executable holding the launcher, the builder and the game."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# One executable: the window, piney-build's library behind Build and
+# piney-game's behind Play (the same program again, in game mode).
+[[bin]]
+name = "piney-apples"
+path = "src/main.rs"
+
+[dependencies]
+piney-build = { path = "../piney-build" }
+piney-codex = { path = "../piney-codex" }
+piney-data.workspace = true
+piney-events.workspace = true
+piney-desktop.workspace = true
+piney-game = { path = "../piney-game" }
+piney-input.workspace = true
+piney-controls.workspace = true
+# Zed's UI framework, pinned to its crates.io release.
+gpui = "=0.2.2"
+# The adapter the game would take, for the bug report (the game's own).
+wgpu = "30.0.1"
+pollster = "1.0.1"
+# The update check: GPUI's own HTTP client (rustls, ring, the system's
+# roots) used blocking, so no second TLS stack comes in.
+reqwest = { package = "zed-reqwest", version = "=0.12.15-zed", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+semver = "1.0.28"
+serde_json = "1.0.151"
+
+[lints]
+workspace = true

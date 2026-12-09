@@ -1,0 +1,44 @@
+{
+  "arch": "aarch64",
+  "llvm-target": "aarch64-unknown-none",
+  "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32",
+  "target-pointer-width": 64,
+  "max-atomic-width": 128,
+  "os": "horizon",
+  "env": "newlib",
+  "vendor": "nintendo",
+  "target-family": ["unix"],
+  "features": "+v8a,+neon,+crypto,+crc",
+  "linker": "rust-lld",
+  "linker-flavor": "gnu-lld",
+  "crt-objects-fallback": "false",
+  "pre-link-args": {
+    "gnu-lld": [
+      "-pie",
+      "--no-dynamic-linker",
+      "--gc-sections",
+      "-z", "now",
+      "-z", "nodynamic-undefined-weak",
+      "-z", "notext",
+      "--build-id=sha1",
+      "--wrap=threadCreate",
+      "--wrap=fchmod",
+      "--wrap=rename"
+    ]
+  },
+  "relocation-model": "pic",
+  "position-independent-executables": true,
+  "static-position-independent-executables": true,
+  "dynamic-linking": false,
+  "relro-level": "off",
+  "panic-strategy": "abort",
+  "stack-probes": { "kind": "inline" },
+  "has-thread-local": true,
+  "tls-model": "local-exec",
+  "metadata": {
+    "description": "Nintendo Switch homebrew (libnx, devkitA64's newlib), linked by rust-lld",
+    "tier": 3,
+    "host_tools": false,
+    "std": false
+  }
+}
