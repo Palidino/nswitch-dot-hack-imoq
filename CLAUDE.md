@@ -35,8 +35,8 @@ README.md is the public overview; docs/switch.md how it fits together.
 
 ## Next
 
-1. The Vita's checks on the Switch: New Game, town walk timings, fields,
-   saving and loading (flag files).
+1. The Vita's checks on the Switch: New Game, town walk timings, fields
+   (flag files). Saving and loading work (user, 2026-12-09).
 2. Docked 1080p, nxlink for faster iteration.
 
 ## Synced from vita-dothack

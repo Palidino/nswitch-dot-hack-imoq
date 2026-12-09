@@ -15,7 +15,8 @@ from your disc image at run time.
 ## Status
 
 Early and in progress. Running on a real console: the logos, the opening
-movie, the title and into the game, with sound and both sticks. Most of
+movie, the title and into the game, with sound, both sticks, and saving
+and loading. Most of
 what follows comes over from the Vita port, where it is checked further:
 
 - The game's `Session` stepped on one core while another batches and draws
@@ -29,8 +30,8 @@ what follows comes over from the Vita port, where it is checked further:
 
 Not done yet:
 
-- Much of the game has not been played on the Switch: saving and loading,
-  the fields, frame rates in busier scenes
+- Much of the game has not been played on the Switch: the fields, frame
+  rates in busier scenes
 - Docked play is drawn at 720p, scaled up
 - Long cutscene shadows show only in pieces (on the Vita too)
 
