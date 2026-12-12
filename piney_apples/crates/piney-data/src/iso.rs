@@ -104,13 +104,28 @@ impl Iso {
 
     /// Which of the four discs this is, from its `DATA/GCMN.PRG`
     /// ([`crate::volume`]); read once.
+    ///
+    /// A disc image's is kept by its path for the next `Iso` of it too: the
+    /// game opens the disc again for each room of a dungeon, and the
+    /// executable read and hashed took ~0.4 s of each on the Vita.
     pub fn volume(&mut self) -> Result<crate::volume::Volume> {
+        static SEEN: std::sync::Mutex<Vec<(PathBuf, crate::volume::Volume)>> = std::sync::Mutex::new(Vec::new());
         if let Some(v) = self.volume {
             return Ok(v);
+        }
+        if let Some(p) = &self.image {
+            let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| &e.0 == p).map(|e| e.1);
+            if let Some(v) = seen {
+                self.volume = Some(v);
+                return Ok(v);
+            }
         }
         let gcmn = self.read_path(crate::volume::GCMN_PATH)?;
         let v = crate::volume::Volume::detect(&gcmn).map_err(|e| Error::Format(e.to_string()))?;
         self.volume = Some(v);
+        if let Some(p) = &self.image {
+            SEEN.lock().unwrap_or_else(|e| e.into_inner()).push((p.clone(), v));
+        }
         Ok(v)
     }
 

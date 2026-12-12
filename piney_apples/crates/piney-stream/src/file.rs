@@ -1,12 +1,19 @@
 //! One CCSF file of a stream after `ccStream::DecodeSetup`: the setup chunks
 //! the scene is built from (Obj, ExtObj, Obj2, Clump, Camera, Light, Layer,
-//! Shadow, Pcm, then Frame), and the frame section as a list of records. The
+//! Shadow, Pcm, then Frame), and the frame section's records, walked as they
+//! are played ([`StreamFile::record_at`]). A scene played from a stream's
+//! archive reads them from the disc as it goes ([`StreamFile::read_streamed`]):
+//! `str0120` (event 4, Aura gives Orca the book) is 0.2 MB of set-up and
+//! 83 MB of records, which whole crashed the Vita. The
 //! layouts are in `docs/formats/ccs.md`, the Shadow chunk in
 //! `docs/engine/shadow.md` and the Pcm chunk (one per voice language from
 //! Outbreak on) in `docs/formats/voice.md`.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::Read;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use piney_data::Result;
 use piney_data::archive::Archive;
@@ -174,8 +181,11 @@ pub struct StreamFile {
     pub stem: String,
     pub sf: Rc<SceneFile>,
     pub setup: Setup,
-    /// The frame section after the Frame chunk, Tops included.
-    pub records: Vec<Record>,
+    /// Where the frame section's records start: the end of the Frame
+    /// chunk (None: the file has none).
+    first: Option<usize>,
+    /// The frame section past `sf`'s bytes, when it was read without it.
+    frames: Option<RefCell<Window>>,
     /// Palettes changed on its materials ([`StreamFile::change_clut`]):
     /// (MAT_, the palette drawn instead), as `piney_draw::clut_of` takes
     /// them.
@@ -187,8 +197,24 @@ impl StreamFile {
     /// `piney_desktop::assets::SceneFile`).
     pub fn read(archive: &Archive, stem: &str) -> Result<Self> {
         let sf = Rc::new(SceneFile::read(archive, stem)?);
-        let (setup, records) = parse(&sf.ccs)?;
-        Ok(StreamFile { stem: stem.to_string(), sf, setup, records, clut_swaps: Vec::new() })
+        let (setup, first) = parse(&sf.ccs)?;
+        Ok(StreamFile { stem: stem.to_string(), sf, setup, first, frames: None, clut_swaps: Vec::new() })
+    }
+
+    /// [`StreamFile::read`], the bytes up to the frame section held
+    /// (shared with the drawing side's copy) and the records inflated from
+    /// `archive` as they are read, through a window that keeps the last
+    /// [`Window::KEEP`] bytes before the record being read.
+    pub fn read_streamed(archive: &Arc<Archive>, stem: &str) -> Result<Self> {
+        let sf = Rc::new(SceneFile::read_head(archive, stem)?);
+        let (setup, first) = parse(&sf.ccs)?;
+        let frames = first
+            .filter(|&f| f == sf.ccs.data.len())
+            .map(|f| {
+                let (archive, stem) = (archive.clone(), stem.to_string());
+                RefCell::new(Window { archive, stem, first: f, src: None, base: f, buf: Vec::new() })
+            });
+        Ok(StreamFile { stem: stem.to_string(), sf, setup, first, frames, clut_swaps: Vec::new() })
     }
 
     /// `GetSubstAdrsF(material)->tex.clutChunk = GetChunkAdrsF(clut)`
@@ -210,12 +236,76 @@ impl StreamFile {
         true
     }
 
+    /// The file's bytes as held: without the frame section when read by
+    /// [`StreamFile::read_streamed`]. [`StreamFile::bytes`] reads any.
     pub fn data(&self) -> &[u8] {
         &self.sf.ccs.data
     }
 
+    /// `f` of bytes `at..at + n` of the file, None past its end.
+    fn with<R>(&self, at: usize, n: usize, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        let end = at.checked_add(n)?;
+        let held = self.data();
+        if end <= held.len() {
+            return Some(f(&held[at..end]));
+        }
+        let w = self.frames.as_ref()?;
+        let mut w = w.borrow_mut();
+        w.fill(at, end).then(|| f(&w.buf[at - w.base..end - w.base]))
+    }
+
+    /// Bytes `at..at + n` of the file.
+    pub fn bytes(&self, at: usize, n: usize) -> Option<Vec<u8>> {
+        self.with(at, n, <[u8]>::to_vec)
+    }
+
+    pub fn u8_at(&self, at: usize) -> Option<u8> {
+        self.with(at, 1, |b| b[0])
+    }
+
     pub fn u32_at(&self, at: usize) -> u32 {
-        self.data().get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()))
+        self.with(at, 4, |b| u32::from_le_bytes(b.try_into().unwrap())).unwrap_or(0)
+    }
+
+    /// Where the first record of the frame section is: the place a scene
+    /// starts from ([`StreamFile::record_at`]).
+    pub fn first_record(&self) -> usize {
+        self.first.unwrap_or(usize::MAX)
+    }
+
+    /// The frame-section record at `p` and where the next starts; None at
+    /// the section's end, or where the walk is lost, as
+    /// `piney_data::ccs::Ccs::chunks` ends there.
+    pub fn record_at(&self, p: usize) -> Option<(Record, usize)> {
+        if p < self.first? {
+            return None;
+        }
+        if let Some(w) = &self.frames {
+            w.borrow_mut().forget_before(p);
+        }
+        let (word, size) = self.with(p, 8, |b| {
+            (u32::from_le_bytes(b[..4].try_into().unwrap()), u32::from_le_bytes(b[4..].try_into().unwrap()))
+        })?;
+        let (kind, tag) = (word as u16, (word >> 16) as u16);
+        if !(tag == 0xcccc || tag == 0) || !ccs::is_frame_kind(kind) {
+            return None;
+        }
+        let end = p.checked_add(8 + 4 * size as usize)?;
+        // The whole record is in the file (as the walk checks).
+        if end > p + 8 {
+            self.with(end - 1, 1, |_| ())?;
+        }
+        Some((Record { kind, at: p + 8, words: size as usize }, end))
+    }
+
+    /// The records from the first on.
+    pub fn records(&self) -> impl Iterator<Item = Record> + '_ {
+        let mut p = self.first_record();
+        std::iter::from_fn(move || {
+            let (r, next) = self.record_at(p)?;
+            p = next;
+            Some(r)
+        })
     }
 
     pub fn f32_at(&self, at: usize) -> f32 {
@@ -246,22 +336,21 @@ impl StreamFile {
 
     /// The frame numbers of the Tops, in order (the end Top included).
     pub fn tops(&self) -> impl Iterator<Item = u32> + '_ {
-        self.records.iter().filter(|r| r.kind == TOP).map(|r| self.u32_at(r.at))
+        self.records().filter(|r| r.kind == TOP).map(|r| self.u32_at(r.at))
     }
 }
 
-fn parse(c: &ccs::Ccs) -> Result<(Setup, Vec<Record>)> {
+/// The setup, and where the frame section starts.
+fn parse(c: &ccs::Ccs) -> Result<(Setup, Option<usize>)> {
     let d = &c.data;
     let u32_at = |at: usize| d.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
     let u16_at = |at: usize| d.get(at..at + 2).map_or(0, |b| u16::from_le_bytes(b.try_into().unwrap()));
     let mut s = Setup::default();
-    // Made at its size: a long scene's records run to some 10 MB.
-    let mut records = Vec::with_capacity(c.chunks().filter(|ch| ch.in_frames).count());
+    let mut first_at = None;
     for ch in c.chunks() {
         let q = ch.payload();
         if ch.in_frames {
-            records.push(Record { kind: ch.kind, at: q, words: ch.size_words as usize });
-            continue;
+            break;
         }
         let first = u32_at(q);
         match ch.kind {
@@ -354,12 +443,73 @@ fn parse(c: &ccs::Ccs) -> Result<(Setup, Vec<Record>)> {
                     words: u32_at(q + 12) as usize,
                 });
             }
-            ccs::FRAME => s.frames = first,
+            ccs::FRAME => {
+                s.frames = first;
+                first_at = Some(ch.end);
+            }
             MODEL | MATERIAL | TEXTURE | CLUT | EFF | PARTICLE | MORPHER | DUMMY_POS | DUMMY_POS_ROT => {
                 s.kind.entry(first).or_insert(ch.kind);
             }
             _ => {}
         }
     }
-    Ok((s, records))
+    Ok((s, first_at))
+}
+
+/// The frame section read on from the disc ([`StreamFile::read_streamed`]):
+/// bytes `base..base + buf.len()` of the file, inflated by `src`.
+struct Window {
+    archive: Arc<Archive>,
+    stem: String,
+    /// Where the frame section starts (the held bytes' end).
+    first: usize,
+    src: Option<Box<dyn Read>>,
+    base: usize,
+    buf: Vec<u8>,
+}
+
+impl Window {
+    /// Bytes kept before the record being read: a scene's frame table
+    /// steps back to the Top it last read.
+    const KEEP: usize = 1 << 20;
+    const PIECE: usize = 64 * 1024;
+
+    /// Bytes `at..end` in `buf`, read on to them (from the member's
+    /// start again for an earlier place): false past the file's end.
+    fn fill(&mut self, at: usize, end: usize) -> bool {
+        if at < self.first {
+            return false;
+        }
+        if self.src.is_none() || at < self.base {
+            self.buf = Vec::new();
+            self.base = self.first;
+            self.src = None;
+            let Ok(mut src) = self.archive.open_member(&self.stem) else { return false };
+            let skip = self.first as u64;
+            match std::io::copy(&mut (&mut src).take(skip), &mut std::io::sink()) {
+                Ok(n) if n == skip => self.src = Some(src),
+                _ => return false,
+            }
+        }
+        while self.base + self.buf.len() < end {
+            let Some(src) = self.src.as_mut() else { return false };
+            let had = self.buf.len();
+            self.buf.resize(had + Self::PIECE.max(end - self.base - had), 0);
+            let got = src.read(&mut self.buf[had..]).unwrap_or(0);
+            self.buf.truncate(had + got);
+            if got == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Lets go of the bytes more than [`Window::KEEP`] before `p`.
+    fn forget_before(&mut self, p: usize) {
+        let keep_from = p.saturating_sub(Self::KEEP);
+        if keep_from > self.base + Self::KEEP {
+            self.buf.drain(..keep_from - self.base);
+            self.base = keep_from;
+        }
+    }
 }

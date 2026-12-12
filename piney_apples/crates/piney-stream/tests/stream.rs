@@ -449,3 +449,46 @@ fn later_volumes_play_their_voice_track() {
         assert_ne!(tracks[0][..n], tracks[1][..n], "{disc} {num}: the two voices are the same");
     }
 }
+
+/// Event 4's stream 5 (`str0120`: 0.2 MB of set-up, 83 MB of frame
+/// records, which held whole crashed the Vita): its records read on from
+/// the archive ([`StreamFile::read_streamed`]) are the whole file's, kind,
+/// place and bytes, and the window goes back to the start and past what it
+/// let go of.
+#[test]
+fn streamed_records_are_the_whole_files() {
+    let Some(path) = iso_path() else { return };
+    let mut iso = Iso::open(&path).unwrap();
+    let d = table::Def::read(Volume::Inf, 5, false).unwrap();
+    let files = d.files(0);
+    let members: Vec<load::Member> =
+        files.preload.iter().chain(&files.scenes).map(|e| load::read(&mut iso, &d, e).unwrap()).collect();
+    let archive = std::sync::Arc::new(load::archive(&members.iter().collect::<Vec<_>>()).unwrap());
+    let mut checked = 0;
+    for m in &members {
+        let whole = StreamFile::read(&archive, &m.stem()).unwrap();
+        let streamed = StreamFile::read_streamed(&archive, &m.stem()).unwrap();
+        assert_eq!(whole.first_record(), streamed.first_record(), "{}", m.stem());
+        assert_eq!(whole.setup.frames, streamed.setup.frames, "{}", m.stem());
+        let mut n = 0usize;
+        let mut places = Vec::new();
+        for (a, b) in whole.records().zip(streamed.records()) {
+            assert_eq!(a, b, "{} record {n}", m.stem());
+            assert_eq!(whole.bytes(a.at, 4 * a.words), streamed.bytes(b.at, 4 * b.words), "{} record {n}", m.stem());
+            if n % 100_000 == 0 {
+                places.push(a.at - 8);
+            }
+            n += 1;
+        }
+        assert_eq!(whole.records().count(), n, "{}: the streamed walk ended early", m.stem());
+        // Back to earlier places, long let go of.
+        for &p in places.iter().rev() {
+            assert_eq!(whole.record_at(p), streamed.record_at(p), "{} at {p:#x}", m.stem());
+        }
+        if n > 1_000_000 {
+            assert!(streamed.data().len() < 1 << 20, "{}: held {} bytes", m.stem(), streamed.data().len());
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 1, "str0120's million records");
+}

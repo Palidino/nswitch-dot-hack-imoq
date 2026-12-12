@@ -62,7 +62,7 @@ impl Kite {
     /// `r` and `l` models on the hands), the save's
     /// ([`crate::chara::body::weapon_of`]).
     pub fn read_armed(archive: &Arc<Archive>, weapon: &str) -> Result<Kite> {
-        let file = Rc::new(SceneFile::read(archive, BODY)?);
+        let file = SceneFile::read_kept(archive, BODY)?;
         let (c, sc) = (&file.ccs, &file.scene);
         let clump = c.find_object(CLUMP).ok_or_else(|| Error::NotFound(CLUMP.into()))?;
         let nodes = sc.clumps.iter().find(|(o, _)| *o == clump).map(|(_, n)| n.clone()).unwrap_or_default();
@@ -83,7 +83,7 @@ impl Kite {
     /// file cannot be read.
     pub fn arm(&mut self, archive: &Arc<Archive>, weapon: &str) {
         let hands_of = [("OBJ_t0 r hand", format!("MDL_{weapon}r")), ("OBJ_t0 l hand", format!("MDL_{weapon}l"))];
-        let Ok(w) = SceneFile::read(archive, weapon).map(Rc::new) else { return };
+        let Ok(w) = SceneFile::read_kept(archive, weapon) else { return };
         // GetObjAdrsF searches the clump's nodes. The file also has an
         // object of each node's name in every animation (ExtObj copies,
         // ANM_ctu1atc0's first), which nothing poses: a blade hung on one

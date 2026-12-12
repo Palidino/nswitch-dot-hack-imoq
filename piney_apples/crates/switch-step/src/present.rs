@@ -32,6 +32,7 @@ type EglConfig = *mut c_void;
 unsafe extern "C" {
     fn nwindowGetDefault() -> *mut c_void;
     fn appletMainLoop() -> bool;
+    fn glFinish();
     fn eglGetDisplay(display: *mut c_void) -> EglDisplay;
     fn eglInitialize(display: EglDisplay, major: *mut i32, minor: *mut i32) -> u32;
     fn eglBindAPI(api: u32) -> u32;
@@ -441,6 +442,12 @@ pub fn swap(rate: u32) {
         }
         eglSwapBuffers(display, SURFACE.load(Relaxed));
     }
+}
+
+/// Waits for the GPU's work so far.
+pub fn finish() {
+    // SAFETY: a GL call on the drawing thread, which holds the context.
+    unsafe { glFinish() }
 }
 
 /// The game could not start: a red screen (the reason is in the log) until

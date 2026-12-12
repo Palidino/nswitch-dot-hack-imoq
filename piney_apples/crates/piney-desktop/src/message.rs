@@ -815,7 +815,25 @@ impl WindowTexture {
 
     /// A texture chunk of a resident file (the palette the named CLUT or
     /// the texture's own).
+    ///
+    /// Each asked once a thread (by archive address): the field's menus ask
+    /// again at every dungeon room, each answer the whole file inflated and
+    /// its textures read.
     pub fn read_named(archive: &Archive, file: &str, tex: &str, clut: Option<&str>) -> Option<Self> {
+        type Key = (usize, String, String, Option<String>);
+        thread_local! {
+            static READ: std::cell::RefCell<std::collections::HashMap<Key, Option<WindowTexture>>> = Default::default();
+        }
+        let key = (archive as *const Archive as usize, file.to_string(), tex.to_string(), clut.map(str::to_string));
+        if let Some(w) = READ.with(|r| r.borrow().get(&key).cloned()) {
+            return w;
+        }
+        let w = Self::read_named_now(archive, file, tex, clut);
+        READ.with(|r| r.borrow_mut().insert(key, w.clone()));
+        w
+    }
+
+    fn read_named_now(archive: &Archive, file: &str, tex: &str, clut: Option<&str>) -> Option<Self> {
         let ccs = Ccs::parse(archive.inflate_named(file).ok()?).ok()?;
         let texture = ccs.find_object(tex)?;
         let (textures, _) = piney_data::texture::read(&ccs).ok()?;

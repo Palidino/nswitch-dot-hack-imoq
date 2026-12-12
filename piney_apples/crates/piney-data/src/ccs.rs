@@ -192,77 +192,13 @@ impl Ccs {
     /// End of the texture chunk at `p`, as `ccStream::Decode_Texture`
     /// (0x0014d9a0) reads it.
     pub fn texture_end(&self, p: usize) -> Result<usize> {
-        let d = &self.data;
-        let mut q = p + 8 + if self.version >= 0x92 { 12 } else { 8 };
-        let mut mipmaps = 0;
-        if self.version >= 0x90 {
-            mipmaps = d.u8_at(q + 2)?;
-            q += 8;
-        } else {
-            q += 4;
-        }
-        for _ in 0..=mipmaps {
-            let n = d.u32_at(q + 4)? as usize;
-            q += 8 + 4 * n;
-        }
-        Ok(q)
+        texture_end(&self.data, self.version, p)
     }
 
     /// End of the model chunk at `p`, as `ccStream::Decode_Model` (0x0014bce0)
     /// and the mmat decoders it calls read it.
     pub fn model_end(&self, p: usize) -> Result<usize> {
-        let d = &self.data;
-        let mut mtype = d.u16_at(p + 16)?;
-        let count = d.u16_at(p + 18)?;
-        if self.version < 0x100 {
-            mtype &= 0xff;
-        }
-        let mut q = p + 8 + 20;
-        for _ in 0..count {
-            let (vn, on);
-            if mtype & 2 != 0 {
-                vn = d.u32_at(q + 8)? as usize;
-                on = d.u32_at(q + 16)? as usize;
-                q += 20;
-            } else if mtype & 4 != 0 {
-                vn = d.u32_at(q + 4)? as usize;
-                on = d.u32_at(q + 8)? as usize;
-                q += 12;
-            } else if mtype & 8 != 0 {
-                vn = 0;
-                on = 0;
-            } else {
-                vn = d.u32_at(q + 8)? as usize;
-                on = 0;
-                q += 12;
-            }
-            if mtype & 4 != 0 {
-                if on > 0 {
-                    let mut ends = 0;
-                    for k in 0..on {
-                        ends += (d.u8_at(q + 8 * k + 7)? >> 1 & 1) as usize;
-                    }
-                    q += 12 * on + 4 * ends;
-                } else {
-                    q = align4(q + 4 + 6 * vn) + 8 * vn;
-                }
-            } else if mtype & 8 != 0 {
-                let vnum = d.i32_at(q)?;
-                let inum = d.i32_at(q + 4)?;
-                q += 8;
-                if vnum != 0 {
-                    q = align4(q + 6 * vnum as usize) + 12 * (inum / 3) as usize;
-                }
-            } else {
-                q = align4(q + 6 * vn);
-                for bit in [0x40, 0x200, 0x400] {
-                    if mtype & bit == 0 {
-                        q += 4 * vn;
-                    }
-                }
-            }
-        }
-        Ok(q)
+        model_end(&self.data, self.version, p)
     }
 
     /// Walk every chunk, as far as the walk stays on the rails.
@@ -278,36 +214,131 @@ impl Ccs {
         Chunks { ccs: self, p: 0, in_frames: false, lost_at: None, done: false }
     }
 
-    /// The chunk at `p`, and whether it is lost (not a chunk header, or
-    /// one whose end cannot be read).
+    /// The chunk at `p`, or None where the walk is lost (not a chunk
+    /// header, or one whose end cannot be read).
     fn chunk_at(&self, p: usize, in_frames: bool) -> Option<Chunk> {
-        let d = &self.data;
-        let (Ok(word), Ok(size)) = (d.u32_at(p), d.u32_at(p + 4)) else { return None };
-        let kind = word as u16;
-        let tag = (word >> 16) as u16;
-        let known = if in_frames {
-            FRAME_KINDS.contains(&kind)
-        } else {
-            kind == HEADER || kind == INDEX || SETUP_KINDS.contains(&kind)
-        };
-        if !(tag == 0xcccc || tag == 0) || !known {
-            return None;
-        }
-        let end = if in_frames {
-            Ok(p + 8 + 4 * size as usize)
-        } else if kind == TEXTURE {
-            self.texture_end(p)
-        } else if kind == MODEL {
-            self.model_end(p)
-        } else {
-            Ok(p + 8 + 4 * size as usize)
-        };
-        let end = end.ok()?;
-        if end > d.len() {
-            return None;
-        }
-        Some(Chunk { offset: p, kind, tag, size_words: size, end, in_frames })
+        chunk_in(&self.data, self.version, p, in_frames)
     }
+}
+
+/// [`Ccs::chunk_at`] in the bytes `d` of a file of `version`.
+fn chunk_in(d: &[u8], version: u16, p: usize, in_frames: bool) -> Option<Chunk> {
+    let (Ok(word), Ok(size)) = (d.u32_at(p), d.u32_at(p + 4)) else { return None };
+    let kind = word as u16;
+    let tag = (word >> 16) as u16;
+    let known = if in_frames { is_frame_kind(kind) } else { kind == HEADER || kind == INDEX || SETUP_KINDS.contains(&kind) };
+    if !(tag == 0xcccc || tag == 0) || !known {
+        return None;
+    }
+    let end = if in_frames {
+        Ok(p + 8 + 4 * size as usize)
+    } else if kind == TEXTURE {
+        texture_end(d, version, p)
+    } else if kind == MODEL {
+        model_end(d, version, p)
+    } else {
+        Ok(p + 8 + 4 * size as usize)
+    };
+    let end = end.ok()?;
+    if end > d.len() {
+        return None;
+    }
+    Some(Chunk { offset: p, kind, tag, size_words: size, end, in_frames })
+}
+
+/// Whether `DecodeFrameChunk` takes chunks of `kind` (a frame record's).
+pub fn is_frame_kind(kind: u16) -> bool {
+    FRAME_KINDS.contains(&kind)
+}
+
+/// Where the frame section of the CCSF file starting `d` begins: the end
+/// of its Frame chunk, once `d` reaches that far. None when `d` (a file's
+/// first bytes) ends, or the walk is lost, before it: a stream's scene is
+/// its set-up and then its frame records, one to 83 MB.
+pub fn frame_end(d: &[u8]) -> Option<usize> {
+    let version = d.u16_at(44).ok()?;
+    let mut p = 0;
+    while let Some(ch) = chunk_in(d, version, p, false) {
+        if ch.kind == FRAME {
+            return Some(ch.end);
+        }
+        p = ch.end;
+    }
+    None
+}
+
+/// End of the texture chunk at `p` of `d` (a file of `version`), as
+/// `ccStream::Decode_Texture` (0x0014d9a0) reads it.
+fn texture_end(d: &[u8], version: u16, p: usize) -> Result<usize> {
+    let mut q = p + 8 + if version >= 0x92 { 12 } else { 8 };
+    let mut mipmaps = 0;
+    if version >= 0x90 {
+        mipmaps = d.u8_at(q + 2)?;
+        q += 8;
+    } else {
+        q += 4;
+    }
+    for _ in 0..=mipmaps {
+        let n = d.u32_at(q + 4)? as usize;
+        q += 8 + 4 * n;
+    }
+    Ok(q)
+}
+
+/// End of the model chunk at `p` of `d`, as `ccStream::Decode_Model` (0x0014bce0)
+/// and the mmat decoders it calls read it.
+fn model_end(d: &[u8], version: u16, p: usize) -> Result<usize> {
+    let mut mtype = d.u16_at(p + 16)?;
+    let count = d.u16_at(p + 18)?;
+    if version < 0x100 {
+        mtype &= 0xff;
+    }
+    let mut q = p + 8 + 20;
+    for _ in 0..count {
+        let (vn, on);
+        if mtype & 2 != 0 {
+            vn = d.u32_at(q + 8)? as usize;
+            on = d.u32_at(q + 16)? as usize;
+            q += 20;
+        } else if mtype & 4 != 0 {
+            vn = d.u32_at(q + 4)? as usize;
+            on = d.u32_at(q + 8)? as usize;
+            q += 12;
+        } else if mtype & 8 != 0 {
+            vn = 0;
+            on = 0;
+        } else {
+            vn = d.u32_at(q + 8)? as usize;
+            on = 0;
+            q += 12;
+        }
+        if mtype & 4 != 0 {
+            if on > 0 {
+                let mut ends = 0;
+                for k in 0..on {
+                    ends += (d.u8_at(q + 8 * k + 7)? >> 1 & 1) as usize;
+                }
+                q += 12 * on + 4 * ends;
+            } else {
+                q = align4(q + 4 + 6 * vn) + 8 * vn;
+            }
+        } else if mtype & 8 != 0 {
+            let vnum = d.i32_at(q)?;
+            let inum = d.i32_at(q + 4)?;
+            q += 8;
+            if vnum != 0 {
+                q = align4(q + 6 * vnum as usize) + 12 * (inum / 3) as usize;
+            }
+        } else {
+            q = align4(q + 6 * vn);
+            for bit in [0x40, 0x200, 0x400] {
+                if mtype & bit == 0 {
+                    q += 4 * vn;
+                }
+            }
+        }
+    }
+    Ok(q)
 }
 
 /// [`Ccs::chunks`].

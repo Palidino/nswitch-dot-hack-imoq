@@ -380,7 +380,7 @@ impl Stream {
         let mut loaded = Loaded { files: resident, pcm_track, volume };
         for e in &files.preload {
             let m = member(&members, e)?;
-            loaded.files.push(StreamFile::read(&archive, &m.stem)?);
+            loaded.files.push(StreamFile::read_streamed(&archive, &m.stem)?);
         }
         let mut s = Stream {
             def,
@@ -557,6 +557,7 @@ impl Stream {
     /// type -2 record), InitScene, and the scene thread's first pass up to
     /// its first breath.
     fn start_scene(&mut self) -> Result<()> {
+        let _p = piney_data::prof::scope(piney_data::prof::STREAM_LOAD);
         let Some(e) = self.scenes.get(self.index).cloned() else {
             self.finish();
             return Ok(());
@@ -565,7 +566,7 @@ impl Stream {
         let f = match self.loaded.files.iter().position(|f| f.stem == stem && e.kind == table::TYPE_ON_MEMORY) {
             Some(f) => f,
             None => {
-                self.loaded.files.push(StreamFile::read(&self.archive, &stem)?);
+                self.loaded.files.push(StreamFile::read_streamed(&self.archive, &stem)?);
                 self.loaded.files.len() - 1
             }
         };
@@ -922,8 +923,10 @@ impl Stream {
         let cues = self.notes();
         let Some(scene) = self.scene.as_mut() else { return };
         scene.div_z = self.div_z.map_or(piney_draw::DIV_Z, f32::from_bits);
+        let p = piney_data::prof::scope(piney_data::prof::STREAM_DRAW);
         draw::draw(ctx, &self.loaded, scene);
         self.draw_effect_nodes(ctx);
+        drop(p);
         let Some(scene) = self.scene.as_mut() else { return };
         extra(ctx, scene);
         self.frame = scene.frame_now;
@@ -945,9 +948,12 @@ impl Stream {
             return;
         }
         if !scene.ended() {
+            let p = piney_data::prof::scope(piney_data::prof::STREAM_DECODE);
             scene.decode(&self.loaded);
+            drop(p);
             let now = scene.frame_now;
             self.flush_pcm();
+            let _p = piney_data::prof::scope(piney_data::prof::STREAM_EFFECTS);
             self.effect_pass(ctx, &cues, now);
             return;
         }

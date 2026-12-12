@@ -74,6 +74,14 @@ const FIELD: &str = "sdmc:/switch/dothack/field";
 /// Flag file: primitives textured from the picture (blurs, transitions)
 /// not drawn, for timing them (`soft::batch::DRAW_FRAME_READS`).
 const NO_READS: &str = "sdmc:/switch/dothack/noreads";
+/// Flag file: the GPU's work finished (`glFinish`) before each swap, so the
+/// stats tell the GPU's time from the wait for the blank (bench only: it
+/// stops the CPU and GPU overlapping).
+const FINISH: &str = "sdmc:/switch/dothack/finish";
+/// Flag file: each frame leaves out one kind of draw in turn
+/// (`gl_draw::SKIP_KINDS`) and the stats give the GPU's finish time without
+/// each (implies `finish`).
+const GPU_SKIP: &str = "sdmc:/switch/dothack/gpuskip";
 
 /// Flag file: the screen written as raw RGBA (the screen's size) beside it at frames
 /// 300 and 600 (`shot-NNNNNN.rgba`).
@@ -154,6 +162,12 @@ struct Stats {
     worst: (f64, f64, f64, f64, f64, u64),
     /// Slow frames printed so far in this window.
     printed: u32,
+    /// `glFinish` before the swap (with the `finish` flag) and the swap.
+    finish: f64,
+    swap: f64,
+    /// With the `gpuskip` flag: the finish time (seconds, frames) of frames
+    /// leaving out each of `gl_draw::SKIP_KINDS` (0: none).
+    skip: [(f64, u32); 7],
 }
 
 /// Slow frames printed one by one in a window of [`STATS_EVERY`].
@@ -236,7 +250,14 @@ impl Stats {
             self.worst.2 * 1e3,
             self.worst.3 * 1e3,
             self.worst.4 * 1e3
-        )
+        ) + &format!(" | gpu finish {:.1} swap {:.1} ms", ms(self.finish), ms(self.swap))
+            + &if self.skip.iter().any(|s| s.1 > 0) {
+                let kind = |i: usize| if i == 0 { "none" } else { gl_draw::SKIP_KINDS[i - 1] };
+                let per = |(t, n): (f64, u32)| t * 1e3 / f64::from(n.max(1));
+                (0..7).map(|i| format!(", without {} {:.1}", kind(i), per(self.skip[i]))).collect::<String>().replacen(", ", " | gpu finish ", 1)
+            } else {
+                String::new()
+            }
     }
 }
 
@@ -412,6 +433,8 @@ fn main() {
     let mut gpu = gl_draw::Renderer::default();
     let mut movie_gl = movie::MovieGl::default();
     gpu.profile = Path::new(BENCH).exists();
+    let finish = Path::new(FINISH).exists() || Path::new(GPU_SKIP).exists();
+    let gpu_skip = Path::new(GPU_SKIP).exists();
     piney_data::prof::ON.store(gpu.profile, std::sync::atomic::Ordering::Relaxed);
     // Rigid and bone models placed by the GPU's vertex shader when it built.
     let gpu_models = gpu.models_ready();
@@ -508,6 +531,9 @@ fn main() {
             t2 = std::time::Instant::now();
             tris = batch.verts.len() / 3;
             let (g0, built0) = (gpu.times, gpu.built());
+            if gpu_skip {
+                gpu.skip = (frame_no % 7) as u8;
+            }
             watch::stage(watch::Who::Draw, 6);
             gpu.draw(&batch, if wide && in_scene { present::wide_view() } else { view });
             if (frame_no + 1) % 300 == 0 && frame_no < 600 && Path::new(SHOT).exists() {
@@ -574,13 +600,25 @@ fn main() {
             let _ = (assets.take_read(), assets.take_load_time());
         }
         let t4 = std::time::Instant::now();
+        if finish {
+            present::finish();
+        }
+        let t5 = std::time::Instant::now();
         watch::stage(watch::Who::Draw, 8);
         present::swap(frame_rate);
         watch::tick(watch::Who::Draw);
+        let (finish_s, swap_s) = ((t5 - t4).as_secs_f64(), t5.elapsed().as_secs_f64());
         frame_no += 1;
         // The work made ahead counts with the GL time.
         stats.add(step, t2 - t1, t4 - t2, tw.elapsed(), tris, load, frame_no, frame_rate);
         stats.wait += (t0 - tw).as_secs_f64();
+        stats.finish += finish_s;
+        if gpu_skip {
+            let k = usize::from(gpu.skip);
+            stats.skip[k].0 += finish_s;
+            stats.skip[k].1 += 1;
+        }
+        stats.swap += swap_s;
         // The windows start after a set-up's frames, which would hide
         // what playing costs.
         if frame_no == SETTLE_FRAMES {

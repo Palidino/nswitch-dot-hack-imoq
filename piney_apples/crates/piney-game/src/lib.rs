@@ -56,6 +56,8 @@ mod world;
 pub static BEFORE_STREAM_LOAD: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 
 pub(crate) fn before_stream_load() {
+    // The files kept for the next dungeon room go too.
+    piney_desktop::assets::SceneFile::forget_kept();
     if let Some(f) = BEFORE_STREAM_LOAD.get() {
         f();
     }

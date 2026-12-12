@@ -538,7 +538,9 @@ impl Models {
     ///
     /// # Safety
     /// A current GL context.
-    pub unsafe fn draw(&mut self, m: &MeshDraw, textured: bool, alpha_test: Option<(Compare, u8)>) {
+    /// `range`: `count` indices from `first` of the mesh's
+    /// [`MeshDraw::split`] order, or with a count of 0 the whole mesh.
+    pub unsafe fn draw(&mut self, m: &MeshDraw, textured: bool, alpha_test: Option<(Compare, u8)>, range: (usize, usize)) {
         if !self.ready() {
             return;
         }
@@ -564,12 +566,28 @@ impl Models {
             if diffs[1] == 0 {
                 diffs[1] = diffs[0];
             }
+            // A split mesh's draws all use its split order's indices.
+            let split_ibo = match &m.split {
+                Some(sp) => {
+                    if !self.meshes.contains_key(&sp.key) {
+                        self.build_split(m, sp.key);
+                    }
+                    self.meshes.get_mut(&sp.key).map(|s| {
+                        s.frame = frame;
+                        s.ibo
+                    })
+                }
+                None => None,
+            };
             let Some(mesh) = self.meshes.get_mut(&m.key) else { return };
             mesh.frame = frame;
             if mesh.count == 0 || (m.is_morph() && diffs[0] == 0) {
                 return;
             }
-            let (vbo, ibo, count) = (mesh.vbo, mesh.ibo, mesh.count);
+            let (vbo, ibo, count) = (mesh.vbo, split_ibo.unwrap_or(mesh.ibo), mesh.count);
+            if m.split.is_some() && split_ibo.is_none() {
+                return;
+            }
             let Some(Some((rigid, skins))) = &mut self.program else { return };
             let skinned = m.is_skin();
             let variant = self.skin_variant.min(skins.len() - 1);
@@ -721,8 +739,29 @@ impl Models {
             if changed(&mut p.last.frag, [f32::from(u8::from(textured)), mode, reference, f32::from(u8::from(opaque))]) {
                 glUniform4fv(p.frag, 1, p.last.frag.as_ptr());
             }
-            glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, std::ptr::null());
+            match range {
+                (_, 0) => glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, std::ptr::null()),
+                (first, n) => glDrawElements(GL_TRIANGLES, n as i32, GL_UNSIGNED_SHORT, (first * 2) as *const c_void),
+            }
         }
+    }
+
+    /// `m`'s [`MeshDraw::split`] order's index buffer, under `key`.
+    ///
+    /// # Safety
+    /// As [`Models::build`].
+    unsafe fn build_split(&mut self, m: &MeshDraw, key: u64) {
+        let Some((indices, _)) = m.split_indices() else { return };
+        let mut ibo = 0;
+        let bytes = std::mem::size_of_val(indices.as_slice());
+        // SAFETY: as in `draw`.
+        unsafe {
+            glGenBuffers(1, &mut ibo);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, bytes as isize, indices.as_ptr().cast(), GL_STATIC_DRAW);
+        }
+        self.bytes += bytes;
+        self.meshes.insert(key, Mesh { vbo: 0, ibo, count: indices.len() as i32, frame: self.frame, bytes });
     }
 
     /// Back to the fixed-function pipeline after a run of [`Models::draw`]s.
@@ -848,7 +887,9 @@ impl Models {
                 self.bytes -= m.bytes;
                 // SAFETY: buffers this renderer made.
                 unsafe {
-                    glDeleteBuffers(1, &m.vbo);
+                    if m.vbo != 0 {
+                        glDeleteBuffers(1, &m.vbo);
+                    }
                     if m.ibo != 0 {
                         glDeleteBuffers(1, &m.ibo);
                     }

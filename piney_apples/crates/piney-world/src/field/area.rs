@@ -273,7 +273,7 @@ impl FieldArea {
         // The field file (+0x6148): FIELD::SetCCS's models, SNOW's, the
         // minimap's texture; a hacked field's is fieldccs2's.
         let weather = Weather { field_type: ft, b: params.weather, hack: hack as i32 };
-        let file = Rc::new(SceneFile::read(archive, weather.file(volume))?);
+        let file = SceneFile::read_kept(archive, weather.file(volume))?;
         // isHacked other than 2: BGTBL2's background, light and fog.
         let hacked = hack != 2 && tables.backgrounds.has_hacked(ft);
         let bg_name = tables.backgrounds.file_name(ft, params.weather, hacked);

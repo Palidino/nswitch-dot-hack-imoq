@@ -75,7 +75,7 @@ pub struct ObjRef {
 /// Everything the effects read from the disc and the executable.
 pub struct Assets {
     /// The effect files by `effectCCSTbl` row (stems lower case).
-    pub files: Vec<SceneFile>,
+    pub files: Vec<std::rc::Rc<SceneFile>>,
     pub morphers: Vec<HashMap<u32, u32>>,
     /// Each file's Eff chunks, and where each EFF_ object's is.
     pub effs: Vec<Vec<EffChunk>>,
@@ -116,7 +116,8 @@ impl Assets {
         let mut eff_tex = Vec::new();
         let mut eff_by_object = HashMap::new();
         for (k, stem) in stems.iter().enumerate() {
-            let f = SceneFile::read(archive, stem)?;
+            // Shared: the effects are set up again at each dungeon room.
+            let f = SceneFile::read_kept(archive, stem)?;
             morphers.push(piney_data::anim::morphers(&f.ccs).unwrap_or_default());
             let e = eff::decode(&f.ccs);
             for (j, c) in e.iter().enumerate() {
@@ -153,7 +154,7 @@ impl Assets {
             return Ok(k);
         }
         let k = self.files.len();
-        let f = SceneFile::read(archive, stem)?;
+        let f = SceneFile::read_kept(archive, stem)?;
         self.morphers.push(piney_data::anim::morphers(&f.ccs).unwrap_or_default());
         let e = eff::decode(&f.ccs);
         for (j, c) in e.iter().enumerate() {

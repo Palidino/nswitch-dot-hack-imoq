@@ -92,7 +92,7 @@ impl Files {
         if let Some(f) = self.files.get(stem) {
             return Ok(f.clone());
         }
-        let f = Rc::new(SceneFile::read(&self.archive, stem)?);
+        let f = SceneFile::read_kept(&self.archive, stem)?;
         self.files.insert(stem.to_string(), f.clone());
         Ok(f)
     }

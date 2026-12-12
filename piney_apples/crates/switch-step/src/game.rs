@@ -146,7 +146,7 @@ fn run(
         let frame = session.step_shared(&pad);
         let step = t0.elapsed();
         n += 1;
-        if profile && step.as_secs_f64() > 0.017 && n > crate::SETTLE_FRAMES && slow_steps < 12 {
+        if profile && n > crate::SETTLE_FRAMES && (step.as_secs_f64() > 0.017 && slow_steps < 12 || step.as_secs_f64() > 0.2) {
             slow_steps += 1;
             println!(
                 "switch-step: step {n} {:.1} ms: {}",

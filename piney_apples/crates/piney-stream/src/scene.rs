@@ -289,9 +289,10 @@ pub struct Scene {
     /// ([`Scene::place`]), over its own and its parents' (its children
     /// follow it).
     pub placed: HashMap<usize, M4>,
-    /// The next record `DecodeFrameChunk` reads.
+    /// Where the next record `DecodeFrameChunk` reads is in the file
+    /// ([`StreamFile::record_at`]).
     cursor: usize,
-    /// `frameOffsetTbl`: record index of each frame's Top, once read. Only
+    /// `frameOffsetTbl`: where each frame's Top is in the file, once read. Only
     /// a file loaded whole has one (InitScene allocates it when the reader's
     /// ring buffer is in memory mode, 0x00149340); a scene read through the
     /// stream's ring buffer has none, so it neither seeks nor rewinds.
@@ -553,7 +554,7 @@ impl Scene {
             morph: HashMap::new(),
             alpha: HashMap::new(),
             placed: HashMap::new(),
-            cursor: 0,
+            cursor: loaded.files[f].first_record(),
             offsets: None,
             frame_now: 0,
             frame_end: s.frames.saturating_sub(1),
@@ -578,7 +579,7 @@ impl Scene {
     /// and a -2 end Top rewinds it (`ResetScene`).
     pub fn on_memory(&mut self, loaded: &Loaded) {
         let mut t = vec![None; loaded.files[self.file].setup.frames.max(1) as usize];
-        t[0] = Some(0);
+        t[0] = Some(loaded.files[self.file].first_record());
         self.offsets = Some(t);
     }
 
@@ -598,7 +599,7 @@ impl Scene {
         let file = &loaded.files[f];
         let Some((at, blocks, words)) = file.setup.pcm(loaded.pcm_track) else { return Vec::new() };
         (0..blocks)
-            .filter_map(|b| file.data().get(at + 4 * words * b..at + 4 * words * (b + 1)).map(<[u8]>::to_vec))
+            .filter_map(|b| file.bytes(at + 4 * words * b, 4 * words))
             .collect()
     }
 
@@ -606,7 +607,8 @@ impl Scene {
     pub fn decode(&mut self, loaded: &Loaded) {
         if self.ctrl & 0x20 != 0 {
             self.ctrl &= !0x20;
-            self.cursor = self.offsets.as_ref().and_then(|t| t[0]).unwrap_or(0);
+            let first = loaded.files[self.file].first_record();
+            self.cursor = self.offsets.as_ref().and_then(|t| t[0]).unwrap_or(first);
             self.frame_now = 1;
             self.decode_chunk(loaded, 0, 1);
             return;
@@ -668,9 +670,9 @@ impl Scene {
         let f = &loaded.files[self.file];
         let mut nowf = nowf;
         while decf >= nowf {
-            let Some(&r) = f.records.get(self.cursor) else { return file::END };
+            let Some((r, next)) = f.record_at(self.cursor) else { return file::END };
             let here = self.cursor;
-            self.cursor += 1;
+            self.cursor = next;
             match r.kind {
                 file::TOP => {
                     nowf = f.u32_at(r.at);
@@ -710,15 +712,15 @@ impl Scene {
                 file::F_PCM => {
                     let (blocks, words, first) = match loaded.pcm_track {
                         None => ((f.u32_at(r.at + 4) & 0xffff) as usize, f.u32_at(r.at + 8) as usize, r.at + 12),
-                        Some(t) if f.data().get(r.at + 4) == Some(&t) => {
+                        Some(t) if f.u8_at(r.at + 4) == Some(t) => {
                             (f.u32_at(r.at + 8) as usize, f.u32_at(r.at + 12) as usize, r.at + 16)
                         }
                         Some(_) => (0, 0, 0),
                     };
                     for b in 0..blocks {
                         let at = first + 4 * words * b;
-                        if let Some(bytes) = f.data().get(at..at + 4 * words) {
-                            self.pcm.push(bytes.to_vec());
+                        if let Some(bytes) = f.bytes(at, 4 * words) {
+                            self.pcm.push(bytes);
                         }
                     }
                 }
@@ -876,6 +878,29 @@ impl Scene {
             _ => UNIT,
         };
         mul_matrix(&parent, &n.local)
+    }
+
+    /// [`Scene::world`], each node's worked out once into `memo` (one slot
+    /// a node, None until then): a frame's draw asks for a clump's nodes
+    /// once a model, and each world for its whole parent chain. The same
+    /// products, so the same bits.
+    pub fn world_memo(&self, i: usize, memo: &mut [Option<M4>]) -> M4 {
+        if let Some(m) = memo[i] {
+            return m;
+        }
+        let m = match self.placed.get(&i) {
+            Some(m) => *m,
+            None => {
+                let n = &self.nodes[i];
+                let parent = match n.parent {
+                    Some(p) if p != i => self.world_memo(p, memo),
+                    _ => UNIT,
+                };
+                mul_matrix(&parent, &n.local)
+            }
+        };
+        memo[i] = Some(m);
+        m
     }
 
     /// Effect node `k`'s world matrix (`DrawNoAnm`'s `lwMatrix`): its

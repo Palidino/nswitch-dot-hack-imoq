@@ -455,7 +455,7 @@ fn file(archive: &Arc<Archive>, files: &mut Files, stem: &str) -> Result<Rc<Scen
     if let Some(f) = files.get(stem) {
         return Ok(f.clone());
     }
-    let f = Rc::new(SceneFile::read(archive, stem)?);
+    let f = SceneFile::read_kept(archive, stem)?;
     files.insert(stem.to_string(), f.clone());
     Ok(f)
 }

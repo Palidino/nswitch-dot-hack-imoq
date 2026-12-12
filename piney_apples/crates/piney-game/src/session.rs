@@ -5566,6 +5566,50 @@ mod tests {
         eprintln!("{end} frames (stream done at {after:?}) to {out}");
     }
 
+    /// Story 4 to its end: the dungeon walk ([`STORY_4_LEGS`]), then the
+    /// desktop's streams 4-6 (Aura hands Orca the book, Skeith), the cross
+    /// every 8 frames while no stream plays, for `FRAMES` frames in all
+    /// (default 9000); the pads to `PADS_OUT` as [`record_story_4_stream_3`]
+    /// writes them: `cargo test --release -p piney-game record_story_4_end
+    /// -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn record_story_4_end() {
+        let Some(mut s) = story_session(4) else { return };
+        RECORD_PADS.with(|r| *r.borrow_mut() = Some(Vec::new()));
+        let mut f = 0u64;
+        play_dungeon_events(&mut s, &mut f, &STORY_4_LEGS, 20000, |_, _, _| {});
+        let mut pads = RECORD_PADS.with(|r| r.borrow_mut().take()).unwrap();
+        eprintln!("{} frames in the dungeon; then {}", pads.len(), Mode::title(&s));
+        let frames: usize = std::env::var("FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(9000);
+        let mut pad = Pad::default();
+        for k in 1.. {
+            if pads.len() >= frames {
+                break;
+            }
+            let streaming = match &s.stage {
+                Stage::Desktop(d) => d.streaming(),
+                _ => false,
+            };
+            let raw = Raw { analog: true, lx: 128, ly: 128, rx: 128, ry: 128, ..Raw::default() };
+            let raw = if streaming || k % 8 != 0 { raw } else { Raw { buttons: Buttons::CROSS, ..raw } };
+            pad.read(&raw);
+            pads.push(raw);
+            s.step(&pad);
+            let _ = s.take_events();
+            if k % 500 == 0 {
+                eprintln!("{}: {} streaming {streaming}", pads.len(), Mode::title(&s));
+            }
+        }
+        let text: String = pads
+            .iter()
+            .map(|r| format!("{} {} {} {} {} {}\n", r.buttons.0, u8::from(r.analog), r.lx, r.ly, r.rx, r.ry))
+            .collect();
+        let out = std::env::var("PADS_OUT").unwrap_or_else(|_| "story4_end_pads.txt".into());
+        std::fs::write(&out, text).unwrap();
+        eprintln!("{} frames to {out}", pads.len());
+    }
+
     /// [`play_dungeon`], `each` also seeing the frame's events.
     fn play_dungeon_events(
         s: &mut Session,

@@ -932,7 +932,7 @@ impl DungeonArea {
         } else {
             tables.tex_clut(server, world_man.field_type)
         };
-        let file = Rc::new(SceneFile::read(archive, tables.ccs_name(dtype, u32::from(tc.tex_type)))?);
+        let file = SceneFile::read_kept(archive, tables.ccs_name(dtype, u32::from(tc.tex_type)))?;
         // MakeRoom(ROOMDATA *)'s GetCCSAdrs for an event room: the last row
         // of type 25-35 MakeFloor reaches (floor by floor, not the lake
         // types) leaves its file in spccs.
@@ -943,7 +943,7 @@ impl DungeonArea {
                 .next_back()
         });
         let spccs = match spccs_name {
-            Some(er) => Some(RoomFile::new(volume, Rc::new(SceneFile::read(archive, er.ccs)?))?),
+            Some(er) => Some(RoomFile::new(volume, SceneFile::read_kept(archive, er.ccs)?)?),
             None => None,
         };
         let fog = *tables

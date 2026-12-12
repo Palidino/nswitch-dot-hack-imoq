@@ -106,11 +106,44 @@ pub fn cross(a: V4, b: V4) -> V4 {
 /// ((r0 x + r1 y) + r2 z) + r3 w.
 pub fn apply(m: &M4, v: V4) -> V4 {
     std::array::from_fn(|i| {
-        let acc = mul(m[0][i], v[0]);
-        let acc = add(acc, mul(m[1][i], v[1]));
-        let acc = add(acc, mul(m[2][i], v[2]));
-        add(acc, mul(m[3][i], v[3]))
+        let acc = mul_z(m[0][i], v[0]);
+        let acc = add_z(acc, mul_z(m[1][i], v[1]));
+        let acc = add_z(acc, mul_z(m[2][i], v[2]));
+        add_z(acc, mul_z(m[3][i], v[3]))
     })
+}
+
+/// A float's exponent field: 0 is a zero to the EE (denormals included).
+const EXP: u32 = 0x7f80_0000;
+const SIGN: u32 = 0x8000_0000;
+
+/// [`mul`], its zero and one cases here: a turn or the unit matrix is
+/// mostly zeros and ones, and the call costs more than they do on the
+/// Vita. The same bits (`ee::mul`: a zero gives the signs' zero; 1.0 times
+/// a nonzero `x` is `x`).
+#[inline(always)]
+fn mul_z(a: u32, b: u32) -> u32 {
+    if a & EXP == 0 || b & EXP == 0 {
+        (a ^ b) & SIGN
+    } else if a == ONE {
+        b
+    } else if b == ONE {
+        a
+    } else {
+        mul(a, b)
+    }
+}
+
+/// [`add`], its zero cases here (`ee::add`: two zeros give -0 only when
+/// both are -0; one zero gives the other operand).
+#[inline(always)]
+fn add_z(a: u32, b: u32) -> u32 {
+    match (a & EXP == 0, b & EXP == 0) {
+        (true, true) => a & b & SIGN,
+        (true, false) => b,
+        (false, true) => a,
+        (false, false) => add(a, b),
+    }
 }
 
 /// `sceVu0TransposeMatrix` (0x00110768): the words moved, nothing computed.
@@ -245,6 +278,41 @@ pub fn invers(m: &M4) -> M4 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn apply_is_the_ee_s_multiply_adds() {
+        use crate::field::ee::{add, mul};
+        let slow = |m: &M4, v: V4| -> V4 {
+            std::array::from_fn(|i| {
+                let acc = mul(m[0][i], v[0]);
+                let acc = add(acc, mul(m[1][i], v[1]));
+                let acc = add(acc, mul(m[2][i], v[2]));
+                add(acc, mul(m[3][i], v[3]))
+            })
+        };
+        // Zeros of both signs, denormals, ones, the largest, and others.
+        let special = [0, 0x8000_0000, 1, 0x8000_0001, 0x007f_ffff, ONE, 0xbf80_0000, 0x7fff_ffff, 0xffff_ffff, 0x3f80_0001, 0x0080_0000];
+        let mut x = 0x1234_5678_9abc_def0u64;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let r = x as u32;
+            match r % 4 {
+                0 => special[(r >> 8) as usize % special.len()],
+                1 => (r & 0x8000_0000) | (0x3c00_0000 + (r >> 4) % 0x0800_0000),
+                _ => r,
+            }
+        };
+        for _ in 0..200_000 {
+            let m: M4 = std::array::from_fn(|_| std::array::from_fn(|_| next()));
+            let v: V4 = std::array::from_fn(|_| next());
+            assert_eq!(apply(&m, v), slow(&m, v), "{m:x?} {v:x?}");
+            let axis = (next() % 3) as usize;
+            let t = turn(next(), axis);
+            assert_eq!(apply(&t, v), slow(&t, v), "{t:x?} {v:x?}");
+        }
+    }
+
     use super::*;
 
     const fn k(x: f32) -> F {

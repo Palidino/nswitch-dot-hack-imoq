@@ -57,7 +57,7 @@ impl AreaCore {
         lights: &[(i32, &str)],
         fog: FogParams,
     ) -> Result<AreaCore> {
-        let file = Rc::new(SceneFile::read(archive, stem)?);
+        let file = SceneFile::read_kept(archive, stem)?;
         let anim = file.anim(light_anim).ok_or_else(|| Error::NotFound(light_anim.into()))?;
         let lights = TownLights { fog: Some(fog), ..crate::town::read_lights(&file, anim, lights, tables)? };
         let hits = Hits::new(tables, HitModel::read(tables, &file.ccs)?);

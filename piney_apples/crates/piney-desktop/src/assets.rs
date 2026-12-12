@@ -95,9 +95,83 @@ pub struct SceneFile {
     pub shadows: HashMap<u32, (f32, Option<Arc<piney_data::shadow::ShadowMesh>>)>,
 }
 
+/// How many files [`SceneFile::read_kept`] holds itself, the most recently
+/// asked for: what a dungeon room's world reads, through the moment the
+/// old one is let go and the next not yet made.
+pub const KEPT_FILES: usize = 96;
+
+/// [`SceneFile::read_kept`]'s files, by archive (its address) and stem.
+#[derive(Default)]
+struct Kept {
+    held: HashMap<(usize, String), std::rc::Weak<SceneFile>>,
+    /// The last [`KEPT_FILES`] asked for, the latest last.
+    recent: std::collections::VecDeque<((usize, String), Rc<SceneFile>)>,
+}
+
+impl Kept {
+    fn touch(&mut self, key: &(usize, String), f: &Rc<SceneFile>) {
+        self.recent.retain(|e| &e.0 != key);
+        self.recent.push_back((key.clone(), f.clone()));
+        if self.recent.len() > KEPT_FILES {
+            self.recent.pop_front();
+        }
+    }
+}
+
+thread_local! {
+    static KEPT: std::cell::RefCell<Kept> = std::cell::RefCell::new(Kept::default());
+}
+
 impl SceneFile {
     pub fn read(archive: &Archive, stem: &str) -> Result<Self> {
-        let ccs = Ccs::parse_shared(archive.inflate_shared(stem)?)?;
+        Self::of(stem, Ccs::parse_shared(archive.inflate_shared(stem)?)?)
+    }
+
+    /// [`SceneFile::read`], shared: a file read this way on this thread
+    /// that is still held, or among the last [`KEPT_FILES`], is given again.
+    /// A dungeon room is built anew at each door, its world reading the
+    /// area's files and both bodies again (`ctu1body`, `cbu4body`: their
+    /// animations' keyed turns made in the EE's arithmetic, 13 ms on a PC,
+    /// 2 s on the Vita): 4-7 s a door on the Vita. The file is the disc's
+    /// bytes parsed, never changed by its users, so it is the same file.
+    pub fn read_kept(archive: &Archive, stem: &str) -> Result<Rc<Self>> {
+        let key = (archive as *const Archive as usize, stem.to_string());
+        let held = KEPT.with(|k| {
+            let mut k = k.borrow_mut();
+            let f = k.held.get(&key).and_then(std::rc::Weak::upgrade)?;
+            k.touch(&key, &f);
+            Some(f)
+        });
+        if let Some(f) = held {
+            return Ok(f);
+        }
+        let f = Rc::new(SceneFile::read(archive, stem)?);
+        KEPT.with(|k| {
+            let mut k = k.borrow_mut();
+            k.held.retain(|_, w| w.strong_count() > 0);
+            k.held.insert(key.clone(), Rc::downgrade(&f));
+            k.touch(&key, &f);
+        });
+        Ok(f)
+    }
+
+    /// [`SceneFile::read_kept`]'s own hold let go of, but for the party's
+    /// bodies (`*body`, ~0.4 MB each, and ~0.9 s each to read again on the
+    /// Vita after every cutscene): before a stream loads, whose scene is the
+    /// heap's largest.
+    pub fn forget_kept() {
+        KEPT.with(|k| k.borrow_mut().recent.retain(|e| e.0.1.ends_with("body")));
+    }
+
+    /// [`SceneFile::read`] without the file's frame records
+    /// ([`Archive::inflate_head_shared`]): a stream's scene as the game's
+    /// stream and the drawing side share it.
+    pub fn read_head(archive: &Archive, stem: &str) -> Result<Self> {
+        Self::of(stem, Ccs::parse_shared(archive.inflate_head_shared(stem)?)?)
+    }
+
+    fn of(stem: &str, ccs: Ccs) -> Result<Self> {
+        let _p = piney_data::prof::scope(piney_data::prof::SCENE_FILE);
         let scene = Scene::read(&ccs)?;
         let anims = Animation::all(&ccs, &scene)?;
         let anim_by_name = anims

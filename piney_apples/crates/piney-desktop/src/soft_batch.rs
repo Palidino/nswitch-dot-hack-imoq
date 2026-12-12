@@ -292,6 +292,166 @@ pub struct MeshDraw {
     /// The EE's z and colour edits, put into the vertex buffer (its key
     /// covers this mmat's).
     edits: Option<std::sync::Arc<piney_draw::VertexEdits>>,
+    /// The triangles over opaque texels apart from the rest ([`Split`]):
+    /// a draw of this mesh with a `count` draws that many of
+    /// [`MeshDraw::split_indices`] from `first`.
+    pub split: Option<Rc<Split>>,
+}
+
+/// Whether a model draw whose alpha test can fail is drawn in parts
+/// ([`Split`]).
+pub static OPAQUE_SPLIT: AtomicBool = AtomicBool::new(true);
+
+/// A model mmat's triangles drawn in two parts: those whose every texel is
+/// opaque (GS alpha 0x80 or more, with the vertices' alpha full too), drawn
+/// once without blending or alpha test; then the rest in the test's
+/// passes. Where the source alpha is 1, blending gives the source and a
+/// test the opaque part could fail cannot be one this is made for, so the
+/// pixels are the same but for the order of a mesh's own overlapping
+/// triangles. The point: an alpha test is a `discard` in the Vita's shader,
+/// and with it (or blending) its GPU cannot skip hidden fragments. The two
+/// passes of event 4's cutscene models were most of its GPU's 40 ms a
+/// frame.
+pub struct Split {
+    /// For the GPU's index buffer: the mesh, texture and placing of it.
+    pub key: u64,
+    /// The mesh's triangles (those [`MeshDraw::vertices`] draws, in their
+    /// order), opaque ones first.
+    pub order: Vec<u32>,
+    /// How many of `order` are opaque.
+    pub opaque: usize,
+}
+
+/// Texels that are not opaque (GS alpha under 0x80), counted over any
+/// rectangle at once: a summed-area table.
+struct Holes {
+    w: usize,
+    h: usize,
+    sums: Vec<u32>,
+}
+
+impl Holes {
+    fn of(img: &Image) -> Holes {
+        let (w, h) = (img.w, img.h);
+        let mut sums = vec![0u32; (w + 1) * (h + 1)];
+        for y in 0..h {
+            let mut row = 0;
+            for x in 0..w {
+                row += u32::from(img.texels[y * w + x][3] < 0x80);
+                sums[(y + 1) * (w + 1) + x + 1] = sums[y * (w + 1) + x + 1] + row;
+            }
+        }
+        Holes { w, h, sums }
+    }
+
+    /// Whether any texel in the inclusive rectangle is not opaque (inside
+    /// the texture).
+    fn any_in(&self, u0: usize, u1: usize, v0: usize, v1: usize) -> bool {
+        let at = |x: usize, y: usize| self.sums[y * (self.w + 1) + x];
+        at(u1 + 1, v1 + 1) + at(u0, v0) > at(u0, v1 + 1) + at(u1 + 1, v0)
+    }
+
+    /// Whether texels `u0..=u1` by `v0..=v1`, as `wrap` reads them, are all
+    /// opaque.
+    fn opaque(&self, img: &Image, u0: i32, u1: i32, v0: i32, v1: i32, wrap: Wrap) -> bool {
+        // An axis's run as pieces inside the texture.
+        let pieces = |a0: i32, a1: i32, n: usize| -> Vec<(usize, usize)> {
+            let n = n as i32;
+            match wrap {
+                Wrap::Clamp => vec![(a0.clamp(0, n - 1) as usize, a1.clamp(0, n - 1) as usize)],
+                _ if a1 - a0 + 1 >= n => vec![(0, n as usize - 1)],
+                _ => {
+                    let s = a0.rem_euclid(n);
+                    let e = s + (a1 - a0);
+                    if e < n {
+                        vec![(s as usize, e as usize)]
+                    } else {
+                        vec![(s as usize, n as usize - 1), (0, (e - n) as usize)]
+                    }
+                }
+            }
+        };
+        if let Wrap::Region { .. } = wrap {
+            // A region's texels one at a time (a run as long as the texture
+            // covers every one it can reach).
+            let cap = |a0: i32, a1: i32, n: usize| (a0, a1.min(a0 + n as i32 - 1));
+            let (u0, u1) = cap(u0, u1, self.w);
+            let (v0, v1) = cap(v0, v1, self.h);
+            return (v0..=v1).all(|v| (u0..=u1).all(|u| img.texel(u, v, wrap)[3] >= 0x80));
+        }
+        let us = pieces(u0, u1, self.w);
+        pieces(v0, v1, self.h).iter().all(|&(v0, v1)| us.iter().all(|&(u0, u1)| !self.any_in(u0, u1, v0, v1)))
+    }
+}
+
+/// [`Split`] of mmat `mm` drawn with `img` (None when no triangle is
+/// opaque; every one may be). `n` is the mesh's vertex count, `body`
+/// whether its texture coordinates are a bone or skin mmat's, `scroll`
+/// whether the draw offsets them on each axis ([`MeshDraw::uv_row`], which
+/// moves from frame to frame where it does: a scrolling axis's every texel
+/// counts, so the split holds at any offset), `full(i)` whether vertex
+/// `i`'s alpha is 1 in the vertex shader.
+fn split_of(
+    mm: &piney_data::model::Mmat,
+    n: usize,
+    body: bool,
+    img: &Image,
+    wrap: Wrap,
+    scroll: [bool; 2],
+    full: impl Fn(usize) -> bool,
+) -> Option<(Vec<u32>, usize)> {
+    use piney_data::model;
+    let holes = Holes::of(img);
+    let (w, h) = (img.w as f32, img.h as f32);
+    let texel = |i: u16| -> [f32; 2] {
+        let st = mm.uvs.get(usize::from(i)).copied().unwrap_or([0, 0]);
+        let uv = if body { model::body_uv(st) } else { model::uv(st) };
+        [uv[0] * w, uv[1] * h]
+    };
+    let (mut opaque, mut rest) = (Vec::new(), Vec::new());
+    let tris = mm.triangles.iter().filter(|t| t.iter().all(|&i| (i as usize) < n));
+    for (k, t) in tris.enumerate() {
+        let c = t.map(|i| texel(i as u16));
+        // Every texel a sample there can read: nearest or bilinear, a
+        // texel beyond on each side.
+        let span = [img.w as i32, img.h as i32];
+        let lo = |a: usize| c.iter().map(|p| p[a]).fold(f32::INFINITY, f32::min).floor() as i32 - 1;
+        let hi = |a: usize| {
+            let h = c.iter().map(|p| p[a]).fold(f32::NEG_INFINITY, f32::max).floor() as i32 + 1;
+            if scroll[a] { h.max(lo(a) + span[a]) } else { h }
+        };
+        let fine = c.iter().all(|p| p[0].is_finite() && p[1].is_finite());
+        if fine && t.iter().all(|&i| full(i as usize)) && holes.opaque(img, lo(0), hi(0), lo(1), hi(1), wrap) {
+            opaque.push(k as u32);
+        } else {
+            rest.push(k as u32);
+        }
+    }
+    if opaque.is_empty() {
+        return None;
+    }
+    let n = opaque.len();
+    opaque.extend(rest);
+    Some((opaque, n))
+}
+
+/// [`split_of`], kept by `key` (the mesh, texture and offset).
+fn split_kept(key: u64, make: impl FnOnce() -> Option<(Vec<u32>, usize)>) -> Option<Rc<Split>> {
+    thread_local! {
+        static KEPT: std::cell::RefCell<HashMap<u64, Option<Rc<Split>>>> = std::cell::RefCell::new(HashMap::default());
+    }
+    if let Some(s) = KEPT.with(|k| k.borrow().get(&key).cloned()) {
+        return s;
+    }
+    let s = make().map(|(order, opaque)| Rc::new(Split { key, order, opaque }));
+    KEPT.with(|k| {
+        let mut k = k.borrow_mut();
+        if k.len() >= 4096 {
+            k.clear();
+        }
+        k.insert(key, s.clone());
+    });
+    s
 }
 
 /// A hash of mmat `index`'s z and colour edits in `e`, None when it has
@@ -506,6 +666,17 @@ impl MeshDraw {
             .flat_map(|t| t.map(|i| i as u16))
             .collect();
         (verts, indices)
+    }
+
+    /// The triangles [`MeshDraw::split`] orders, as indices, and how many of
+    /// the indices are the opaque triangles'.
+    pub fn split_indices(&self) -> Option<(Vec<u16>, usize)> {
+        let s = self.split.as_ref()?;
+        let mm = self.model.mmats.get(self.mmat)?;
+        let n = if self.is_skin() { mm.skin.len() } else { mm.positions.len() };
+        let tris: Vec<[u16; 3]> =
+            mm.triangles.iter().filter(|t| t.iter().all(|&i| (i as usize) < n)).map(|t| t.map(|i| i as u16)).collect();
+        Some((s.order.iter().filter_map(|&t| tris.get(t as usize)).flatten().copied().collect(), s.opaque * 3))
     }
 
     /// The vertex buffer and its triangles' indices.
@@ -769,6 +940,7 @@ pub fn file_meshes(assets: &mut Assets, stem: &str) -> Vec<MeshDraw> {
                 fog_colour: [0.0; 4],
                 frame_uv: None,
                 edits: None,
+                split: None,
             });
         }
     }
@@ -1213,6 +1385,7 @@ impl<'a> Builder<'a> {
             };
             let img = tex_ids.and_then(|(t, c)| assets.image(tex_file, t, c));
             let tex_floor = img.as_ref().map(|i| i.floor);
+            let split_img = img.clone();
             let full = img.as_ref().map_or((1.0, 1.0), |i| (i.w as f32, i.h as f32));
             // UVs are fractions of the whole texture; a region's tiles are
             // counted against its own size.
@@ -1351,12 +1524,16 @@ impl<'a> Builder<'a> {
                         copy: std::mem::take(&mut first_sampled),
                         opaque: !m.tex.use_alpha || fixed_alpha(&m.state).is_some(),
                     }),
+                    split: None,
                 });
                 // An alpha test's failing pass ([`Builder::states`]' second)
                 // when no fragment can fail it: the least the vertex shader
                 // gives (`finish`) times the texture's least texel.
                 let passes = match states.first().and_then(|s| s.alpha_test) {
-                    Some((method, reference)) if states.len() == 2 && ONE_PASS_WHEN_NONE_FAIL.load(Ordering::Relaxed) => {
+                    Some((method, reference))
+                        if states.len() == 2 && ONE_PASS_WHEN_NONE_FAIL.load(Ordering::Relaxed)
+                            || states.len() == 1 && OPAQUE_SPLIT.load(Ordering::Relaxed) =>
+                    {
                         let vertex = match fixed_alpha(&m.state) {
                             Some(f) => f32::from(f),
                             None => {
@@ -1375,7 +1552,113 @@ impl<'a> Builder<'a> {
                             (Some(_), Some(a)) => (f32::from(a) * 2.0).min(255.0),
                             (Some(_), None) => 0.0,
                         };
-                        if none_fail(method, reference, vertex * texel / 255.0) { 1 } else { 2 }
+                        let least = vertex * texel / 255.0;
+                        let plain_blend = states[0].blend.is_none_or(|b| {
+                            b.src == Factor::SrcAlpha && b.dst == Factor::OneMinusSrcAlpha && b.equation == Equation::Add
+                        });
+                        if none_fail(method, reference, least) {
+                            // No fragment fails: drawn without the test
+                            // (its `discard` costs the Vita's GPU its
+                            // hidden-surface removal), and where every
+                            // fragment's alpha is 1, without blending.
+                            let opaque = least >= 255.0 && plain_blend && fixed_alpha(&m.state).is_none();
+                            let state = if !OPAQUE_SPLIT.load(Ordering::Relaxed) {
+                                states[0]
+                            } else if opaque {
+                                GlState { blend: None, alpha_test: None, ..states[0] }
+                            } else {
+                                GlState { alpha_test: None, ..states[0] }
+                            };
+                            self.batch.draws.push(GlDraw {
+                                state,
+                                first: 0,
+                                count: 0,
+                                mesh: Some(index),
+                                shadow: None,
+                                read: None,
+                                copy: false,
+                            });
+                            continue;
+                        } else {
+                            // The triangles over opaque texels drawn apart
+                            // ([`Split`]): where the source alpha is 1, so
+                            // that blending gives the source and the test
+                            // passes (and its failing pass draws nothing).
+                            let split = match &split_img {
+                                Some(img)
+                                    if OPAQUE_SPLIT.load(Ordering::Relaxed)
+                                        && fixed_alpha(&m.state).is_none()
+                                        && sampled.is_none()
+                                        && states[0].colour_write
+                                        && plain_blend
+                                        && none_fail(method, reference, 255.0) =>
+                                {
+                                    let mesh = &self.batch.meshes[index];
+                                    let n = if mesh.is_skin() { mm.skin.len() } else { mm.positions.len() };
+                                    let body = mm.kind != piney_data::model::Kind::Rigid || mesh.is_skin();
+                                    let body = body && !mesh.is_morph();
+                                    let scroll = mesh.uv_row.map(|r| r != 0.0);
+                                    let key = hash_of(&(3u8, mesh.key, tex_file, tex_ids, scroll, format!("{:?}", md.wrap)));
+                                    // The vertex shader's alpha (before
+                                    // doubling) at least 128.
+                                    let lit = m.lights.is_some();
+                                    let alpha = md.alpha;
+                                    let full = |i: usize| {
+                                        let a = if lit { 128.0 } else { f32::from(mm.colours.get(i).map_or(128, |c| c[3])) };
+                                        (a * alpha + 0.0001).floor() >= 128.0
+                                    };
+                                    // A lit fade has no vertex at 1: not
+                                    // worked out (its alpha changes every
+                                    // frame). An unlit one's key has the
+                                    // alpha.
+                                    let fading = alpha < 1.0;
+                                    if lit && fading || !lit && fading && !(0..n).any(full) {
+                                        None
+                                    } else {
+                                        let key = hash_of(&(key, lit, if fading { alpha.to_bits() } else { 0 }));
+                                        split_kept(key, || split_of(mm, n, body, img, md.wrap, scroll, full))
+                                    }
+                                }
+                                _ => None,
+                            };
+                            match split {
+                                // Every triangle opaque: the mesh drawn once,
+                                // plain.
+                                Some(sp) if sp.opaque == sp.order.len() => {
+                                    let plain = GlState { blend: None, alpha_test: None, ..states[0] };
+                                    self.batch.draws.push(GlDraw {
+                                        state: plain,
+                                        first: 0,
+                                        count: 0,
+                                        mesh: Some(index),
+                                        shadow: None,
+                                        read: None,
+                                        copy: false,
+                                    });
+                                    continue;
+                                }
+                                Some(sp) => {
+                                    let (o, rest) = (sp.opaque * 3, (sp.order.len() - sp.opaque) * 3);
+                                    self.batch.meshes[index].split = Some(sp);
+                                    let plain = GlState { blend: None, alpha_test: None, ..states[0] };
+                                    let part = |state: GlState, first: usize, count: usize| GlDraw {
+                                        state,
+                                        first,
+                                        count,
+                                        mesh: Some(index),
+                                        shadow: None,
+                                        read: None,
+                                        copy: false,
+                                    };
+                                    self.batch.draws.push(part(plain, 0, o));
+                                    for st in &states {
+                                        self.batch.draws.push(part(*st, o, rest));
+                                    }
+                                    continue;
+                                }
+                                None => states.len(),
+                            }
+                        }
                     }
                     _ => states.len(),
                 };

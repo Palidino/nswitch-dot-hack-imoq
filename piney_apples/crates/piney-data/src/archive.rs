@@ -243,6 +243,119 @@ impl Archive {
         map.insert(name.to_string(), std::sync::Arc::downgrade(&b));
         Ok(b)
     }
+
+    /// Member `name` inflated up to the end of its CCSF Frame chunk
+    /// ([`crate::ccs::frame_end`]), or whole when it has none, shared as
+    /// [`Archive::inflate_shared`] shares a file. A stream's scene is a set-up
+    /// of 0.1-0.2 MB and then its frame records, to 83 MB in one file
+    /// (`str0120`): those are read as they play ([`Archive::open_member`]).
+    pub fn inflate_head_shared(&self, name: &str) -> Result<std::sync::Arc<Vec<u8>>> {
+        let _p = crate::prof::scope(crate::prof::HEAD_INFLATE);
+        let key = format!("{name}\0head");
+        let held = self.shared.lock().unwrap_or_else(|e| e.into_inner()).get(&key).and_then(std::sync::Weak::upgrade);
+        if let Some(b) = held {
+            return Ok(b);
+        }
+        let m = self.find(name).ok_or_else(|| Error::NotFound(name.to_string()))?;
+        if NOTE_INFLATED.load(std::sync::atomic::Ordering::Relaxed) {
+            INFLATED.lock().unwrap_or_else(|e| e.into_inner()).push(name.to_string());
+        }
+        RECORDING.with(|r| {
+            if let Some(r) = r.borrow_mut().as_mut() {
+                r.insert(m.name.clone(), (m.offset, m.length));
+            }
+        });
+        let fail = |e: std::io::Error| Error::Format(format!("{}: {e}", m.name));
+        let mut r = self.reader(m)?;
+        let mut out = Vec::new();
+        // Read on in doubling pieces until the Frame chunk is in: the walk
+        // is made again each time, over at most twice the set-up.
+        let mut want = 256 * 1024;
+        loop {
+            let n = want - out.len();
+            let got = (&mut r).take(n as u64).read_to_end(&mut out).map_err(fail)?;
+            if got < n {
+                break;
+            }
+            if let Some(end) = crate::ccs::frame_end(&out) {
+                out.truncate(end);
+                break;
+            }
+            want *= 2;
+        }
+        out.shrink_to_fit();
+        let b = std::sync::Arc::new(out);
+        let mut map = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, w| w.strong_count() > 0);
+        map.insert(key, std::sync::Arc::downgrade(&b));
+        Ok(b)
+    }
+
+    /// Member `m` inflating, read from the archive as it is read.
+    fn reader(&self, m: &Member) -> Result<Box<dyn Read + '_>> {
+        Ok(match &self.store {
+            Store::Memory(data) => Box::new(GzDecoder::new(data.slice_at(m.offset, m.length)?)),
+            Store::Image { file, base, len } => {
+                let end = m.offset.saturating_add(m.length);
+                if m.offset as u64 >= *len || end as u64 > *len {
+                    return Err(Error::Format(format!("{} runs past the archive", m.name)));
+                }
+                let at = *base + m.offset as u64;
+                let span = ImageSpan { file, at, end: at + m.length as u64 };
+                Box::new(GzDecoder::new(std::io::BufReader::with_capacity(256 * 1024, span)))
+            }
+        })
+    }
+
+    /// Member `name` inflating, as [`Archive::reader`] reads it but holding
+    /// the archive: what reads a stream scene's frame records on from the
+    /// disc as they play.
+    pub fn open_member(self: &std::sync::Arc<Self>, name: &str) -> Result<Box<dyn Read>> {
+        let m = self.find(name).ok_or_else(|| Error::NotFound(name.to_string()))?;
+        let end = m.offset.saturating_add(m.length);
+        let len = match &self.store {
+            Store::Memory(data) => data.len() as u64,
+            Store::Image { len, .. } => *len,
+        };
+        if m.offset as u64 >= len || end as u64 > len {
+            return Err(Error::Format(format!("{} runs past the archive", m.name)));
+        }
+        let span = MemberSpan { archive: self.clone(), at: m.offset as u64, end: end as u64 };
+        Ok(Box::new(GzDecoder::new(std::io::BufReader::with_capacity(64 * 1024, span))))
+    }
+}
+
+/// Bytes `at..end` of an archive (its own offsets), owning it: see
+/// [`Archive::open_member`].
+struct MemberSpan {
+    archive: std::sync::Arc<Archive>,
+    at: u64,
+    end: u64,
+}
+
+impl Read for MemberSpan {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = usize::try_from(self.end - self.at).unwrap_or(usize::MAX);
+        let n = buf.len().min(left);
+        if n == 0 {
+            return Ok(0);
+        }
+        let got = match &self.archive.store {
+            Store::Memory(data) => {
+                let at = usize::try_from(self.at).unwrap_or(usize::MAX);
+                let from = data.get(at..at + n).ok_or_else(|| std::io::Error::other("past the archive"))?;
+                buf[..n].copy_from_slice(from);
+                n
+            }
+            Store::Image { file, base, .. } => {
+                let mut image = file.lock().unwrap_or_else(|e| e.into_inner());
+                image.seek(SeekFrom::Start(*base + self.at))?;
+                image.read(&mut buf[..n])?
+            }
+        };
+        self.at += got as u64;
+        Ok(got)
+    }
 }
 
 /// Bytes `at..end` of an image, each read taking the file's lock on its

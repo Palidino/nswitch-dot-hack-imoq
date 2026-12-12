@@ -754,7 +754,7 @@ impl World {
         if let Some(name) = gate_out::ccs_name(self.volume, id) {
             let a = &mut self.combat.cast.gate.anim;
             a.name = name;
-            a.file = SceneFile::read(&self.archive, &format!("x{name}")).ok().map(Rc::new);
+            a.file = SceneFile::read_kept(&self.archive, &format!("x{name}")).ok();
             hacked = true;
         }
         let member_transfer = combat::Entrance::member_transfer(s.area, s.area_prev, no_field, s.dungeon, false);

@@ -31,10 +31,13 @@ pub fn draw(ctx: &mut Ctx, loaded: &Loaded, scene: &Scene) {
     let view = scene_view(scene);
     ctx.view = view.clone();
     ctx.layers.shadows = shadows(scene, &view);
+    // Each node's world once this frame (a skin's clump is asked for by
+    // each of its models, each world through its parents).
+    let mut worlds = vec![None; scene.nodes.len()];
     for (layer, nodes) in &scene.draw_list {
         for &i in nodes {
-            cast_shadow(ctx, loaded, scene, i);
-            draw_node(ctx, &view, loaded, scene, i, *layer);
+            cast_shadow(ctx, loaded, scene, i, &mut worlds);
+            draw_node(ctx, &view, loaded, scene, i, *layer, &mut worlds);
         }
     }
 }
@@ -73,7 +76,7 @@ fn shadows(scene: &Scene, view: &View) -> piney_desktop::shadow::Shadows {
 /// casts the node's shadow model whatever its transparency, after its
 /// `_SetLWMatrix` (every node hangs from a node or its clump's coordinate)
 /// and its seen model's box check.
-fn cast_shadow(ctx: &mut Ctx, loaded: &Loaded, scene: &Scene, i: usize) {
+fn cast_shadow(ctx: &mut Ctx, loaded: &Loaded, scene: &Scene, i: usize, worlds: &mut [Option<M4>]) {
     let n = &scene.nodes[i];
     let (Some(k), Some((g, mdl))) = (n.shadow, n.shadow_model) else { return };
     let Some((scale, Some(mesh))) = loaded.files[g].sf.shadows.get(&mdl) else { return };
@@ -88,7 +91,9 @@ fn cast_shadow(ctx: &mut Ctx, loaded: &Loaded, scene: &Scene, i: usize) {
         .model
         .zip(scene.visible(i))
         .and_then(|((g, m), tp)| loaded.files[g].sf.models.get(&m)?.checked_max(tp.to_bits()));
-    env.cast(mesh, scale.to_bits(), scene.world(i), piney_desktop::shadow::Prelude { parent: true, checked });
+    let world = scene.world_memo(i, worlds);
+    let env = &mut ctx.layers.shadows;
+    env.cast(mesh, scale.to_bits(), world, piney_desktop::shadow::Prelude { parent: true, checked });
 }
 
 /// The scene's world-to-screen matrix, its camera as [`draw`] sets it: for
@@ -123,10 +128,19 @@ pub fn lights(scene: &Scene, world: Mat4) -> Lights {
     model_lights(scene.volume, lights, ambient, world)
 }
 
-fn draw_node(ctx: &mut Ctx, view: &View, loaded: &Loaded, scene: &Scene, i: usize, layer: i16) {
+fn draw_node(
+    ctx: &mut Ctx,
+    view: &View,
+    loaded: &Loaded,
+    scene: &Scene,
+    i: usize,
+    layer: i16,
+    worlds: &mut [Option<M4>],
+) {
     let n = &scene.nodes[i];
     let (Some((g, mdl)), Some(tp)) = (n.model, scene.visible(i)) else { return };
-    let world = to_mat4(&scene.world(i));
+    let world_bits = scene.world_memo(i, worlds);
+    let world = to_mat4(&world_bits);
     let Some(info) = loaded.files[g].sf.models.get(&mdl) else { return };
     let to_screen = view.to_screen(world);
     // Bone and skin mmats: the clump's nodes by slot (a slot without a
@@ -134,7 +148,7 @@ fn draw_node(ctx: &mut Ctx, view: &View, loaded: &Loaded, scene: &Scene, i: usiz
     let nodes: Vec<[[f32; 4]; 4]> = if info.mtype & 6 != 0 {
         scene.clumps[n.clump]
             .iter()
-            .map(|s| s.map_or(to_screen, |j| view.to_screen(to_mat4(&scene.world(j)))).to_cols_array_2d())
+            .map(|s| s.map_or(to_screen, |j| view.to_screen(to_mat4(&scene.world_memo(j, worlds)))).to_cols_array_2d())
             .collect()
     } else {
         Vec::new()
@@ -151,7 +165,7 @@ fn draw_node(ctx: &mut Ctx, view: &View, loaded: &Loaded, scene: &Scene, i: usiz
             .collect()
     });
     let fogged = !scene.fog_off.contains(&i);
-    draw_model(ctx, view, loaded, scene, (g, mdl), tp, &scene.world(i), &nodes, &morph, fogged, layer);
+    draw_model(ctx, view, loaded, scene, (g, mdl), tp, &world_bits, &nodes, &morph, fogged, layer);
 }
 
 /// A rigid model of file `g` drawn at `world` (f32 bits, stored columns)

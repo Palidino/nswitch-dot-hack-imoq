@@ -223,6 +223,27 @@ fn spans_frame(t: &[GlVertex]) -> bool {
 }
 
 /// The textures on the GPU, and the frame count that ages them.
+/// The kinds of draw [`Renderer::skip`] leaves out, by number from 1.
+pub const SKIP_KINDS: [&str; 6] = [
+    "tested writing depth",
+    "tested not writing depth",
+    "(drawn) tested writing depth untested",
+    "(drawn) tested not writing depth untested",
+    "(drawn) all tested untested",
+    "prims",
+];
+
+fn skipped(kind: u8, d: &piney_desktop::soft::batch::GlDraw, b: &Batch) -> bool {
+    let mesh = d.mesh.map(|i| &b.meshes[i]);
+    let s = &d.state;
+    match kind {
+        1 => mesh.is_some() && s.alpha_test.is_some() && s.z_write,
+        2 => mesh.is_some() && s.alpha_test.is_some() && !s.z_write,
+        6 => mesh.is_none() && d.shadow.is_none(),
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 pub struct Renderer {
     /// key -> (GL id, (linear, clamp) last set, frame last drawn, bytes).
@@ -241,6 +262,9 @@ pub struct Renderer {
     /// Whether [`Renderer::times`] is kept (its clock costs ~1 us a read on
     /// the Vita, twice a draw).
     pub profile: bool,
+    /// A kind of draw left out (the `gpuskip` flag's diagnostics; 0 none):
+    /// [`SKIP_KINDS`].
+    pub skip: u8,
     /// The batch's vertices with x scaled for a wide view.
     wide_verts: Vec<GlVertex>,
     /// The frame copy `FrameUv` draws sample: texture, framebuffer, size.
@@ -477,6 +501,9 @@ impl Renderer {
             lap(&mut self.times.setup);
             let mut copied = None;
             for d in &b.draws {
+                if self.skip != 0 && skipped(self.skip, d, b) {
+                    continue;
+                }
                 if let Some(i) = d.mesh
                     && let Some(f) = b.meshes[i].frame_uv
                     && f.copy
@@ -562,7 +589,14 @@ impl Renderer {
                             glDisableClientState(GL_COLOR_ARRAY);
                             in_models = true;
                         }
-                        self.models.draw(&b.meshes[i], d.state.tex.is_some(), d.state.alpha_test);
+                        let untested = match self.skip {
+                            3 => d.state.z_write,
+                            4 => !d.state.z_write,
+                            5 => true,
+                            _ => false,
+                        };
+                        let test = if untested { None } else { d.state.alpha_test };
+                        self.models.draw(&b.meshes[i], d.state.tex.is_some(), test, (d.first, d.count));
                         lap(&mut self.times.models);
                     }
                     None => {

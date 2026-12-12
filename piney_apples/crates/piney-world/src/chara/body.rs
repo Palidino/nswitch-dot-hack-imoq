@@ -81,7 +81,7 @@ pub struct Body {
 impl Body {
     /// `ccClump::Init` of `clump` in the scene file `stem`.
     pub fn read(archive: &Arc<Archive>, stem: &str, clump: &str) -> Result<Body> {
-        Body::of(Rc::new(SceneFile::read(archive, stem)?), clump)
+        Body::of(SceneFile::read_kept(archive, stem)?, clump)
     }
 
     /// The clump `clump` of an already read file. Its nodes are the
@@ -155,8 +155,7 @@ impl Body {
     pub fn equip_weapon(&mut self, archive: &Arc<Archive>, weapon: &str, job: i16) -> bool {
         const L: &str = "OBJ_t0 l hand";
         const R: &str = "OBJ_t0 r hand";
-        let Ok(file) = SceneFile::read(archive, weapon) else { return false };
-        let file = Rc::new(file);
+        let Ok(file) = SceneFile::read_kept(archive, weapon) else { return false };
         match job {
             0 => {
                 self.attach(R, file.clone(), &format!("MDL_{weapon}r"));

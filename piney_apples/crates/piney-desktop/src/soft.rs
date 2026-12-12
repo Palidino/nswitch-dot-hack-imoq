@@ -190,8 +190,10 @@ impl Assets {
         let t0 = std::time::Instant::now();
         self.read.push(stem.to_string());
         let f = (|| -> piney_data::Result<FileData> {
-            // Shared with the game's copy, if it holds one.
-            let bytes = match self.overlay.as_ref().and_then(|o| o.inflate_shared(stem).ok()) {
+            // Shared with the game's copy, if it holds one. A stream's file
+            // without its frame records, which only the game reads, as they
+            // play (`piney_stream::file::StreamFile::read_streamed`).
+            let bytes = match self.overlay.as_ref().and_then(|o| o.inflate_head_shared(stem).ok()) {
                 Some(b) => b,
                 None => self.archive.inflate_shared(stem)?,
             };

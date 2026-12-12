@@ -56,3 +56,10 @@ README.md is the public overview; docs/switch.md how it fits together.
   streamed from the disc), the Vita's heap line, `examples/alloc_probe.rs`.
   Host tests that read generated tables need `work/` (not in this repo);
   vita-step's own test build fails here (`crate::allocations`), as before.
+- 2026-12-12: vita de506d34 (stream scenes keep only their set-up and
+  walk frame records from the disc) and 546fe087 (soft::batch::Split:
+  alpha test and blending dropped where no fragment needs them, split
+  draws by index range; dungeon room changes 2-4.8 s -> 0.2-0.5 s;
+  `finish` / `gpuskip` flag files). switch-step's gl_models / gl_draw
+  take the split index ranges (needed: the batch now emits them). Vita
+  master fully synced at 546fe087 except vita-step's examples.

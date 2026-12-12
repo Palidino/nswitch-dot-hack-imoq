@@ -27,9 +27,15 @@ pub const NAMES: [&str; N] = [
     "model draw",
     "inst locals",
     "inst parents",
+    "stream draw",
+    "stream decode",
+    "stream effects",
+    "stream load",
+    "head inflate",
+    "scene file",
 ];
 /// How many slots.
-pub const N: usize = 16;
+pub const N: usize = 22;
 pub const WORLD_FRAME: usize = 0;
 pub const BODY_DRAW: usize = 1;
 pub const PLAY_WORLDS: usize = 2;
@@ -46,6 +52,12 @@ pub const INSTANCES: usize = 12;
 pub const MODEL_DRAW: usize = 13;
 pub const INST_LOCALS: usize = 14;
 pub const INST_PARENTS: usize = 15;
+pub const STREAM_DRAW: usize = 16;
+pub const STREAM_DECODE: usize = 17;
+pub const STREAM_EFFECTS: usize = 18;
+pub const STREAM_LOAD: usize = 19;
+pub const HEAD_INFLATE: usize = 20;
+pub const SCENE_FILE: usize = 21;
 
 static NS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 static CALLS: [AtomicU32; N] = [const { AtomicU32::new(0) }; N];
