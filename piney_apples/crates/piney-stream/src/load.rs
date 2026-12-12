@@ -186,6 +186,119 @@ pub fn archive(members: &[&Member]) -> Result<Archive> {
     Archive::new(data)
 }
 
+/// A stream's archive, made as its members are found. From a disc image,
+/// the archive stays on the disc (each member's gzip header read to check
+/// its name; a scene is inflated from the disc when it starts: a stream's
+/// members run to 40 MB, held for the whole stream). From a build's disc,
+/// each member is read straight onto the end of the archive's bytes. As
+/// [`read_in`] each member, then [`archive`] of them; each archive member
+/// carries its inflated length from its record, so that inflating it makes
+/// one buffer of that size.
+pub struct Gather {
+    /// The image, and the archive's place in it.
+    image: Option<(std::path::PathBuf, u64, u64)>,
+    data: Vec<u8>,
+    /// An image's members.
+    members: Vec<piney_data::archive::Member>,
+    fnames: Vec<String>,
+    lens: Vec<usize>,
+    placed: Vec<Placed>,
+}
+
+impl Gather {
+    /// For the archive at `path` on the disc, and members of `bytes` in all.
+    pub fn new(iso: &mut Iso, path: &str, bytes: usize) -> Result<Gather> {
+        let image = match iso.image_path().map(std::path::Path::to_path_buf) {
+            Some(p) => {
+                let (base, len) = iso.span(path)?;
+                Some((p, base, len))
+            }
+            None => None,
+        };
+        let data = if image.is_some() { Vec::new() } else { Vec::with_capacity(bytes) };
+        Ok(Gather { image, data, members: Vec::new(), fnames: Vec::new(), lens: Vec::new(), placed: Vec::new() })
+    }
+
+    /// The bytes to make room for a member of record `e`.
+    pub fn room(e: &Entry) -> usize {
+        // A renamed member's header grows by a few bytes.
+        (e.size.max(0) as usize).div_ceil(SECTOR) * SECTOR + SECTOR
+    }
+
+    /// [`read_in`] onto the archive.
+    pub fn read_in(&mut self, iso: &mut Iso, path: &str, def: &Def, e: &Entry) -> Result<()> {
+        let arc = iso.find(path)?;
+        let offset = def.offset(e);
+        let size = e.size.max(0) as usize;
+        let start = self.data.len();
+        let header;
+        let raw: &[u8] = if self.image.is_some() {
+            header = iso.read_at(&arc, offset, size.min(512))?;
+            &header
+        } else {
+            iso.read_at_into(&arc, offset, size, &mut self.data)?;
+            &self.data[start..]
+        };
+        let name = fname(raw).ok_or_else(|| Error::Format(format!("{path}+0x{offset:x}: no gzip member")))?;
+        let mtime = raw.get(4..8).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let want = format!("{}.tmp", e.name);
+        let fname = if name.eq_ignore_ascii_case(GENERIC_FNAME) {
+            // On the disc the member keeps its header: it goes by the
+            // table's name all the same.
+            if self.image.is_none() {
+                let raw = renamed(raw, &want)
+                    .ok_or_else(|| Error::Format(format!("{path}+0x{offset:x}: cannot rename {name} to {want}")))?;
+                self.data.truncate(start);
+                self.data.extend_from_slice(&raw);
+            }
+            want
+        } else if !name.eq_ignore_ascii_case(&want) {
+            return Err(Error::Format(format!("{path}+0x{offset:x}: {name}, the table says {want}")));
+        } else {
+            name
+        };
+        let m = Member { entry: e.clone(), offset, raw: Vec::new(), fname };
+        self.placed.push(m.placed());
+        if self.fnames.contains(&m.fname) {
+            // As [`archive`]: a file named twice is in it once.
+            self.data.truncate(start);
+            return Ok(());
+        }
+        if self.image.is_some() {
+            let at = usize::try_from(offset).map_err(|_| Error::Format(format!("{path}+0x{offset:x}: too far")))?;
+            self.members.push(piney_data::archive::Member {
+                index: self.members.len(),
+                offset: at,
+                length: size,
+                name: m.fname.clone(),
+                mtime,
+                inflated: e.gzip as usize,
+            });
+        } else {
+            self.data.resize(self.data.len().div_ceil(SECTOR) * SECTOR, 0);
+        }
+        self.fnames.push(m.fname);
+        self.lens.push(e.gzip as usize);
+        Ok(())
+    }
+
+    /// The archive, and each member's place in the order read.
+    pub fn finish(self) -> Result<(Archive, Vec<Placed>)> {
+        if let Some((path, base, len)) = self.image {
+            return Ok((Archive::image_members(&path, base, len, self.members)?, self.placed));
+        }
+        let mut archive = Archive::new(self.data)?;
+        // One archive member a file, in order (a gzip header found inside
+        // a member's data would shift them: then no lengths are given).
+        if archive.members().len() == self.lens.len() {
+            for (i, n) in self.lens.into_iter().enumerate() {
+                archive.set_inflated_len(i, n);
+            }
+        }
+        Ok((archive, self.placed))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

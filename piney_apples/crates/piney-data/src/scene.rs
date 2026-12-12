@@ -113,7 +113,7 @@ impl Scene {
     pub fn read(c: &Ccs) -> Result<Self> {
         let d = &c.data;
         let mut s = Scene::default();
-        for ch in c.walk().chunks {
+        for ch in c.chunks() {
             if ch.in_frames {
                 break;
             }

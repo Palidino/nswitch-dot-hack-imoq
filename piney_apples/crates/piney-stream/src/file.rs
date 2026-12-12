@@ -255,8 +255,9 @@ fn parse(c: &ccs::Ccs) -> Result<(Setup, Vec<Record>)> {
     let u32_at = |at: usize| d.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
     let u16_at = |at: usize| d.get(at..at + 2).map_or(0, |b| u16::from_le_bytes(b.try_into().unwrap()));
     let mut s = Setup::default();
-    let mut records = Vec::new();
-    for ch in c.walk().chunks {
+    // Made at its size: a long scene's records run to some 10 MB.
+    let mut records = Vec::with_capacity(c.chunks().filter(|ch| ch.in_frames).count());
+    for ch in c.chunks() {
         let q = ch.payload();
         if ch.in_frames {
             records.push(Record { kind: ch.kind, at: q, words: ch.size_words as usize });

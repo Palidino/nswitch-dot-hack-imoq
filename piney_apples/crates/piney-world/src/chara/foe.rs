@@ -828,7 +828,7 @@ fn gimmick_file(files: &mut Files, volume: Volume, row: i32) -> Result<(Rc<Scene
 pub fn eff_pat_num(file: &SceneFile, name: &str) -> Result<u16> {
     let obj = file.ccs.find_object(name).ok_or_else(|| Error::NotFound(name.into()))?;
     let d = &file.ccs.data;
-    for ch in file.ccs.walk().chunks {
+    for ch in file.ccs.chunks() {
         if ch.in_frames || ch.kind != 0x0e00 {
             continue;
         }

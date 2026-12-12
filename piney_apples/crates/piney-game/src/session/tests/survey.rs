@@ -3044,6 +3044,36 @@ fn supplies(s: &mut Session) {
     }
 }
 
+/// `PINEY_SURVEY_VITA`: the step as vita-step runs it (shadows as GPU
+/// volumes, draw-only work in native floats, the HUD wide in The World)
+/// and each frame through the Vita's batch (`batch_with`, models for the
+/// GPU), for the panics only the console's path could meet.
+struct VitaDraw {
+    assets: piney_desktop::soft::Assets,
+}
+
+impl VitaDraw {
+    fn from_env(s: &Session) -> Option<Self> {
+        use std::sync::atomic::Ordering::Relaxed;
+        std::env::var_os("PINEY_SURVEY_VITA")?;
+        piney_desktop::SHADOWS_DRAWN.store(false, Relaxed);
+        piney_desktop::GPU_SHADOWS.store(true, Relaxed);
+        piney_desktop::FRAME_TEXTURES_DRAWN.store(false, Relaxed);
+        piney_desktop::EXACT_DRAW_MATRICES.store(false, Relaxed);
+        Some(VitaDraw { assets: piney_desktop::soft::Assets::new(s.archive.clone()) })
+    }
+
+    /// vita-step's HUD width for the step to come.
+    fn before(s: &Session) {
+        let wide = if s.in_area() { 83.0f32 } else { 0.0 };
+        piney_desktop::HUD_WIDE.store(wide.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn batch(&mut self, frame: &Frame) {
+        let _ = piney_desktop::soft::batch::batch_with(frame, &mut self.assets, true);
+    }
+}
+
 /// The disc's story from its new game to its last event's end under the
 /// autopilot, the survey's aids on.
 fn whole_story(disc: &str) {
@@ -3062,6 +3092,7 @@ fn whole_story(disc: &str) {
     }
     let mut pad = Pad::default();
     let mut pilot = StoryPilot { unaided: aids == Aids::None, ..StoryPilot::default() };
+    let mut vita = VitaDraw::from_env(&s);
     let mut ended: Vec<i32> = Vec::new();
     // The last place in The World and its state, for a game over's report.
     let mut last_place = String::new();
@@ -3121,7 +3152,11 @@ fn whole_story(disc: &str) {
             }
         }
         pad.read(&raw);
-        s.step(&pad);
+        VitaDraw::before(&s);
+        let frame = s.step(&pad);
+        if let Some(v) = vita.as_mut() {
+            v.batch(&frame);
+        }
         s.take_events();
         if matches!(s.stage, Stage::Area(ref t) if !t.in_town()) && f.is_multiple_of(30) {
             last_place = format!("{} {} {}", Mode::title(&s), purse(&s), whole_state(&s));
@@ -3239,6 +3274,12 @@ fn survey(disc: &str, events: std::ops::RangeInclusive<i32>) {
             let mut titles: Vec<String> = Vec::new();
             let mut flag = 0u64;
             let mut pilot = StoryPilot { unaided: !god, ..StoryPilot::default() };
+            let mut vita = VitaDraw::from_env(&s);
+            // `PINEY_SURVEY_PADS=DIR`: the pad reports, a frame a line
+            // (`buttons analog lx ly rx ry`), to `DIR/story_N.txt`, for
+            // vita-step's `story` flag file to replay on the console.
+            let pads_dir = std::env::var_os("PINEY_SURVEY_PADS");
+            let mut pads = String::new();
             for f in 0..frames {
                 if god && f.is_multiple_of(30) {
                     s.console("infection 0");
@@ -3303,7 +3344,14 @@ fn survey(disc: &str, events: std::ops::RangeInclusive<i32>) {
                     );
                 }
                 pad.read(&raw);
-                s.step(&pad);
+                if pads_dir.is_some() {
+                    pads += &format!("{} {} {} {} {} {}\n", raw.buttons.0, u8::from(raw.analog), raw.lx, raw.ly, raw.rx, raw.ry);
+                }
+                VitaDraw::before(&s);
+                let frame = s.step(&pad);
+                if let Some(v) = vita.as_mut() {
+                    v.batch(&frame);
+                }
                 s.take_events();
                 let t = Mode::title(&s);
                 let key: String = t
@@ -3327,6 +3375,9 @@ fn survey(disc: &str, events: std::ops::RangeInclusive<i32>) {
                 for c in calls.iter().rev() {
                     eprintln!("CALL {c:?}");
                 }
+            }
+            if let Some(dir) = &pads_dir {
+                std::fs::write(std::path::Path::new(dir).join(format!("story_{n}.txt")), &pads).unwrap();
             }
             Some((titles, flag))
         }));

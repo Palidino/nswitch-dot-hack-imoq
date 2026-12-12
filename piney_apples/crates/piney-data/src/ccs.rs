@@ -127,7 +127,9 @@ impl Walk {
 }
 
 pub struct Ccs {
-    pub data: Vec<u8>,
+    /// Shared: the game's and the drawing's copy of a file can be one
+    /// ([`crate::archive::Archive::inflate_shared`]).
+    pub data: std::sync::Arc<Vec<u8>>,
     pub name: String,
     pub version: u16,
     pub frames: u32,
@@ -138,6 +140,11 @@ pub struct Ccs {
 
 impl Ccs {
     pub fn parse(data: Vec<u8>) -> Result<Self> {
+        Ccs::parse_shared(std::sync::Arc::new(data))
+    }
+
+    /// [`Ccs::parse`] of bytes someone else may hold too.
+    pub fn parse_shared(data: std::sync::Arc<Vec<u8>>) -> Result<Self> {
         if data.u32_at(0)? != 0xcccc_0001 || data.slice_at(8, 4)? != b"CCSF" {
             return format_err("not a CCSF file");
         }
@@ -260,41 +267,76 @@ impl Ccs {
 
     /// Walk every chunk, as far as the walk stays on the rails.
     pub fn walk(&self) -> Walk {
+        let mut it = self.chunks();
+        let chunks = it.by_ref().collect();
+        Walk { chunks, lost_at: it.lost_at }
+    }
+
+    /// [`Ccs::walk`]'s chunks one at a time, none held: a long stream
+    /// scene has a million (32 MB as a list, made again by each reader).
+    pub fn chunks(&self) -> Chunks<'_> {
+        Chunks { ccs: self, p: 0, in_frames: false, lost_at: None, done: false }
+    }
+
+    /// The chunk at `p`, and whether it is lost (not a chunk header, or
+    /// one whose end cannot be read).
+    fn chunk_at(&self, p: usize, in_frames: bool) -> Option<Chunk> {
         let d = &self.data;
-        let mut chunks = Vec::new();
-        let mut p = 0usize;
-        let mut in_frames = false;
-        while p + 8 <= d.len() {
-            let (Ok(word), Ok(size)) = (d.u32_at(p), d.u32_at(p + 4)) else { break };
-            let kind = word as u16;
-            let tag = (word >> 16) as u16;
-            let known = if in_frames {
-                FRAME_KINDS.contains(&kind)
-            } else {
-                kind == HEADER || kind == INDEX || SETUP_KINDS.contains(&kind)
-            };
-            if !(tag == 0xcccc || tag == 0) || !known {
-                return Walk { chunks, lost_at: Some(p) };
-            }
-            let end = if in_frames {
-                Ok(p + 8 + 4 * size as usize)
-            } else if kind == TEXTURE {
-                self.texture_end(p)
-            } else if kind == MODEL {
-                self.model_end(p)
-            } else {
-                Ok(p + 8 + 4 * size as usize)
-            };
-            let Ok(end) = end else { return Walk { chunks, lost_at: Some(p) } };
-            if end > d.len() {
-                return Walk { chunks, lost_at: Some(p) };
-            }
-            chunks.push(Chunk { offset: p, kind, tag, size_words: size, end, in_frames });
-            if kind == FRAME && !in_frames {
-                in_frames = true;
-            }
-            p = end;
+        let (Ok(word), Ok(size)) = (d.u32_at(p), d.u32_at(p + 4)) else { return None };
+        let kind = word as u16;
+        let tag = (word >> 16) as u16;
+        let known = if in_frames {
+            FRAME_KINDS.contains(&kind)
+        } else {
+            kind == HEADER || kind == INDEX || SETUP_KINDS.contains(&kind)
+        };
+        if !(tag == 0xcccc || tag == 0) || !known {
+            return None;
         }
-        Walk { chunks, lost_at: None }
+        let end = if in_frames {
+            Ok(p + 8 + 4 * size as usize)
+        } else if kind == TEXTURE {
+            self.texture_end(p)
+        } else if kind == MODEL {
+            self.model_end(p)
+        } else {
+            Ok(p + 8 + 4 * size as usize)
+        };
+        let end = end.ok()?;
+        if end > d.len() {
+            return None;
+        }
+        Some(Chunk { offset: p, kind, tag, size_words: size, end, in_frames })
+    }
+}
+
+/// [`Ccs::chunks`].
+pub struct Chunks<'a> {
+    ccs: &'a Ccs,
+    p: usize,
+    in_frames: bool,
+    /// Where the walk met something that is not a chunk header, once it has.
+    pub lost_at: Option<usize>,
+    done: bool,
+}
+
+impl Iterator for Chunks<'_> {
+    type Item = Chunk;
+
+    fn next(&mut self) -> Option<Chunk> {
+        if self.done || self.p + 8 > self.ccs.data.len() {
+            self.done = true;
+            return None;
+        }
+        let Some(ch) = self.ccs.chunk_at(self.p, self.in_frames) else {
+            self.lost_at = Some(self.p);
+            self.done = true;
+            return None;
+        };
+        if ch.kind == FRAME && !self.in_frames {
+            self.in_frames = true;
+        }
+        self.p = ch.end;
+        Some(ch)
     }
 }

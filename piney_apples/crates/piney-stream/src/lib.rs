@@ -353,18 +353,25 @@ impl Stream {
     ) -> Result<Stream> {
         let num = def.num;
         // Read each named file once: a type -2 scene is also a preload.
-        let mut members: Vec<load::Member> = Vec::new();
+        let mut once: Vec<&table::Entry> = Vec::new();
         for e in files.preload.iter().chain(&files.scenes) {
-            if !members.iter().any(|m| m.entry.name == e.name && m.entry.ofs == e.ofs) {
-                members.push(match path {
-                    Some(p) => load::read_in(iso, p, &def, e)?,
-                    None => load::read(iso, &def, e)?,
-                });
+            if !once.iter().any(|m| m.name == e.name && m.ofs == e.ofs) {
+                once.push(e);
             }
         }
-        let archive = Arc::new(load::archive(&members.iter().collect::<Vec<_>>())?);
-        // Their bytes are the archive's now: each kept only by its record.
-        let members: Vec<Placed> = members.iter().map(load::Member::placed).collect();
+        // Straight into the stream's archive: each kept only by its record.
+        let archive_path = match path {
+            Some(p) => p,
+            None => def.archive().ok_or_else(|| {
+                Error::NotFound(format!("stream {}: archive {} is not on this disc", def.num, def.header.kind))
+            })?,
+        };
+        let mut gather = load::Gather::new(iso, archive_path, once.iter().map(|e| load::Gather::room(e)).sum())?;
+        for e in once {
+            gather.read_in(iso, archive_path, &def, e)?;
+        }
+        let (archive, members) = gather.finish()?;
+        let archive = Arc::new(archive);
         // Outbreak's and Quarantine's streams carry a PCM track a voice
         // language; the earlier discs have one, and the voice picks the
         // archive instead.

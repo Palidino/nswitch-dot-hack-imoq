@@ -345,8 +345,10 @@ pub struct MeshVertex {
     pub colour: [u8; 4],
 }
 
-/// The node slots a skin [`MeshDraw`] carries matrices for.
-pub const SKIN_NODES: usize = 48;
+/// The node slots a skin [`MeshDraw`] carries matrices for (event 11's
+/// first stream in Mac Anu has skins of 57 and 60 nodes: on the CPU, 32k
+/// vertices a frame, 11 fps on the Vita).
+pub const SKIN_NODES: usize = 64;
 
 /// A skin [`MeshDraw`]'s stored vertex: its (at most two) weighted entries,
 /// each a body position with the weight (0-1) in w and a normal with the

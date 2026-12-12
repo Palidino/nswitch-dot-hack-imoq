@@ -97,7 +97,7 @@ pub struct SceneFile {
 
 impl SceneFile {
     pub fn read(archive: &Archive, stem: &str) -> Result<Self> {
-        let ccs = Ccs::parse(archive.inflate_named(stem)?)?;
+        let ccs = Ccs::parse_shared(archive.inflate_shared(stem)?)?;
         let scene = Scene::read(&ccs)?;
         let anims = Animation::all(&ccs, &scene)?;
         let anim_by_name = anims
@@ -145,7 +145,7 @@ impl SceneFile {
     /// (Quarantine's ending), where no name is found.
     pub fn empty() -> SceneFile {
         let ccs = Ccs {
-            data: Vec::new(),
+            data: Default::default(),
             name: String::new(),
             version: 0,
             frames: 0,

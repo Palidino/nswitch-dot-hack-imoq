@@ -381,3 +381,19 @@ fn later_volumes_tables_place_their_discs() {
         eprintln!("{dir}: {} banks, {} BGM tracks", snd.banks().len(), t.bgm.len());
     }
 }
+
+/// `SndData::on_disc` loads every bank as the file read whole does.
+#[test]
+fn banks_on_disc_load_as_in_memory() {
+    let Some(path) = iso_path() else { return };
+    let held = SndData::read(&mut Iso::open(&path).unwrap()).unwrap();
+    let disc = SndData::on_disc(&path).unwrap();
+    assert_eq!(held.banks().len(), disc.banks().len());
+    for (a, b) in held.banks().iter().zip(disc.banks()) {
+        assert_eq!(a.bd_size, b.bd_size);
+        let (x, y) = (held.load(a).unwrap(), disc.load(b).unwrap());
+        assert!(x.bd == y.bd, "bank 0x{:x}: sample data differs", a.offset);
+        assert_eq!(x.sq.len(), y.sq.len());
+    }
+    assert!(disc.bytes().is_none());
+}

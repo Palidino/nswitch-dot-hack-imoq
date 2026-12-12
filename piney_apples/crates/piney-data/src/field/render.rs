@@ -221,7 +221,7 @@ impl Light {
     pub fn from_anime(c: &Ccs, anime: &str, light: &str) -> Result<Light> {
         let d = &c.data;
         let name = |i: u32| c.objects.get(i as usize).map(|o| o.name.as_str());
-        for ch in c.walk().chunks {
+        for ch in c.chunks() {
             if ch.kind == ccs::FRAME {
                 break;
             }

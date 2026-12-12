@@ -161,7 +161,7 @@ impl HitModel {
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
                 .ok_or_else(|| Error::Format(format!("Hit chunk runs past the end at 0x{q:x}")))
         };
-        for ch in c.walk().chunks {
+        for ch in c.chunks() {
             if ch.in_frames || ch.kind != HIT {
                 continue;
             }

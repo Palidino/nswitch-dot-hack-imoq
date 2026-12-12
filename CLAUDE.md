@@ -46,3 +46,13 @@ README.md is the public overview; docs/switch.md how it fits together.
   (`Session::in_scene`, piney-game session.rs / desktop.rs) applied here.
   Not copied: vita-step's `examples/field_probe.rs` (a Vita tool). See the
   Vita's CLAUDE.md for the linear-depth patch it has not adopted yet.
+- 2026-12-12: vita 17a8d4f5 (cutscene out-of-memory fix: BGM, script
+  streams' archives, SNDDATA.BIN and CCS chunks kept on the disc, shared
+  `Arc` file data; `BEFORE_STREAM_LOAD` with `RELEASE` in main.rs /
+  game.rs so the drawing thread drops its overlay before the next stream)
+  and 52135701 (`SKIN_NODES` 64; gl_models' `u_nodes[256]`,
+  `u_bones[192]`). Also its `story` / `pads.txt` flag files under
+  `sdmc:/switch/dothack/`. Not taken: de506d34 (cutscene frame records
+  streamed from the disc), the Vita's heap line, `examples/alloc_probe.rs`.
+  Host tests that read generated tables need `work/` (not in this repo);
+  vita-step's own test build fails here (`crate::allocations`), as before.

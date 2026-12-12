@@ -1040,7 +1040,7 @@ pub fn world(scene: &Scene, locals: &HashMap<u32, Mat4>) -> HashMap<u32, Mat4> {
 /// Morpher chunks (0x1900: u32 morpher, u32 base model): MPH_ -> base MDL_.
 pub fn morphers(c: &Ccs) -> Result<HashMap<u32, u32>> {
     let mut out = HashMap::new();
-    for ch in c.walk().chunks {
+    for ch in c.chunks() {
         if ch.in_frames {
             break;
         }

@@ -61,6 +61,54 @@ struct Stream {
     pcm: Vec<i16>,
     pos: usize,
     looped: bool,
+    /// Read from the disc a piece at a time ([`BgmFeed`], the feed with
+    /// this number): its loop is the feed's, and what has played goes.
+    fed: Option<u32>,
+}
+
+/// A `BGM.BIN` track's reading: the next piece read on the game's side
+/// ([`Audio::frame`]) while less than [`BGM_AHEAD`] is left to play. A
+/// track is never held whole (some are ~40 MB: one such block failed on
+/// the Vita's heap, and reading it held the game for seconds).
+struct BgmFeed {
+    disc: Iso,
+    entry: piney_data::iso::Entry,
+    /// The track in the file, its bytes a whole number of stereo samples,
+    /// and the next byte to read.
+    ofs: u64,
+    size: usize,
+    at: usize,
+    looped: bool,
+    id: u32,
+}
+
+/// Interleaved samples kept ahead of a fed track's position (2 s), and
+/// read at a time (0.5 s), 48 kHz stereo.
+const BGM_AHEAD: usize = 2 * 96_000;
+const BGM_PIECE: usize = 48_000;
+
+impl BgmFeed {
+    /// Up to `n` samples from where the feed is, round the loop for a
+    /// looped track: empty once a track that does not loop has ended.
+    fn read(&mut self, n: usize) -> Result<Vec<i16>> {
+        let mut out = Vec::with_capacity(n);
+        while out.len() < n {
+            if self.at >= self.size {
+                if !self.looped || self.size == 0 {
+                    break;
+                }
+                self.at = 0;
+            }
+            let bytes = ((n - out.len()) * 2).min(self.size - self.at);
+            let raw = self.disc.read_at(&self.entry, self.ofs + self.at as u64, bytes)?;
+            if raw.len() != bytes {
+                return Err(Error::NotFound("BGM.BIN: a track runs past the file".into()));
+            }
+            out.extend(raw.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)));
+            self.at += bytes;
+        }
+        Ok(out)
+    }
 }
 
 /// What SEWORDS's channel 0 streams into core 0's sound-data input: a
@@ -324,7 +372,7 @@ impl Engine {
             Some(Input::Bgm(s)) if s.pos + 1 < s.pcm.len() => {
                 let v = (s.pcm[s.pos], s.pcm[s.pos + 1]);
                 s.pos += 2;
-                if s.pos + 1 >= s.pcm.len() && s.looped {
+                if s.pos + 1 >= s.pcm.len() && s.looped && s.fed.is_none() {
                     s.pos = 0;
                 }
                 Some(v)
@@ -520,6 +568,10 @@ pub struct Audio {
     /// have it before it locks for its next piece, so a render thread that
     /// renders in pieces back to back cannot keep the game waiting.
     wanting: std::sync::atomic::AtomicU32,
+    /// The BGM.BIN track being read ([`Audio::bgm_stream`]), and the last
+    /// feed's number.
+    bgm_feed: Mutex<Option<BgmFeed>>,
+    bgm_feeds: std::sync::atomic::AtomicU32,
 }
 
 impl Audio {
@@ -539,6 +591,8 @@ impl Audio {
             silent_reason: None,
             kept_loop: std::sync::atomic::AtomicI32::new(-1),
             wanting: std::sync::atomic::AtomicU32::new(0),
+            bgm_feed: Mutex::new(None),
+            bgm_feeds: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -546,7 +600,8 @@ impl Audio {
     /// only through [`Audio::render`].
     pub fn headless(iso_path: impl AsRef<Path>) -> Result<Audio> {
         let path = iso_path.as_ref().to_path_buf();
-        let snd = SndData::read(&mut Iso::open(&path)?)?;
+        // Left on the disc, a bank read as it loads: the file is ~40 MB.
+        let snd = SndData::on_disc(&path)?;
         let mut a = Audio::from_snddata(snd)?;
         a.iso = Some(path);
         a.silent_reason = Some("headless".into());
@@ -886,7 +941,46 @@ impl Audio {
 
     /// Once per game frame: fades, option changes, a pending jukebox change.
     pub fn frame(&self) {
+        self.feed_bgm();
         self.run(|d, t, out| d.frame(t, out));
+    }
+
+    /// The BGM.BIN track's next piece, when less than [`BGM_AHEAD`] is left
+    /// to play: read with the mixer free, then added to the stream if it is
+    /// still the one fed (a voice, a movie or a stop may have replaced it).
+    fn feed_bgm(&self) {
+        let mut feed = self.bgm_feed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(f) = feed.as_mut() else { return };
+        let left = match &self.engine().input {
+            Some(Input::Bgm(s)) if s.fed == Some(f.id) => s.pcm.len().saturating_sub(s.pos),
+            _ => {
+                *feed = None;
+                return;
+            }
+        };
+        if left >= BGM_AHEAD {
+            return;
+        }
+        let pcm = match f.read(BGM_PIECE) {
+            Ok(p) if !p.is_empty() => p,
+            Ok(_) => {
+                *feed = None;
+                return;
+            }
+            Err(e) => {
+                eprintln!("piney-audio: BGM.BIN: {e}");
+                *feed = None;
+                return;
+            }
+        };
+        let mut e = self.engine();
+        if let Some(Input::Bgm(s)) = &mut e.input
+            && s.fed == Some(f.id)
+        {
+            s.pcm.drain(..s.pos.min(s.pcm.len()));
+            s.pos = 0;
+            s.pcm.extend(pcm);
+        }
     }
 
     /// `saveData.voice` (+0x842c; true for English, `VOICE_E/`),
@@ -946,26 +1040,20 @@ impl Audio {
         let path = self.iso.as_ref().ok_or_else(|| Error::NotFound("the disc image".into()))?;
         let mut disc = Iso::open(path)?;
         let entry = disc.find("VOICE/BGM.BIN")?;
-        // Read a piece at a time: the track is never held twice.
-        const PIECE: usize = 1 << 20;
-        let size = t.size as usize;
-        let mut pcm = Vec::with_capacity(size / 2);
-        let mut at = 0usize;
-        while at < size {
-            let n = PIECE.min(size - at);
-            let raw = disc.read_at(&entry, t.ofs as u64 + at as u64, n)?;
-            if raw.len() != n {
-                return Err(Error::NotFound(format!("BGM.BIN track {track} runs past the file")));
-            }
-            pcm.extend(raw.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)));
-            at += n;
-        }
+        // A piece at a time (`feed_bgm`); whole stereo samples, so that a
+        // loop stays in step (the mixer never played a lone last sample).
+        let id = self.bgm_feeds.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let mut feed =
+            BgmFeed { disc, entry, ofs: t.ofs as u64, size: t.size as usize & !3, at: 0, looped: t.loops(), id };
+        let pcm = feed.read(BGM_AHEAD)?;
+        let mut kept = self.bgm_feed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut e = self.engine();
         let vol = ((0x7fff * e.driver.bgm_vol) >> 8) as u16;
         e.spu.input_vol = (vol, vol);
         // SEWORDS's bgmPlay would refuse while a line streams; nothing that
         // plays BGM.BIN is ported yet, so the track takes the channel.
-        e.input = Some(Input::Bgm(Stream { pcm, pos: 0, looped: t.loops() }));
+        e.input = Some(Input::Bgm(Stream { pcm, pos: 0, looped: t.loops(), fed: Some(id) }));
+        *kept = Some(feed);
         Ok(())
     }
 
@@ -987,7 +1075,7 @@ impl Audio {
     pub fn movie_stream(&self, pcm: Vec<i16>) {
         let mut e = self.engine();
         e.spu.input_vol = (0x7fff, 0x7fff);
-        e.input = Some(Input::Bgm(Stream { pcm, pos: 0, looped: false }));
+        e.input = Some(Input::Bgm(Stream { pcm, pos: 0, looped: false, fed: None }));
     }
 
     /// A STREAM cutscene's samples (`CcspcmSetData`, interleaved 48 kHz
@@ -998,14 +1086,14 @@ impl Audio {
         let mut e = self.engine();
         e.spu.input_vol = (0x7fff, 0x7fff);
         match &mut e.input {
-            Some(Input::Bgm(s)) if !s.looped => {
+            Some(Input::Bgm(s)) if !s.looped && s.fed.is_none() => {
                 // What has played goes: a streamed movie's sound is not
                 // held whole.
                 s.pcm.drain(..s.pos.min(s.pcm.len()));
                 s.pos = 0;
                 s.pcm.extend(pcm);
             }
-            _ => e.input = Some(Input::Bgm(Stream { pcm, pos: 0, looped: false })),
+            _ => e.input = Some(Input::Bgm(Stream { pcm, pos: 0, looped: false, fed: None })),
         }
     }
 
@@ -1041,5 +1129,51 @@ impl Audio {
 
     pub fn snddata(&self) -> &SndData {
         &self.snd
+    }
+}
+
+#[cfg(test)]
+mod bgm_feed_tests {
+    use super::*;
+
+    fn iso_path() -> Option<PathBuf> {
+        let p = std::env::var_os("PINEY_ISO")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../work/infection/infection.iso"));
+        p.exists().then_some(p)
+    }
+
+    /// A track read a piece at a time renders sample for sample as the
+    /// whole track did (the old `bgm_stream`), past a looped track's loop
+    /// and to a track's end, a game frame (800 samples) at a time.
+    #[test]
+    fn fed_bgm_renders_as_the_whole_track() {
+        let Some(path) = iso_path() else { return };
+        let (a, b) = (Audio::headless(&path).unwrap(), Audio::headless(&path).unwrap());
+        let tracks = &a.tables.bgm;
+        let shortest = |looped: bool| {
+            (0..tracks.len()).filter(|&i| tracks[i].size > 0 && tracks[i].loops() == looped).min_by_key(|&i| tracks[i].size)
+        };
+        let mut disc = Iso::open(&path).unwrap();
+        let entry = disc.find("VOICE/BGM.BIN").unwrap();
+        for track in [shortest(true), shortest(false)].into_iter().flatten() {
+            let t = tracks[track];
+            a.bgm_stream(track).unwrap();
+            b.bgm_stream(track).unwrap();
+            let raw = disc.read_at(&entry, t.ofs as u64, t.size as usize).unwrap();
+            let whole: Vec<i16> = raw.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect();
+            let frames = whole.len() * 3 / 2 / 1600 + 120;
+            *b.bgm_feed.lock().unwrap() = None;
+            b.engine().input = Some(Input::Bgm(Stream { pcm: whole, pos: 0, looped: t.loops(), fed: None }));
+            let (mut x, mut y) = (vec![0i16; 1600], vec![0i16; 1600]);
+            for f in 0..frames {
+                a.frame();
+                b.frame();
+                a.render(&mut x);
+                b.render(&mut y);
+                assert!(x == y, "track {track} (loops {}): frame {f} differs", t.loops());
+            }
+            assert!(x.iter().any(|&v| v != 0) == t.loops(), "track {track}: the end not as expected");
+        }
     }
 }

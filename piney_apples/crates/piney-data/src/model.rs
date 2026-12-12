@@ -441,7 +441,7 @@ pub fn decode(c: &Ccs, p: usize) -> Result<Model> {
 
 /// Every model in the file's setup section.
 pub fn models(c: &Ccs) -> Result<Vec<Model>> {
-    c.walk().chunks.iter().filter(|ch| !ch.in_frames && ch.kind == ccs::MODEL).map(|ch| decode(c, ch.offset)).collect()
+    c.chunks().filter(|ch| !ch.in_frames && ch.kind == ccs::MODEL).map(|ch| decode(c, ch.offset)).collect()
 }
 
 #[cfg(test)]

@@ -532,6 +532,11 @@ impl<W: HostWorld> Host for EvHost<'_, W> {
         self.stream.rand_at = save.rand;
         let (game, list) = self.world.stream_game(self.st);
         let data = self.stream.data.clone();
+        // The stream it replaces (the Chaos Gate's loop while a field loads)
+        // goes first: the two together ran past the Vita's heap (event 11's
+        // hacking scene, ~100 MB, after a 40 MB gate stream).
+        self.stream.player = None;
+        crate::before_stream_load();
         let started = usize::try_from(num)
             .map_err(|_| format!("stream {num}"))
             .and_then(|n| StreamPlayer::event(&iso, data.as_deref(), n, &save, game, list, &mut self.st.events));

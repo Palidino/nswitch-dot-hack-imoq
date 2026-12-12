@@ -37,7 +37,7 @@ fn every_sequence_plays_as_modmidi_does() {
         let slot: usize = f[2].parse().unwrap();
         let (off, n) = bank.sq_offsets()[slot];
         assert_eq!(off.to_string(), f[3]);
-        let sq = Sq::parse(snd.bytes()[off..off + n].to_vec()).unwrap();
+        let sq = Sq::parse(snd.bytes().unwrap()[off..off + n].to_vec()).unwrap();
         let mut s = Sequencer::new();
         assert!(s.load(&sq, 0));
         assert!(s.play_switch(true));

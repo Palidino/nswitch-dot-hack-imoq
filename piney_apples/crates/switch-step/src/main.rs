@@ -86,6 +86,37 @@ const NO_SHADOWS: &str = "sdmc:/switch/dothack/noshadows";
 /// it fills the screen's width ([`present::wide_view`]).
 const NARROW: &str = "sdmc:/switch/dothack/narrow";
 
+/// When this file is there (its text a story event's number), the game
+/// starts at that event's start point (`Session::at_story_event`, no
+/// card), and [`STORY_PADS`] is replayed: for playing cutscenes as the
+/// survey (piney-game `story_survey`, `PINEY_SURVEY_PADS`) played them.
+const STORY: &str = "sdmc:/switch/dothack/story";
+/// [`STORY`]'s pad reports, a step a line (`buttons analog lx ly rx ry`).
+const STORY_PADS: &str = "sdmc:/switch/dothack/pads.txt";
+
+/// [`STORY_PADS`] when [`STORY`] is there.
+pub(crate) fn story_pads() -> Vec<piney_input::Raw> {
+    if !Path::new(STORY).exists() {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read_to_string(STORY_PADS) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| {
+            let v: Vec<u32> = l.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+            let &[b, a, lx, ly, rx, ry] = v.as_slice() else { return None };
+            Some(piney_input::Raw {
+                buttons: piney_input::Buttons(b),
+                analog: a != 0,
+                lx: lx as u8,
+                ly: ly as u8,
+                rx: rx as u8,
+                ry: ry as u8,
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 /// The folder standing for memory card slot 1.
 const CARD: &str = "sdmc:/switch/dothack/card";
 
@@ -211,6 +242,12 @@ impl Stats {
 
 /// L + R + - + + (the PS2 bits [`present::poll`] maps them to: L1, R1,
 /// SELECT, START): back to the homebrew menu. + alone is the game's START.
+/// The game's thread asks the drawing thread to let go of the stream it
+/// drew (its archive and files, a frame behind the game's) before the next
+/// stream loads ([`piney_game::BEFORE_STREAM_LOAD`]): 1 asked, 2 done. The
+/// two streams together ran past the Vita's heap (event 11's hacking scene).
+pub(crate) static RELEASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 pub(crate) const QUIT: Buttons = Buttons(Buttons::L1.0 | Buttons::R1.0 | Buttons::SELECT.0 | Buttons::START.0);
 
 /// Turns off the step's work for what gl_draw does not draw
@@ -409,7 +446,18 @@ fn main() {
         *pad_now.lock().unwrap_or_else(|e| e.into_inner()) = raw;
         let tw = std::time::Instant::now();
         watch::stage(watch::Who::Draw, 2);
-        let Ok(game::Stepped { frame, step, in_scene, frame_rate, overlay, title: t }) = frames.recv() else {
+        let next = loop {
+            use std::sync::atomic::Ordering::SeqCst;
+            if RELEASE.load(SeqCst) == 1 {
+                assets.set_overlay(None);
+                let _ = RELEASE.compare_exchange(1, 2, SeqCst, SeqCst);
+            }
+            match frames.recv_timeout(std::time::Duration::from_millis(1)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                got => break got.ok(),
+            }
+        };
+        let Some(game::Stepped { frame, step, in_scene, frame_rate, overlay, title: t }) = next else {
             eprintln!("switch-step: the game's thread stopped");
             present::failed();
         };
@@ -664,7 +712,11 @@ pub(crate) fn boot(disc: &Path) -> Result<(Session, Arc<Archive>), String> {
     // Every file the game reads from here on is read for drawing too, as
     // the game reads it (see the frame loop).
     piney_data::archive::NOTE_INFLATED.store(true, std::sync::atomic::Ordering::Relaxed);
-    let session = if Path::new(FIELD).exists() {
+    let story = std::fs::read_to_string(STORY).ok().and_then(|t| t.trim().parse::<i32>().ok());
+    let session = if let Some(n) = story {
+        println!("switch-step: story event {n}");
+        Session::at_story_event(PathBuf::from(disc), archive.clone(), None, n)?
+    } else if Path::new(FIELD).exists() {
         Session::new_game_in_field(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)), 14)?
     } else if Path::new(TOWN).exists() || Path::new(PLAY_TOWN).exists() {
         Session::new_game_in_town(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)))?

@@ -843,7 +843,7 @@ impl Dummies {
         let d = &c.data;
         let mut ext = HashMap::new();
         let mut animes = Vec::new();
-        for ch in c.walk().chunks {
+        for ch in c.chunks() {
             match ch.kind {
                 ccs::FRAME => break,
                 ccs::EXT_OBJ => {

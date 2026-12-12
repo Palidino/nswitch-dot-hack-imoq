@@ -32,6 +32,9 @@ pub struct Member {
     /// The gzip FNAME, e.g. `xasc00.cmp`.
     pub name: String,
     pub mtime: u32,
+    /// Its inflated length, when known ([`Archive::set_inflated_len`]): the
+    /// buffer is made at that size, not grown by doubling.
+    pub inflated: usize,
 }
 
 impl Member {
@@ -74,6 +77,10 @@ enum Store {
 pub struct Archive {
     store: Store,
     members: Vec<Member>,
+    /// Files inflated by [`Archive::inflate_shared`] and still held by
+    /// someone: a second reader (the Vita's drawing thread, beside the
+    /// game's) gets the same bytes, not a copy of a stream's 48 MB scene.
+    shared: Mutex<std::collections::HashMap<String, std::sync::Weak<Vec<u8>>>>,
 }
 
 impl Archive {
@@ -95,9 +102,9 @@ impl Archive {
                 let nul = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
                 name = rest[..nul].iter().map(|&b| b as char).collect();
             }
-            members.push(Member { index: i, offset: o, length: end - o, name, mtime });
+            members.push(Member { index: i, offset: o, length: end - o, name, mtime, inflated: 0 });
         }
-        Ok(Archive { store: Store::Memory(data), members })
+        Ok(Archive { store: Store::Memory(data), members, shared: Default::default() })
     }
 
     /// Index `len` bytes at `base` in a disc image. Sector headers are read
@@ -146,25 +153,28 @@ impl Archive {
                 let nul = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
                 name = rest[..nul].iter().map(|&b| b as char).collect();
             }
-            members.push(Member { index: i, offset, length: end - offset, name, mtime });
+            members.push(Member { index: i, offset, length: end - offset, name, mtime, inflated: 0 });
         }
-        Ok(Archive { store: Store::Image { file: Mutex::new(file), base, len }, members })
+        Ok(Archive { store: Store::Image { file: Mutex::new(file), base, len }, members, shared: Default::default() })
     }
 
-    fn member_bytes(&self, m: &Member) -> Result<Vec<u8>> {
-        match &self.store {
-            Store::Memory(data) => Ok(data.slice_at(m.offset, m.length)?.to_vec()),
-            Store::Image { file, base, len } => {
-                let end = m.offset.saturating_add(m.length);
-                if m.offset as u64 >= *len || end as u64 > *len {
-                    return Err(Error::Format(format!("{} runs past the archive", m.name)));
-                }
-                let mut raw = vec![0u8; m.length];
-                let mut image = file.lock().unwrap_or_else(|e| e.into_inner());
-                image.seek(SeekFrom::Start(*base + m.offset as u64))?;
-                image.read_exact(&mut raw)?;
-                Ok(raw)
-            }
+    /// The members `members` (offsets and lengths in the archive) of the
+    /// `len` bytes at `base` in a disc image, read as they are inflated:
+    /// a stream's archive, placed by its table, kept on the disc rather
+    /// than in memory (a scene's member runs to 40 MB).
+    pub fn image_members(path: &Path, base: u64, len: u64, mut members: Vec<Member>) -> Result<Self> {
+        for (i, m) in members.iter_mut().enumerate() {
+            m.index = i;
+        }
+        let file = File::open(path)?;
+        Ok(Archive { store: Store::Image { file: Mutex::new(file), base, len }, members, shared: Default::default() })
+    }
+
+    /// Member `index`'s inflated length, when the caller knows it (a stream
+    /// table's record does): inflating it then makes one buffer of that size.
+    pub fn set_inflated_len(&mut self, index: usize, len: usize) {
+        if let Some(m) = self.members.get_mut(index) {
+            m.inflated = len;
         }
     }
 
@@ -184,12 +194,31 @@ impl Archive {
                 r.insert(m.name.clone(), (m.offset, m.length));
             }
         });
-        let raw = self.member_bytes(m)?;
-        let mut out = Vec::new();
-        GzDecoder::new(raw.as_slice()).read_to_end(&mut out).map_err(|e| Error::Format(format!("{}: {e}", m.name)))?;
-        // The reader grows the buffer by doubling; what it is kept as (a
-        // CCSF file's bytes, a stream's scene of 70 MB) holds only the file.
-        out.shrink_to_fit();
+        let mut out = Vec::with_capacity(m.inflated);
+        let inflate = |raw: &[u8], out: &mut Vec<u8>| {
+            GzDecoder::new(raw).read_to_end(out).map_err(|e| Error::Format(format!("{}: {e}", m.name)))
+        };
+        match &self.store {
+            // Straight from the archive: a stream's scene member is ~30 MB.
+            Store::Memory(data) => inflate(data.slice_at(m.offset, m.length)?, &mut out)?,
+            // Read through, not into a buffer of its own.
+            Store::Image { file, base, len } => {
+                let end = m.offset.saturating_add(m.length);
+                if m.offset as u64 >= *len || end as u64 > *len {
+                    return Err(Error::Format(format!("{} runs past the archive", m.name)));
+                }
+                let at = *base + m.offset as u64;
+                let span = ImageSpan { file, at, end: at + m.length as u64 };
+                let raw = std::io::BufReader::with_capacity(256 * 1024, span);
+                GzDecoder::new(raw).read_to_end(&mut out).map_err(|e| Error::Format(format!("{}: {e}", m.name)))?
+            }
+        };
+        // The reader grows the buffer by doubling when the length is not
+        // known; what it is kept as (a CCSF file's bytes, a stream's scene of
+        // 70 MB) holds only the file.
+        if out.capacity() != out.len() {
+            out.shrink_to_fit();
+        }
         Ok(out)
     }
 
@@ -199,6 +228,44 @@ impl Archive {
             INFLATED.lock().unwrap_or_else(|e| e.into_inner()).push(name.to_string());
         }
         self.inflate(m)
+    }
+
+    /// [`Archive::inflate_named`], shared: while any holder keeps the bytes
+    /// of `name` from an earlier call, this hands out the same bytes.
+    pub fn inflate_shared(&self, name: &str) -> Result<std::sync::Arc<Vec<u8>>> {
+        let held = self.shared.lock().unwrap_or_else(|e| e.into_inner()).get(name).and_then(std::sync::Weak::upgrade);
+        if let Some(b) = held {
+            return Ok(b);
+        }
+        let b = std::sync::Arc::new(self.inflate_named(name)?);
+        let mut map = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, w| w.strong_count() > 0);
+        map.insert(name.to_string(), std::sync::Arc::downgrade(&b));
+        Ok(b)
+    }
+}
+
+/// Bytes `at..end` of an image, each read taking the file's lock on its
+/// own: another thread's reads of the image (the Vita's drawing thread)
+/// are not held up for a whole inflate.
+struct ImageSpan<'a> {
+    file: &'a Mutex<File>,
+    at: u64,
+    end: u64,
+}
+
+impl Read for ImageSpan<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = usize::try_from(self.end - self.at).unwrap_or(usize::MAX);
+        let n = buf.len().min(left);
+        if n == 0 {
+            return Ok(0);
+        }
+        let mut image = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        image.seek(SeekFrom::Start(self.at))?;
+        let got = image.read(&mut buf[..n])?;
+        self.at += got as u64;
+        Ok(got)
     }
 }
 

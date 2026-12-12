@@ -76,6 +76,19 @@ fn run(
     crate::sound::on_game_core();
     // The sound's banks load on the second core while the game boots.
     let banks = crate::sound::load(disc);
+    // A stream about to load: the drawing thread lets go of the one before
+    // (it can be drawing that one's last frame; half a second at most).
+    let _ = piney_game::BEFORE_STREAM_LOAD.set(Box::new(|| {
+        use std::sync::atomic::Ordering::SeqCst;
+        crate::RELEASE.store(1, SeqCst);
+        let t = Instant::now();
+        while crate::RELEASE.load(SeqCst) == 1 && t.elapsed() < Duration::from_millis(500) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if crate::RELEASE.swap(0, SeqCst) != 2 {
+            eprintln!("switch-step: the drawing thread kept the last stream");
+        }
+    }));
     crate::watch::stage(crate::watch::Who::Game, 1);
     let mut session = match crate::boot(Path::new(disc)) {
         Ok((s, archive)) => {
@@ -110,8 +123,19 @@ fn run(
     let mut sound_time = Duration::ZERO;
     let mut pad = Pad::default();
     let mut n = 0u64;
+    // `story` with `pads.txt`: the survey's pad reports replayed a step a
+    // line, then the player's pad.
+    let replay = crate::story_pads();
     loop {
-        let raw = *pad_now.lock().unwrap_or_else(|e| e.into_inner());
+        let mut raw = *pad_now.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = replay.get(n as usize) {
+            raw = *r;
+            if n % 300 == 0 {
+                println!("switch-step: story frame {n}: {}", session.title());
+            }
+        } else if !replay.is_empty() && n as usize == replay.len() {
+            println!("switch-step: story pads done at frame {n}: {}", session.title());
+        }
         crate::watch::stage(crate::watch::Who::Game, 2);
         pad.read(&raw);
         let wide = if session.in_area() { hud } else { 0.0 };

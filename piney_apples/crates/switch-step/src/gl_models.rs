@@ -168,8 +168,8 @@ attribute vec4 a_p1;
 attribute vec4 a_n1;
 // Each node's columns, 4 to a node; each bone's, 3 (xyz) to a bone.
 // Plain vec4 arrays: no matrix-array layout for the translator to decide.
-uniform vec4 u_nodes[192];
-uniform vec4 u_bones[144];
+uniform vec4 u_nodes[256];
+uniform vec4 u_bones[192];
 vec4 node(int s, vec3 p) {
     int k = s * 4;
     return u_nodes[k] * p.x + u_nodes[k + 1] * p.y + u_nodes[k + 2] * p.z + u_nodes[k + 3];
@@ -591,13 +591,14 @@ impl Models {
                     glUniform4fv(p.nodes, m.nodes.len() as i32 * 4, m.nodes.as_ptr().cast());
                     if !m.bones.is_empty() {
                         // A bone's 3 columns, each padded to a vec4.
-                        let mut cols = [[0.0f32; 4]; 144];
-                        for (i, b) in m.bones.iter().enumerate().take(48) {
+                        const _: () = assert!(piney_desktop::soft::batch::SKIN_NODES * 3 == 192 && piney_desktop::soft::batch::SKIN_NODES * 4 == 256);
+                        let mut cols = [[0.0f32; 4]; piney_desktop::soft::batch::SKIN_NODES * 3];
+                        for (i, b) in m.bones.iter().enumerate().take(piney_desktop::soft::batch::SKIN_NODES) {
                             for c in 0..3 {
                                 cols[i * 3 + c][..3].copy_from_slice(&b[c * 3..c * 3 + 3]);
                             }
                         }
-                        glUniform4fv(p.bones, m.bones.len().min(48) as i32 * 3, cols.as_ptr().cast());
+                        glUniform4fv(p.bones, m.bones.len().min(piney_desktop::soft::batch::SKIN_NODES) as i32 * 3, cols.as_ptr().cast());
                     }
                 } else {
                     glUniformMatrix4fv(p.matrix, 1, 0, m.matrix.as_ptr());

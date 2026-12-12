@@ -42,6 +42,8 @@ pub struct Iso {
     volume: Option<crate::volume::Volume>,
     /// Whether a read of the boot executable fails ([`Iso::without_executable`]).
     deny_executable: bool,
+    /// A disc image's path (not a build's disc).
+    image: Option<PathBuf>,
 }
 
 impl Iso {
@@ -53,7 +55,7 @@ impl Iso {
             let pack = crate::pack::PackDisc::open(path)?;
             let volume = Some(pack.manifest.volume);
             let root = Entry { path: String::new(), lba: 0, size: 0, dir: true };
-            return Ok(Iso { source: Source::Pack(pack), data: None, root, volume, deny_executable: false });
+            return Ok(Iso { source: Source::Pack(pack), data: None, root, volume, deny_executable: false, image: None });
         }
         let mut file = File::open(path)?;
         let mut pvd = vec![0u8; SECTOR_LEN];
@@ -69,6 +71,7 @@ impl Iso {
             root,
             volume: None,
             deny_executable: false,
+            image: Some(path.to_path_buf()),
         })
     }
 
@@ -128,6 +131,31 @@ impl Iso {
                 Ok(out)
             }
         }
+    }
+
+    /// The disc image's path; none for a build's disc.
+    pub fn image_path(&self) -> Option<&Path> {
+        self.image.as_deref()
+    }
+
+    /// [`Iso::read_at`] onto the end of `out`, with no buffer of its own
+    /// (a stream's scene member is ~30 MB).
+    pub fn read_at_into(&mut self, entry: &Entry, ofs: u64, len: usize, out: &mut Vec<u8>) -> Result<()> {
+        let left = u64::from(entry.size).saturating_sub(ofs);
+        let len = len.min(usize::try_from(left).unwrap_or(usize::MAX));
+        match &mut self.source {
+            Source::Pack(p) => out.extend_from_slice(&p.read_at(&entry.path, ofs, len)?),
+            Source::Image(f) => {
+                let start = out.len();
+                out.resize(start + len, 0);
+                f.seek(SeekFrom::Start(entry.lba as u64 * SECTOR + ofs))?;
+                if let Err(e) = f.read_exact(&mut out[start..]) {
+                    out.truncate(start);
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn children(&mut self, dir: &Entry) -> Result<Vec<Entry>> {

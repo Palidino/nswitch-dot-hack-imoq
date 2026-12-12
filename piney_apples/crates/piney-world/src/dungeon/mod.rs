@@ -358,7 +358,7 @@ fn eff_patterns(ccs: &Ccs) -> HashMap<u32, Vec<u16>> {
     let d: &[u8] = &ccs.data;
     let u16_at = |p: usize| u16::from_le_bytes([d[p], d[p + 1]]);
     let mut out = HashMap::new();
-    for ch in ccs.walk().chunks {
+    for ch in ccs.chunks() {
         if ch.in_frames || ch.kind != 0x0e00 {
             continue;
         }

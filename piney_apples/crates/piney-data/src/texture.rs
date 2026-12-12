@@ -100,7 +100,7 @@ pub fn read(c: &Ccs) -> Result<(Vec<Texture>, HashMap<u32, Clut>)> {
     let d = &c.data;
     let mut textures = Vec::new();
     let mut cluts = HashMap::new();
-    for ch in c.walk().chunks {
+    for ch in c.chunks() {
         if ch.in_frames {
             continue;
         }

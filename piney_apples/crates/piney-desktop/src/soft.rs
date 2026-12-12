@@ -190,11 +190,12 @@ impl Assets {
         let t0 = std::time::Instant::now();
         self.read.push(stem.to_string());
         let f = (|| -> piney_data::Result<FileData> {
-            let bytes = match self.overlay.as_ref().and_then(|o| o.inflate_named(stem).ok()) {
+            // Shared with the game's copy, if it holds one.
+            let bytes = match self.overlay.as_ref().and_then(|o| o.inflate_shared(stem).ok()) {
                 Some(b) => b,
-                None => self.archive.inflate_named(stem)?,
+                None => self.archive.inflate_shared(stem)?,
             };
-            let ccs = Ccs::parse(bytes)?;
+            let ccs = Ccs::parse_shared(bytes)?;
             let scene = Scene::read(&ccs)?;
             let models = model::models(&ccs)?.into_iter().map(|m| (m.object, Rc::new(m))).collect();
             static LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

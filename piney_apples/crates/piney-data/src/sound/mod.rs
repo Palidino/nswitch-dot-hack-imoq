@@ -355,15 +355,55 @@ impl Bank {
 
 /// `SNDDATA.BIN` with the banks the tables place in it.
 pub struct SndData {
-    data: Vec<u8>,
+    data: SndBytes,
     banks: Vec<BankInfo>,
     volume: Volume,
     tables: &'static Tables,
 }
 
+/// Where `SNDDATA.BIN`'s bytes are: in memory, or left on the disc and
+/// read a bank at a time ([`SndData::on_disc`]: the file is ~40 MB, which
+/// the Vita's heap cannot spare for the whole game).
+enum SndBytes {
+    Memory(Vec<u8>),
+    Disc(std::sync::Mutex<(Iso, crate::iso::Entry)>),
+}
+
+impl SndBytes {
+    fn get(&self, a: usize, n: usize) -> Result<std::borrow::Cow<'_, [u8]>> {
+        let past = || crate::Error::Format(format!("0x{a:x}+{n} runs past SNDDATA.BIN"));
+        match self {
+            SndBytes::Memory(d) => d.get(a..a + n).map(std::borrow::Cow::Borrowed).ok_or_else(past),
+            SndBytes::Disc(d) => {
+                let mut d = d.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let (iso, entry) = &mut *d;
+                let entry = entry.clone();
+                let raw = iso.read_at(&entry, a as u64, n)?;
+                if raw.len() != n {
+                    return Err(past());
+                }
+                Ok(std::borrow::Cow::Owned(raw))
+            }
+        }
+    }
+}
+
 impl SndData {
     /// From the file's bytes, placed by the volume's executable's tables.
     pub fn new(data: Vec<u8>, volume: Volume) -> Result<SndData> {
+        SndData::placed(SndBytes::Memory(data), volume)
+    }
+
+    /// `DATA/SNDDATA.BIN` left on the disc: its banks' headers read now,
+    /// each bank's bytes when it is loaded ([`SndData::load`]).
+    pub fn on_disc(path: &std::path::Path) -> Result<SndData> {
+        let mut iso = Iso::open(path)?;
+        let volume = crate::volume::of_disc(&mut iso)?;
+        let entry = iso.find("DATA/SNDDATA.BIN")?;
+        SndData::placed(SndBytes::Disc(std::sync::Mutex::new((iso, entry))), volume)
+    }
+
+    fn placed(data: SndBytes, volume: Volume) -> Result<SndData> {
         let tables = tables_of(volume);
         let mut banks: Vec<BankInfo> = Vec::new();
         for (row, name) in tables.rows() {
@@ -390,9 +430,9 @@ impl SndData {
         for (i, b) in banks.iter_mut().enumerate() {
             b.index = i;
             let hd = data
-                .get(b.offset..b.offset + b.hd_size)
-                .ok_or_else(|| crate::Error::Format(format!("bank at 0x{:x} runs past the file", b.offset)))?;
-            b.bd_size = Hd::parse(hd)?.bd_size as usize;
+                .get(b.offset, b.hd_size)
+                .map_err(|_| crate::Error::Format(format!("bank at 0x{:x} runs past the file", b.offset)))?;
+            b.bd_size = Hd::parse(&hd)?.bd_size as usize;
         }
         Ok(SndData { data, banks, volume, tables })
     }
@@ -421,18 +461,24 @@ impl SndData {
         self.banks.iter().find(|b| b.offset == offset)
     }
 
-    /// The whole file.
-    pub fn bytes(&self) -> &[u8] {
-        &self.data
+    /// The whole file, when it is held ([`SndData::new`], [`SndData::read`];
+    /// not [`SndData::on_disc`]).
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match &self.data {
+            SndBytes::Memory(d) => Some(d),
+            SndBytes::Disc(_) => None,
+        }
     }
 
     pub fn load(&self, info: &BankInfo) -> Result<Bank> {
-        let slice = |a: usize, n: usize| {
-            self.data.get(a..a + n).ok_or_else(|| crate::Error::Format(format!("0x{a:x}+{n} runs past SNDDATA.BIN")))
-        };
-        let hd = Hd::parse(slice(info.offset, info.hd_size)?)?;
-        let sq = info.sq_offsets().into_iter().map(|(o, n)| Sq::parse(slice(o, n)?.to_vec())).collect::<Result<_>>()?;
-        let bd = slice(info.bd_offset(), info.bd_size)?.to_vec();
+        let slice = |a: usize, n: usize| self.data.get(a, n);
+        let hd = Hd::parse(&slice(info.offset, info.hd_size)?)?;
+        let sq = info
+            .sq_offsets()
+            .into_iter()
+            .map(|(o, n)| Sq::parse(slice(o, n)?.into_owned()))
+            .collect::<Result<_>>()?;
+        let bd = slice(info.bd_offset(), info.bd_size)?.into_owned();
         Ok(Bank { info: info.clone(), hd, sq, bd })
     }
 

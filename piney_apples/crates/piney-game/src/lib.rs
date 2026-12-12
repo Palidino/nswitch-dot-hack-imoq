@@ -49,6 +49,18 @@ mod toppage;
 mod webp;
 mod world;
 
+/// Called on the game's thread when a script's stream starts loading, once
+/// the stream it replaces is let go: a runner that holds its own share of
+/// the old stream's files (the Vita's drawing thread, a frame behind) lets
+/// go of them here, so that the two streams are not in memory together.
+pub static BEFORE_STREAM_LOAD: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+pub(crate) fn before_stream_load() {
+    if let Some(f) = BEFORE_STREAM_LOAD.get() {
+        f();
+    }
+}
+
 #[cfg(any(test, feature = "window"))]
 use std::path::PathBuf;
 #[cfg(feature = "window")]
