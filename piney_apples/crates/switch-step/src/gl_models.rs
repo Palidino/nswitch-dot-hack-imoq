@@ -83,6 +83,11 @@ uniform vec4 u_screen;
 // The clip x scale of a wide window (1 when not wide); negative, the same
 // but vertices on the frame's left or right edge go to the window's.
 uniform float u_wide;
+// Just under half a window pixel in clip units (x, y; gl_draw): where GL samples a pixel
+// against where the GS does, added once the frame is scaled to the window
+// (soft_batch's PIXEL_CENTRE is half a frame pixel; scaled up, it left the
+// window's first row and column out of a sprite from the frame's corner).
+uniform vec2 u_pixel;
 uniform vec4 u_fog;
 uniform vec4 u_frame;
 varying vec4 v_colour;
@@ -93,13 +98,13 @@ void finish(vec4 q, vec3 n) {
     float w = q.w;
     // The GS fog's F at this vertex (VU1's, truncated), interpolated.
     v_fog = floor(clamp(clamp(u_fog.y + u_fog.x * w, u_fog.z, u_fog.w), 0.0, 255.0));
-    float x = (q.x + 0.5 * w) / u_screen.x - w;
-    float y = w - (q.y + 0.5 * w) / u_screen.y;
+    float x = q.x / u_screen.x - w;
+    float y = w - q.y / u_screen.y - u_pixel.y * w;
     float gz = clamp(q.z / w, 0.0, 4294967296.0);
     // soft_batch::depth: linear in two pieces.
     float d = min(gz < 262144.0 ? gz / 16777216.0 : 0.015625 + (gz - 262144.0) * 2.2920665451074952e-10, 1.0);
     float edge = step(0.99 * w, abs(x)) * step(u_wide, 0.0);
-    gl_Position = vec4(mix(x * abs(u_wide), x, edge), y, (2.0 * d - 1.0) * w, w);
+    gl_Position = vec4(mix(x * abs(u_wide), x, edge) + u_pixel.x * w, y, (2.0 * d - 1.0) * w, w);
     vec4 c;
     if (u_light.x > 0.5) {
         vec3 col = u_ambient;
@@ -271,6 +276,7 @@ struct Program {
     uv: i32,
     screen: i32,
     wide: i32,
+    pixel: i32,
     tex: i32,
     frag: i32,
     fog: i32,
@@ -292,6 +298,7 @@ struct Uniforms {
     uv: [f32; 4],
     screen: [f32; 4],
     wide: [f32; 1],
+    pixel: [f32; 2],
     frag: [f32; 4],
     fog: [f32; 4],
     fogcol: [f32; 4],
@@ -309,6 +316,7 @@ impl Default for Uniforms {
             uv: [f32::NAN; 4],
             screen: [f32::NAN; 4],
             wide: [f32::NAN; 1],
+            pixel: [f32::NAN; 2],
             frag: [f32::NAN; 4],
             fog: [f32::NAN; 4],
             fogcol: [f32::NAN; 4],
@@ -367,6 +375,8 @@ pub struct Models {
     pub remade: u32,
     /// The clip-space x scale of this frame (`Viewport::wide_scale`).
     wide: f32,
+    /// Half a window pixel in clip units (`u_pixel`).
+    pixel: [f32; 2],
 }
 
 /// A shader's or program's log.
@@ -483,6 +493,7 @@ fn program(vertex: &str, attributes: &[(u32, &std::ffi::CStr)], fragment: &str) 
             uv: u(c"u_uv"),
             screen: u(c"u_screen"),
             wide: u(c"u_wide"),
+            pixel: u(c"u_pixel"),
             tex: u(c"u_tex"),
             frag: u(c"u_frag"),
             fog: u(c"u_fog"),
@@ -530,9 +541,11 @@ impl Models {
     }
 
     /// A new frame: meshes drawn in it are kept.
-    pub fn begin(&mut self, wide: f32) {
+    /// `pixel`: half a window pixel in clip units, x and y.
+    pub fn begin(&mut self, wide: f32, pixel: [f32; 2]) {
         self.frame += 1;
         self.wide = wide;
+        self.pixel = pixel;
     }
 
     /// `m` drawn with the GL state already set; `textured` whether a texture
@@ -678,6 +691,9 @@ impl Models {
                 };
                 if changed(&mut u.wide, [wide]) {
                     glUniform1f(p.wide, wide);
+                }
+                if changed(&mut u.pixel, self.pixel) {
+                    glUniform2f(p.pixel, u.pixel[0], u.pixel[1]);
                 }
                 if changed(&mut u.fog, m.fog) {
                     glUniform4fv(p.fog, 1, u.fog.as_ptr());

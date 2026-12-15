@@ -38,6 +38,7 @@ unsafe extern "C" {
     fn glGetUniformLocation(program: u32, name: *const i8) -> i32;
     fn glUniform1f(loc: i32, v: f32);
     fn glUniform3fv(loc: i32, count: i32, v: *const f32);
+    fn glUniform2f(loc: i32, a: f32, b: f32);
     fn glUniform4f(loc: i32, a: f32, b: f32, c: f32, d: f32);
     fn glUniformMatrix4fv(loc: i32, count: i32, transpose: u8, v: *const f32);
     fn glGenBuffers(n: i32, ids: *mut u32);
@@ -127,6 +128,8 @@ uniform vec3 u_light[CHUNK];
 uniform vec3 u_stretch[CHUNK];
 uniform mat4 u_view;
 uniform vec4 u_screen;
+// Half a window pixel in clip units (gl_models' u_pixel).
+uniform vec2 u_pixel;
 // A vertex moved by the stretch, but no nearer than w 16: a volume the
 // light carries past the camera (a stream's light toward it, the length
 // longer than the way to the camera) stops in front of it, as the GS's
@@ -180,12 +183,12 @@ void main() {
     // GS's Z to depth.
     q.z = q.z * 16.0;
     float w = q.w;
-    float x = (q.x + 0.5 * w) / u_screen.x - w;
-    float y = w - (q.y + 0.5 * w) / u_screen.y;
+    float x = q.x / u_screen.x - w;
+    float y = w - q.y / u_screen.y - u_pixel.y * w;
     float gz = clamp(q.z / w, 0.0, 4294967296.0);
     // soft_batch::depth: linear in two pieces.
     float d = min(gz < 262144.0 ? gz / 16777216.0 : 0.015625 + (gz - 262144.0) * 2.2920665451074952e-10, 1.0);
-    gl_Position = vec4(x * u_screen.z, y, (2.0 * d - 1.0) * w, w);
+    gl_Position = vec4(x * u_screen.z + u_pixel.x * w, y, (2.0 * d - 1.0) * w, w);
 }
 ";
 
@@ -202,6 +205,7 @@ struct Program {
     stretch: i32,
     view: i32,
     screen: i32,
+    pixel: i32,
 }
 
 /// One volume of a chunk being drawn: its index in the group and its
@@ -343,6 +347,7 @@ fn build() -> Result<Program, String> {
             stretch: u(c"u_stretch"),
             view: u(c"u_view"),
             screen: u(c"u_screen"),
+            pixel: u(c"u_pixel"),
         })
     }
 }
@@ -392,16 +397,17 @@ impl Shadows {
     /// clip-space x scale). Leaves the fixed-function client arrays on at
     /// `base` (the batch's vertices, `stride` apart), no program bound,
     /// the stencil test off; other state as it falls.
+    /// `pixel`: half a window pixel in clip units (gl_models' `u_pixel`).
     ///
     /// # Safety
     /// A current GL context, outside a run of model draws.
-    pub unsafe fn draw(&mut self, pass: &ShadowPass, width: f32, height: f32, wide: f32, base: *const u8, stride: i32) {
+    pub unsafe fn draw(&mut self, pass: &ShadowPass, width: f32, height: f32, wide: f32, pixel: [f32; 2], base: *const u8, stride: i32) {
         if !self.ready() {
             return;
         }
         self.frame += 1;
         let Some(Some(p)) = &self.program else { return };
-        let (pid, pm, pl, ps, psc, pv) = (p.id, p.matrix, p.light, p.stretch, p.screen, p.view);
+        let (pid, pm, pl, ps, psc, pv, ppx) = (p.id, p.matrix, p.light, p.stretch, p.screen, p.view, p.pixel);
         let skip = SKIP.load(std::sync::atomic::Ordering::Relaxed);
         self.passes += 1;
         self.groups += pass.groups.iter().filter(|g| !g.volumes.is_empty()).count() as u64;
@@ -448,6 +454,7 @@ impl Shadows {
                 glDisableClientState(GL_COLOR_ARRAY);
                 glUseProgram(pid);
                 glUniform4f(psc, width / 2.0, height / 2.0, wide, 0.0);
+                glUniform2f(ppx, pixel[0], pixel[1]);
                 glUniformMatrix4fv(pv, 1, 0, pass.view.as_ptr());
                 glEnable(GL_DEPTH_TEST);
                 glDepthFunc(GL_GREATER);

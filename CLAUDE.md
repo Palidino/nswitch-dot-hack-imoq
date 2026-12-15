@@ -76,3 +76,8 @@ README.md is the public overview; docs/switch.md how it fits together.
   shaders), which fixes long cutscene shadows. piney_apples now matches
   the Vita's (vita-step included) but for switch-step and Cargo.lock's
   libc. vita-step's own test build fails in both repos.
+- 2026-12-14: vita cc0545ae (the screen's first row and column covered:
+  the half-pixel offset applied after scaling, 7/16 of a window pixel, by
+  the 2D projection's glTranslatef and gl_models' / gl_shadows' `u_pixel`).
+  gl_procs.rs regenerated for glTranslatef. Vita master synced at cc0545ae
+  (ad6cc1c3 is the wide menus taken before it was committed).

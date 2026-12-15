@@ -75,6 +75,7 @@ unsafe extern "C" {
     fn glColorMask(r: u8, g: u8, b: u8, a: u8);
     fn glMatrixMode(mode: u32);
     fn glLoadIdentity();
+    fn glTranslatef(x: f32, y: f32, z: f32);
     fn glGenTextures(n: i32, ids: *mut u32);
     fn glDeleteTextures(n: i32, ids: *const u32);
     fn glBindTexture(target: u32, id: u32);
@@ -503,7 +504,24 @@ impl Renderer {
             self.times.upload.0 += (t1 - t0).as_secs_f64();
             self.times.upload.1 += b.textures.len() as u32;
             let k = view.wide_scale();
-            self.models.begin(k);
+            // The batch puts a vertex half a frame pixel right and down
+            // (where the GS samples against where GL does); scaled up to the
+            // window that is more than half a window pixel, so a sprite from
+            // the frame's corner (a fade, the menus' backdrop) left the
+            // window's first row and column out. Just under half a window
+            // pixel instead (7/16: exactly half puts a frame pixel's edge
+            // through a window pixel's centre, which GL may leave out): the
+            // models' and shadows' shaders add it after scaling, the
+            // fixed-function draws get it from the projection (and below,
+            // for those not scaled by k, the rest).
+            let (fw, fh) = (f32::from(b.width.max(1)), f32::from(b.height.max(1)));
+            let pixel = [0.875 / ww.max(1) as f32, 0.875 / wh.max(1) as f32];
+            glMatrixMode(GL_PROJECTION);
+            glLoadIdentity();
+            glTranslatef(pixel[0] - k / fw, 1.0 / fh - pixel[1], 0.0);
+            glMatrixMode(GL_MODELVIEW);
+            let unscaled_x = (k - 1.0) / fw;
+            self.models.begin(k, pixel);
             if b.verts.is_empty() && b.meshes.is_empty() && b.shadows.is_empty() {
                 return;
             }
@@ -533,6 +551,10 @@ impl Renderer {
                         if !layer && (d.state.tex.is_some() || !spans_frame(t)) {
                             for v in t {
                                 v.pos[0] *= k;
+                            }
+                        } else {
+                            for v in t {
+                                v.pos[0] += unscaled_x * v.pos[3];
                             }
                         }
                     }
@@ -635,8 +657,7 @@ impl Renderer {
                         in_models = false;
                     }
                     glScissor(wx, wy, ww, wh);
-                    let (fw, fh) = (f32::from(b.width.max(1)), f32::from(b.height.max(1)));
-                    self.shadows.draw(b.shadows[si], fw, fh, k, base, stride);
+                    self.shadows.draw(b.shadows[si], fw, fh, k, pixel, base, stride);
                     self.last = None;
                     lap(&mut self.times.models);
                     continue;
