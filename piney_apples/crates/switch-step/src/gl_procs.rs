@@ -8,9 +8,9 @@
 use std::ffi::{CStr, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-static PROCS: [AtomicUsize; 72] = [const { AtomicUsize::new(0) }; 72];
+static PROCS: [AtomicUsize; 73] = [const { AtomicUsize::new(0) }; 73];
 
-const NAMES: [&CStr; 72] = [
+const NAMES: [&CStr; 73] = [
     c"glActiveTexture",
     c"glAlphaFunc",
     c"glAttachShader",
@@ -29,6 +29,7 @@ const NAMES: [&CStr; 72] = [
     c"glColorMask",
     c"glColorPointer",
     c"glCompileShader",
+    c"glCompressedTexImage2D",
     c"glCreateProgram",
     c"glCreateShader",
     c"glDeleteBuffers",
@@ -223,325 +224,331 @@ pub unsafe extern "C" fn glCompileShader(shader: u32) {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn glCompressedTexImage2D(target: u32, level: i32, internal: u32, w: i32, h: i32, border: i32, size: i32, data: *const c_void) {
+    // SAFETY: the loaded entry point of this name and signature.
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, u32, i32, i32, i32, i32, *const c_void)>(proc(18))(target, level, internal, w, h, border, size, data) }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn glCreateProgram() -> u32 {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn() -> u32>(proc(18))() }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn() -> u32>(proc(19))() }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glCreateShader(kind: u32) -> u32 {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32) -> u32>(proc(19))(kind) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32) -> u32>(proc(20))(kind) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glDeleteBuffers(n: i32, ids: *const u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, *const u32)>(proc(20))(n, ids) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, *const u32)>(proc(21))(n, ids) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glDeleteTextures(n: i32, ids: *const u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, *const u32)>(proc(21))(n, ids) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, *const u32)>(proc(22))(n, ids) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glDepthFunc(func: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(22))(func) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(23))(func) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glDepthMask(flag: u8) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u8)>(proc(23))(flag) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u8)>(proc(24))(flag) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glDisable(cap: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(24))(cap) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(25))(cap) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glDisableClientState(array: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(25))(array) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(26))(array) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glDisableVertexAttribArray(index: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(26))(index) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(27))(index) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glDrawArrays(mode: u32, first: i32, count: i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, i32)>(proc(27))(mode, first, count) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, i32)>(proc(28))(mode, first, count) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glDrawElements(mode: u32, count: i32, ty: u32, indices: *const c_void) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, u32, *const c_void)>(proc(28))(mode, count, ty, indices) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, u32, *const c_void)>(proc(29))(mode, count, ty, indices) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glEnable(cap: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(29))(cap) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(30))(cap) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glEnableClientState(array: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(30))(array) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(31))(array) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glEnableVertexAttribArray(index: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(31))(index) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(32))(index) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glFinish() {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn()>(proc(32))() }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn()>(proc(33))() }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, texture: u32, level: i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, u32, u32, i32)>(proc(33))(target, attachment, textarget, texture, level) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, u32, u32, i32)>(proc(34))(target, attachment, textarget, texture, level) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGenBuffers(n: i32, ids: *mut u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, *mut u32)>(proc(34))(n, ids) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, *mut u32)>(proc(35))(n, ids) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGenFramebuffers(n: i32, ids: *mut u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, *mut u32)>(proc(35))(n, ids) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, *mut u32)>(proc(36))(n, ids) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGenTextures(n: i32, ids: *mut u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, *mut u32)>(proc(36))(n, ids) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, *mut u32)>(proc(37))(n, ids) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGetProgramInfoLog(program: u32, max: i32, len: *mut i32, log: *mut std::ffi::c_char) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, *mut i32, *mut std::ffi::c_char)>(proc(37))(program, max, len, log) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, *mut i32, *mut std::ffi::c_char)>(proc(38))(program, max, len, log) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGetProgramiv(program: u32, pname: u32, out: *mut i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, *mut i32)>(proc(38))(program, pname, out) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, *mut i32)>(proc(39))(program, pname, out) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGetShaderInfoLog(shader: u32, max: i32, len: *mut i32, log: *mut std::ffi::c_char) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, *mut i32, *mut std::ffi::c_char)>(proc(39))(shader, max, len, log) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, *mut i32, *mut std::ffi::c_char)>(proc(40))(shader, max, len, log) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGetShaderiv(shader: u32, pname: u32, out: *mut i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, *mut i32)>(proc(40))(shader, pname, out) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, *mut i32)>(proc(41))(shader, pname, out) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGetString(name: u32) -> *const u8 {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32) -> *const u8>(proc(41))(name) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32) -> *const u8>(proc(42))(name) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGetUniformLocation(program: u32, name: *const std::ffi::c_char) -> i32 {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, *const std::ffi::c_char) -> i32>(proc(42))(program, name) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, *const std::ffi::c_char) -> i32>(proc(43))(program, name) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glLinkProgram(program: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(43))(program) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(44))(program) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glLoadIdentity() {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn()>(proc(44))() }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn()>(proc(45))() }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glMatrixMode(mode: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(45))(mode) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(46))(mode) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glPixelStorei(pname: u32, param: i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32)>(proc(46))(pname, param) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32)>(proc(47))(pname, param) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, out: *mut c_void) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void)>(proc(47))(x, y, w, h, format, ty, out) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void)>(proc(48))(x, y, w, h, format, ty, out) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glScissor(x: i32, y: i32, w: i32, h: i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, i32, i32)>(proc(48))(x, y, w, h) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, i32, i32)>(proc(49))(x, y, w, h) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glShaderSource(shader: u32, count: i32, strings: *const *const std::ffi::c_char, lengths: *const i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, *const *const std::ffi::c_char, *const i32)>(proc(49))(shader, count, strings, lengths) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, *const *const std::ffi::c_char, *const i32)>(proc(50))(shader, count, strings, lengths) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glStencilFunc(func: u32, reference: i32, mask: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, u32)>(proc(50))(func, reference, mask) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, u32)>(proc(51))(func, reference, mask) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glStencilMask(mask: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(51))(mask) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(52))(mask) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glStencilOp(sfail: u32, dpfail: u32, dppass: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, u32)>(proc(52))(sfail, dpfail, dppass) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, u32)>(proc(53))(sfail, dpfail, dppass) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glStencilOpSeparate(face: u32, sfail: u32, dpfail: u32, dppass: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, u32, u32)>(proc(53))(face, sfail, dpfail, dppass) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, u32, u32)>(proc(54))(face, sfail, dpfail, dppass) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glTexCoordPointer(size: i32, ty: u32, stride: i32, ptr: *const c_void) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, u32, i32, *const c_void)>(proc(54))(size, ty, stride, ptr) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, u32, i32, *const c_void)>(proc(55))(size, ty, stride, ptr) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glTexEnvi(target: u32, pname: u32, param: i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, i32)>(proc(55))(target, pname, param) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, i32)>(proc(56))(target, pname, param) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glTexImage2D(target: u32, level: i32, internal: i32, w: i32, h: i32, border: i32, format: u32, ty: u32, data: *const c_void) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void)>(proc(56))(target, level, internal, w, h, border, format, ty, data) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void)>(proc(57))(target, level, internal, w, h, border, format, ty, data) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glTexParameteri(target: u32, pname: u32, param: i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, i32)>(proc(57))(target, pname, param) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, i32)>(proc(58))(target, pname, param) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glTexSubImage2D(target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, data: *const c_void) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void)>(proc(58))(target, level, x, y, w, h, format, ty, data) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void)>(proc(59))(target, level, x, y, w, h, format, ty, data) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glTranslatef(x: f32, y: f32, z: f32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(f32, f32, f32)>(proc(59))(x, y, z) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(f32, f32, f32)>(proc(60))(x, y, z) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glUniform1f(loc: i32, v: f32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, f32)>(proc(60))(loc, v) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, f32)>(proc(61))(loc, v) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glUniform1i(loc: i32, v: i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32)>(proc(61))(loc, v) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32)>(proc(62))(loc, v) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glUniform2f(loc: i32, a: f32, b: f32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, f32, f32)>(proc(62))(loc, a, b) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, f32, f32)>(proc(63))(loc, a, b) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glUniform3fv(loc: i32, count: i32, v: *const f32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, *const f32)>(proc(63))(loc, count, v) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, *const f32)>(proc(64))(loc, count, v) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glUniform4f(loc: i32, a: f32, b: f32, c: f32, d: f32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, f32, f32, f32, f32)>(proc(64))(loc, a, b, c, d) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, f32, f32, f32, f32)>(proc(65))(loc, a, b, c, d) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glUniform4fv(loc: i32, count: i32, v: *const f32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, *const f32)>(proc(65))(loc, count, v) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, *const f32)>(proc(66))(loc, count, v) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glUniformMatrix3fv(loc: i32, count: i32, transpose: u8, v: *const f32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, u8, *const f32)>(proc(66))(loc, count, transpose, v) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, u8, *const f32)>(proc(67))(loc, count, transpose, v) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glUniformMatrix4fv(loc: i32, count: i32, transpose: u8, v: *const f32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, u8, *const f32)>(proc(67))(loc, count, transpose, v) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, u8, *const f32)>(proc(68))(loc, count, transpose, v) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glUseProgram(program: u32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(68))(program) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(proc(69))(program) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glVertexAttribPointer(index: u32, size: i32, ty: u32, normalized: u8, stride: i32, ptr: *const c_void) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, u32, u8, i32, *const c_void)>(proc(69))(index, size, ty, normalized, stride, ptr) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, i32, u32, u8, i32, *const c_void)>(proc(70))(index, size, ty, normalized, stride, ptr) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glVertexPointer(size: i32, ty: u32, stride: i32, ptr: *const c_void) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, u32, i32, *const c_void)>(proc(70))(size, ty, stride, ptr) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, u32, i32, *const c_void)>(proc(71))(size, ty, stride, ptr) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glViewport(x: i32, y: i32, w: i32, h: i32) {
     // SAFETY: the loaded entry point of this name and signature.
-    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, i32, i32)>(proc(71))(x, y, w, h) }
+    unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(i32, i32, i32, i32)>(proc(72))(x, y, w, h) }
 }

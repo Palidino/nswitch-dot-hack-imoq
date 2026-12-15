@@ -33,6 +33,26 @@ README.md is the public overview; docs/switch.md how it fits together.
   cfg vita); switch-step registers the disc (`store::use_disc`) and reads
   them from the port data, as the desktop launcher does.
 
+- HD textures (2026-12-15, `hd.rs`): a PCSX2 pack's DDS replacements
+  from `sdmc:/switch/dothack/hd/`, named as PCSX2 names them (checked on
+  the Mac: 3,879 of Infection's 3,901 names in the user's five-game pack
+  found). Engine hook `soft::PS2_NAMER` / `Image::ps2_name` in
+  piney-desktop (Switch-only addition; harmless for the Vita, not in its
+  repo). The pack (`hd_textures.rar`, 1.8 GB) sits in the repo root and
+  unpacked in `hd/`, both gitignored. On the console (user, 2026-12-15):
+  characters, monsters and UI upgrade; the first build hitched entering
+  areas (asked for a scene's every texture at once, 12 MB a frame to the
+  GPU, 4x textures); asked on first draw, 2x (the
+  pack's next mip level read alone; `hdfull` for 4x). Mac checks:
+  `examples/hd_probe.rs` (docs/switch.md). Second console log: still
+  stuttered (150 ms a file open in the pack's one 7,230-file folder; GL
+  spikes filling textures in place): each replacement now gets a fresh
+  texture, one a frame, two levels; and the pack is read in place from
+  its `.rar` / `.zip` (`hd::Pack`, rar-codec / miniz_oxide). On the
+  console (user, 2026-12-15) the RAR ended the lag and stutters. Loose
+  `.dds` files are no longer read (a console sort into folders was tried
+  and dropped: renames as slow, 30+ minutes).
+
 ## Next
 
 1. The Vita's checks on the Switch: New Game, town walk timings, fields

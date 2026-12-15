@@ -23,6 +23,18 @@ use piney_draw::{
     PrimKind, Rgba, ShadowPass, TexFunc, TexRef, Upload, UploadFormat, Wrap, ZTest,
 };
 
+/// A texture's name in a PCSX2 texture pack: its TEX0 hash, its CLUT
+/// hash and the bits of TEX0 the name keeps (PSM, TW, TH).
+pub type Ps2Name = (u64, u64, u32);
+
+/// What names a CCS texture for a PCSX2 texture pack, given its PSM, log2
+/// width and height, level-0 indices (stored order) and palette (GS
+/// units): set by a runner that draws pack textures in place of the
+/// disc's (switch-step's `hd`); unset, [`Image::ps2_name`] is `None` and
+/// nothing is worked out.
+pub static PS2_NAMER: std::sync::OnceLock<fn(u8, u8, u8, &[u8], &[[u8; 4]]) -> Option<Ps2Name>> =
+    std::sync::OnceLock::new();
+
 /// A texture as palette colours in GS units, stored row order.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Image {
@@ -32,9 +44,18 @@ pub struct Image {
     /// The smallest texel alpha, for a texture [`Assets::image`] decoded
     /// (worked out then, ahead of drawing); 0 for the rest.
     floor: u8,
+    /// Its name in a PCSX2 texture pack ([`PS2_NAMER`]), for a texture
+    /// [`Assets::image`] decoded.
+    #[serde(skip)]
+    ps2: Option<Ps2Name>,
 }
 
 impl Image {
+    /// Its name in a PCSX2 texture pack, when [`PS2_NAMER`] is set.
+    pub fn ps2_name(&self) -> Option<Ps2Name> {
+        self.ps2
+    }
+
     fn texel(&self, u: i32, v: i32, wrap: Wrap) -> [u8; 4] {
         let (u, v) = match wrap {
             Wrap::Repeat => (u.rem_euclid(self.w as i32), v.rem_euclid(self.h as i32)),
@@ -247,7 +268,8 @@ impl Assets {
                 })
                 .collect();
             let floor = texels.iter().map(|t: &[u8; 4]| t[3]).min().unwrap_or(0);
-            Some(Rc::new(Image { w, h, texels, floor }))
+            let ps2 = PS2_NAMER.get().and_then(|name| name(t.psm, t.tw, t.th, px, &c.colours));
+            Some(Rc::new(Image { w, h, texels, floor, ps2 }))
         });
         self.images.insert(key, img.clone());
         self.load_time += t0.elapsed();
@@ -292,7 +314,7 @@ fn upload_image(u: &Upload) -> Image {
             u.colours().get(idx as usize).map_or([0; 4], |c| c.0)
         })
         .collect();
-    Image { w, h, texels, floor: 0 }
+    Image { w, h, texels, floor: 0, ps2: None }
 }
 
 /// The frame buffer.
@@ -388,7 +410,7 @@ impl Canvas {
                 if inside { self.px[py as usize * self.w + px as usize] } else { [0; 4] }
             })
             .collect();
-        Image { w, h, texels, floor: 0 }
+        Image { w, h, texels, floor: 0, ps2: None }
     }
 
     /// The whole buffer resampled to `width` x `height` ([`TexRef::ScaledFrame`]):
@@ -415,7 +437,7 @@ impl Canvas {
                 })
             })
             .collect();
-        Image { w, h, texels, floor: 0 }
+        Image { w, h, texels, floor: 0, ps2: None }
     }
 
     /// The whole buffer point-sampled into `width` x `height`
@@ -430,7 +452,7 @@ impl Canvas {
                 self.px[y * self.w + x]
             })
             .collect();
-        Image { w, h, texels, floor: 0 }
+        Image { w, h, texels, floor: 0, ps2: None }
     }
 
     /// The buffer as 8-bit RGBA for a PNG (alpha opaque).
@@ -649,7 +671,7 @@ impl Canvas {
             TexRef::Upload(id) => uploads.get(id).cloned().map(Rc::new),
             TexRef::Ccs { file, texture, clut } => assets.image(file, *texture, *clut),
             &TexRef::FrameBuffer { x, y, width, height } => Some(Rc::new(self.region(x, y, width, height))),
-            TexRef::PreviousFrame => Some(Rc::new(Image { w: self.w, h: self.h, texels: self.previous.clone(), floor: 0 })),
+            TexRef::PreviousFrame => Some(Rc::new(Image { w: self.w, h: self.h, texels: self.previous.clone(), floor: 0, ps2: None })),
             &TexRef::ScaledFrame { width, height } => Some(Rc::new(self.scaled(width, height))),
             &TexRef::SampledFrame { width, height } => Some(Rc::new(self.sampled(width, height))),
         });

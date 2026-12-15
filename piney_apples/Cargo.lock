@@ -5495,6 +5495,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
+name = "rar-codec"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f85641af2eae483a19e6f76c5c913fc6ac233bda38a9489e92289a5d700a2543"
+
+[[package]]
 name = "rav1e"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6622,6 +6628,7 @@ name = "switch-step"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "miniz_oxide 0.8.9",
  "piney-audio",
  "piney-build",
  "piney-data",
@@ -6630,6 +6637,8 @@ dependencies = [
  "piney-game",
  "piney-input",
  "piney-mpeg",
+ "rar-codec",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -8722,6 +8731,12 @@ name = "xmlwriter"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "y4m"

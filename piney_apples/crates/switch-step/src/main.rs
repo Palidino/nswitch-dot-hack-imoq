@@ -14,7 +14,8 @@
 //! On the SD card, under `sdmc:/switch/dothack/`: `infection.iso`, the
 //! whole disc (the one file copied there); `piney/`, its port data (made
 //! from the disc at the first boot); `card/`, memory card slot 1 (made at
-//! start); `log.txt`, what the runner prints.
+//! start); `log.txt`, what the runner prints; `hd/`, if there, a PCSX2 HD
+//! texture pack's files ([`hd`]).
 #![allow(unsafe_code)]
 
 use std::path::{Path, PathBuf};
@@ -31,6 +32,7 @@ mod check;
 mod game;
 mod gl_draw;
 mod gl_procs;
+mod hd;
 mod horizon;
 mod movie;
 mod present;
@@ -438,6 +440,11 @@ fn main() {
     let mut gpu = gl_draw::Renderer::default();
     let mut movie_gl = movie::MovieGl::default();
     gpu.profile = Path::new(BENCH).exists();
+    // HD textures: a PCSX2 pack's replacements, from sdmc:/switch/dothack/hd.
+    gpu.hd = hd::Loader::start();
+    if gpu.hd.is_some() {
+        let _ = piney_desktop::soft::PS2_NAMER.set(hd::name);
+    }
     let finish = Path::new(FINISH).exists() || Path::new(GPU_SKIP).exists();
     let gpu_skip = Path::new(GPU_SKIP).exists();
     piney_data::prof::ON.store(gpu.profile, std::sync::atomic::Ordering::Relaxed);
@@ -653,7 +660,7 @@ fn main() {
             let _ = assets.take_load_time();
             let wall = f64::from(stats.frames) / (gap0 - window).as_secs_f64();
             println!(
-                "{} | by the clock {wall:.1} fps | warm batch {warm:.1} ms | frame copies {} | shadow volumes {} in {} draws, {} made | textures {} ({} MB) | meshes {} ({} MB) | {}",
+                "{} | by the clock {wall:.1} fps | warm batch {warm:.1} ms | frame copies {} | shadow volumes {} in {} draws, {} made | textures {} ({} MB, HD {} of {} asked, {} not in the pack, {} unnamed) | meshes {} ({} MB) | {}",
                 stats.line(),
                 gpu.frame_copies - copies_before,
                 gpu.shadows.volumes - volumes_before.0,
@@ -661,6 +668,10 @@ fn main() {
                 gpu.shadows.made - volumes_before.2,
                 gpu.texture_count(),
                 gpu.texture_bytes() >> 20,
+                gpu.hd_counts.replaced,
+                gpu.hd_counts.asked,
+                gpu.hd.as_ref().map_or(0, |h| h.missing()),
+                gpu.hd_counts.unnamed,
                 gpu.mesh_count(),
                 gpu.mesh_bytes() >> 20,
                 title

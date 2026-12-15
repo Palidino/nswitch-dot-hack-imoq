@@ -10,5 +10,9 @@ piney_apples/target/
 disc/
 *.iso
 
+# HD texture packs (PCSX2 replacements: not ours to publish).
+hd_textures.*
+hd/
+
 # macOS folder metadata.
 .DS_Store

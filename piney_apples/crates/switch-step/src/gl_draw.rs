@@ -30,7 +30,9 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use piney_desktop::soft::batch::{Batch, Equation, FRAME_COPY, FRAME_READ, Factor, FrameRead, GlBlend, GlState, GlVertex};
+use piney_desktop::soft::batch::{
+    Batch, Equation, FRAME_COPY, FRAME_READ, Factor, FrameRead, GlBlend, GlState, GlVertex, Src,
+};
 use piney_draw::{Compare, ZTest};
 
 #[path = "gl_models.rs"]
@@ -54,6 +56,15 @@ pub const PREUPLOAD_GRACE: u64 = 3600;
 /// Texel bytes kept on the GPU before the least recently drawn textures
 /// are deleted (never one drawn this frame).
 pub const BUDGET: usize = 48 << 20;
+
+/// [`BUDGET`] with HD textures on: a replacement is 16 times the bytes
+/// of the texture it replaces (four times across, DXT5's byte a texel,
+/// its mip levels a third more).
+pub const HD_BUDGET: usize = 1024 << 20;
+
+/// Replacements put on the GPU a frame at most ([`Renderer::draw`]), so a
+/// room's worth does not hold one frame: sixty a second.
+pub const HD_A_FRAME: usize = 1;
 
 unsafe extern "C" {
     fn glViewport(x: i32, y: i32, w: i32, h: i32);
@@ -81,6 +92,16 @@ unsafe extern "C" {
     fn glBindTexture(target: u32, id: u32);
     fn glTexParameteri(target: u32, pname: u32, param: i32);
     fn glTexEnvi(target: u32, pname: u32, param: i32);
+    fn glCompressedTexImage2D(
+        target: u32,
+        level: i32,
+        internal: u32,
+        w: i32,
+        h: i32,
+        border: i32,
+        size: i32,
+        data: *const c_void,
+    );
     fn glTexImage2D(
         target: u32,
         level: i32,
@@ -160,6 +181,10 @@ const GL_TEXTURE_WRAP_S: u32 = 0x2802;
 const GL_TEXTURE_WRAP_T: u32 = 0x2803;
 const GL_NEAREST: i32 = 0x2600;
 const GL_LINEAR: i32 = 0x2601;
+const GL_NEAREST_MIPMAP_NEAREST: i32 = 0x2700;
+const GL_LINEAR_MIPMAP_LINEAR: i32 = 0x2703;
+const GL_TEXTURE_MAX_LEVEL: u32 = 0x813D;
+const GL_COMPRESSED_RGBA_S3TC_DXT5_EXT: u32 = 0x83F3;
 const GL_REPEAT: i32 = 0x2901;
 const GL_CLAMP_TO_EDGE: i32 = 0x812F;
 const GL_TEXTURE_ENV: u32 = 0x2300;
@@ -297,8 +322,15 @@ fn skipped(kind: u8, d: &piney_desktop::soft::batch::GlDraw, b: &Batch) -> bool 
 
 #[derive(Default)]
 pub struct Renderer {
-    /// key -> (GL id, (linear, clamp) last set, frame last drawn, bytes).
-    textures: HashMap<u64, (u32, Option<(bool, bool)>, u64, usize)>,
+    /// key -> (GL id, (linear, clamp) last set, frame last drawn, bytes,
+    /// an HD replacement with mip levels).
+    textures: HashMap<u64, (u32, Option<(bool, bool)>, u64, usize, bool)>,
+    /// HD textures' loader ([`crate::hd`]), when they are on.
+    pub hd: Option<crate::hd::Loader>,
+    /// Replacements asked for and put on the GPU.
+    pub hd_counts: crate::hd::Counts,
+    /// Textures held whose replacement has been asked for.
+    hd_asked: std::collections::HashSet<u64>,
     /// The bytes of every texture held.
     bytes: usize,
     frame: u64,
@@ -500,6 +532,7 @@ impl Renderer {
             glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
             let t0 = std::time::Instant::now();
             self.upload(b);
+            self.take_hd();
             let t1 = std::time::Instant::now();
             self.times.upload.0 += (t1 - t0).as_secs_f64();
             self.times.upload.1 += b.textures.len() as u32;
@@ -855,8 +888,12 @@ impl Renderer {
         for (key, opaque, source) in textures {
             if let Some(t) = self.textures.get_mut(key) {
                 t.2 = t.2.max(frame);
+                if frame <= self.frame {
+                    self.ask_hd(*key, *opaque, source);
+                }
                 continue;
             }
+            let t0 = std::time::Instant::now();
             let (w, h, rgba) = source.rgba(*opaque);
             if self.profile && self.frame > 20 && frame <= self.frame {
                 let pre = "drawn";
@@ -881,8 +918,105 @@ impl Renderer {
             }
             // Its filter and wrap are set where it is first bound (`set`).
             let bytes = rgba.len();
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if self.hd.is_some() && ms > 8.0 {
+                println!("switch-step: texture upload took {ms:.1} ms: {w}x{h}");
+            }
             self.bytes += bytes;
-            self.textures.insert(*key, (id, None, frame, bytes));
+            self.textures.insert(*key, (id, None, frame, bytes, false));
+            // A scene's textures uploaded as it sets up are asked for when
+            // first drawn: not all at once, while the game reads the
+            // scene from the same card.
+            if frame <= self.frame {
+                self.ask_hd(*key, *opaque, source);
+            }
+        }
+    }
+
+    /// Texture `key`'s replacement asked for, once while it is held.
+    fn ask_hd(&mut self, key: u64, opaque: bool, source: &piney_desktop::soft::batch::TexSource) {
+        let Some(hd) = &self.hd else { return };
+        if source.region.is_some() || !self.hd_asked.insert(key) {
+            return;
+        }
+        let name = match &source.src {
+            Src::Image(i) => i.ps2_name(),
+            Src::Upload(u) => upload_name(u),
+        };
+        match name {
+            Some(name) => {
+                hd.ask(key, name, opaque);
+                self.hd_counts.asked += 1;
+            }
+            None => self.hd_counts.unnamed += 1,
+        }
+    }
+
+    /// Replacements the HD loader has read put on the GPU in place of
+    /// the textures they replace (those still held), [`HD_A_FRAME`] at
+    /// most.
+    unsafe fn take_hd(&mut self) {
+        if self.hd.is_none() {
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        // SAFETY: the caller's.
+        unsafe { self.take_hd_slice() };
+        self.hd_counts.take_secs += t0.elapsed().as_secs_f64();
+    }
+
+    unsafe fn take_hd_slice(&mut self) {
+        let mut taken = 0;
+        while taken < HD_A_FRAME {
+            let Some(r) = self.hd.as_ref().and_then(|h| h.poll()) else { break };
+            let Some(entry) = self.textures.get_mut(&r.key) else { continue };
+            let t0 = std::time::Instant::now();
+            // A texture object of its own, the disc's deleted after: the
+            // old one may still be in the GPU's work (drawn last frame),
+            // and storage made over in place can wait for that.
+            let mut id = 0;
+            // SAFETY: the caller's context; the levels are in `r.data`;
+            // `entry.0` is a texture this renderer made.
+            unsafe {
+                glGenTextures(1, &mut id);
+                glBindTexture(GL_TEXTURE_2D, id);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, r.levels.len() as i32 - 1);
+                for (level, (w, h, range)) in r.levels.iter().enumerate() {
+                    glCompressedTexImage2D(
+                        GL_TEXTURE_2D,
+                        level as i32,
+                        GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
+                        *w as i32,
+                        *h as i32,
+                        0,
+                        range.len() as i32,
+                        r.data[range.clone()].as_ptr().cast(),
+                    );
+                }
+                glDeleteTextures(1, &entry.0);
+            }
+            entry.0 = id;
+            self.bytes = self.bytes - entry.3 + r.data.len();
+            entry.3 = r.data.len();
+            entry.1 = None;
+            entry.4 = true;
+            self.hd_counts.replaced += 1;
+            taken += 1;
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if ms > 8.0 {
+                let (w, h, _) = &r.levels[0];
+                println!(
+                    "switch-step: HD replacement {} took {ms:.1} ms: {w}x{h}, {} levels, {} KB",
+                    self.hd_counts.replaced,
+                    r.levels.len(),
+                    r.data.len() >> 10
+                );
+            }
+        }
+        if taken > 0 {
+            // SAFETY: as above.
+            unsafe { glBindTexture(GL_TEXTURE_2D, 0) };
+            self.last = None;
         }
     }
 
@@ -916,7 +1050,14 @@ impl Renderer {
                             if entry.1 != Some((t.linear, t.clamp)) {
                                 let f = if t.linear { GL_LINEAR } else { GL_NEAREST };
                                 let w = if t.clamp { GL_CLAMP_TO_EDGE } else { GL_REPEAT };
-                                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
+                                // A replacement is drawn smaller than it is:
+                                // from its mip levels.
+                                let min = match (entry.4, t.linear) {
+                                    (false, _) => f,
+                                    (true, true) => GL_LINEAR_MIPMAP_LINEAR,
+                                    (true, false) => GL_NEAREST_MIPMAP_NEAREST,
+                                };
+                                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
                                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
                                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, w);
                                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, w);
@@ -1009,6 +1150,13 @@ impl Renderer {
         (view.x + x0, view.y + view.h - y1, (x1 - x0).max(0), (y1 - y0).max(0))
     }
 
+    /// Whether texture `key` is held and drawn from its HD replacement
+    /// (`None`: not held).
+    #[allow(dead_code)]
+    pub fn hd_replaced(&self, key: u64) -> Option<bool> {
+        self.textures.get(&key).map(|t| t.4)
+    }
+
     /// Texel bytes held on the GPU.
     pub fn texture_bytes(&self) -> usize {
         self.bytes
@@ -1021,14 +1169,31 @@ impl Renderer {
         let mut old: Vec<(u64, u64)> = self.textures.iter().filter(|(_, t)| t.2 < now).map(|(k, t)| (t.2, *k)).collect();
         old.sort_unstable();
         for (drawn, k) in old {
-            if now - drawn <= KEEP_FRAMES && self.bytes <= BUDGET {
+            let budget = if self.hd.is_some() { HD_BUDGET } else { BUDGET };
+            if now - drawn <= KEEP_FRAMES && self.bytes <= budget {
                 break;
             }
-            if let Some((id, _, _, bytes)) = self.textures.remove(&k) {
+            if let Some((id, _, _, bytes, _)) = self.textures.remove(&k) {
+                self.hd_asked.remove(&k);
                 self.bytes -= bytes;
                 // SAFETY: an id this renderer made.
                 unsafe { glDeleteTextures(1, &id) };
             }
         }
     }
+}
+
+/// A run-time texture's name in a PCSX2 pack ([`crate::hd::name`]): an
+/// indexed one whose size is a power of two (TW x TH, as the GS has it).
+pub(crate) fn upload_name(u: &piney_draw::Upload) -> Option<piney_desktop::soft::Ps2Name> {
+    let psm = match u.format {
+        piney_draw::UploadFormat::Psmt8 => 0x13,
+        piney_draw::UploadFormat::Psmt4 => 0x14,
+        _ => return None,
+    };
+    if !u.width.is_power_of_two() || !u.height.is_power_of_two() {
+        return None;
+    }
+    let colours: Vec<[u8; 4]> = u.colours().iter().map(|c| c.0).collect();
+    crate::hd::name(psm, u.width.trailing_zeros() as u8, u.height.trailing_zeros() as u8, &u.pixels, &colours)
 }

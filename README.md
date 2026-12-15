@@ -27,6 +27,7 @@ what follows comes over from the Vita port, where it is checked further:
 - Sound: the PS2 mixer rendered on its own core into audout (48 kHz stereo)
 - Widescreen in The World, the game's own 3D cutscenes, the title, the
   desktop and The World's top page, as on the Vita
+- HD textures from a PCSX2 texture pack (Switch only; see below)
 
 Not done yet:
 
@@ -85,6 +86,43 @@ The first start takes longer: the game makes the data it needs from your
 disc image (its event scripts and tables, in `sdmc:/switch/dothack/piney/`).
 Saves go in `sdmc:/switch/dothack/card/`.
 
+## HD textures (optional)
+
+The Switch can draw a PCSX2 HD texture pack in place of the disc's
+textures. PCSX2 names each replacement after the PS2 texture it stands
+for, and the port works out the same names from the disc, so a pack made
+for PCSX2 works as it is. A pack for the whole series can sit on the card
+once: each game finds its own textures in it by name. The .hack series
+pack is in CCKRIZALID's
+[mega library of HD texture packs](https://gbatemp.net/threads/mega-library-of-hd-texture-packs-by-cckrizalid.618690/)
+on GBAtemp.
+
+1. Copy the pack to `sdmc:/switch/dothack/hd/` as you downloaded it: the
+   `.rar` (or a `.zip`), not unpacked. The port reads the textures out of
+   it in place, so the card holds 1.8 GB instead of 5.6 GB, and there are
+   no thousands of files for the card to search through.
+2. Start the game launched over a game (hold R), as above. As an applet
+   (from the album) homebrew has too little memory, and HD textures stay
+   off.
+
+The first start lists the archive and writes `NAME.rar.index` beside it,
+so later starts skip that; a `.zip` needs no index. Any name works, and
+several archives can sit side by side. Unpacked `.dds` files are not
+read: opening each one in a folder of thousands is slow on the card and
+made the game stutter. Archives that can't be read in place are named in
+`log.txt`: solid, split, encrypted or old (RAR4) RARs, and zips packed
+with anything but Deflate or no compression. Repack those as a `.zip`
+on a computer.
+
+Textures load in the background: a room shows the disc's textures for a
+moment, then the HD ones. Packs are four times the PS2's size across;
+on the Switch's 720p screen twice is about all that shows, so the port
+keeps only the pack's half-size level (a quarter of the memory). For the
+full size, create an empty file named `sdmc:/switch/dothack/hdfull`. To
+turn them off without removing the folder,
+create an empty file named `sdmc:/switch/dothack/nohd`. The log says how
+many replacements it found and how many it has drawn.
+
 ## Controls
 
 The PS2's buttons by position: B (bottom) is Cross, A Circle, Y Square,
@@ -120,6 +158,10 @@ see `docs/switch.md`.
   thread-pointer and thread hooks) and the `libc` patch for devkitA64's
   newlib, which `port/switch/patches/libc` carries
 - The Switch homebrew scene behind Atmosphère and the homebrew menu
+- CCKRIZALID's HD texture packs
+  ([GBAtemp](https://gbatemp.net/threads/mega-library-of-hd-texture-packs-by-cckrizalid.618690/))
+  and [PCSX2](https://github.com/PCSX2/pcsx2), whose texture names the HD
+  loader follows
 
 .hack//Infection is © CyberConnect2 and Bandai Namco. This project is not
 affiliated with or endorsed by them, and contains none of the game's data.

@@ -21,11 +21,24 @@ glam.workspace = true
 # The disc's port data (its event scripts and tables), made on the
 # console from the disc at the first boot, as the desktop launcher makes it.
 piney-build = { path = "../piney-build" }
+# HD textures (src/hd.rs): PCSX2 names its texture pack's files by XXH3.
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+# ... and reads packs as they are downloaded: .zip (deflate) and .rar
+# (RAR5), both pure Rust.
+miniz_oxide = "0.8"
+rar-codec = "0.4"
 
 [features]
 # The binary only builds for the Switch (port/switch/build.sh turns this
 # on): a desktop `cargo build --workspace` skips it.
 switch = []
+# The Mac's probes: gl_draw drawn into Mesa's OSMesa (Homebrew's mesa;
+# LIBRARY_PATH=/opt/homebrew/lib).
+osmesa = []
+
+[[example]]
+name = "hd_probe"
+required-features = ["osmesa"]
 
 [[bin]]
 name = "switch-step"

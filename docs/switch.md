@@ -112,10 +112,88 @@ every 300 frames. A crash shows Atmosphère's report.
 
 Flag files (empty files in `sdmc:/switch/dothack/`) are the Vita's:
 `narrow`, `opening`, `town`, `playtown`, `field`, `shot` (raw 1280 x 720
-RGBA), `noreads`, `noshadows`, `bench`.
+RGBA), `noreads`, `noshadows`, `bench`; and the Switch's own `nohd` and `hdfull`.
 
 To try a new build, copy only the NRO. `nxlink` (`toolchain/bin` does not
 build it yet) or an FTP homebrew makes that quicker.
+
+## HD textures
+
+`switch-step/src/hd.rs` draws a PCSX2 texture pack's replacements (DDS,
+DXT5 with mip levels, four times the size) in place of the disc's. The
+Vita has no memory for them; the Switch, as an application, has.
+
+- Names: PCSX2's `TEX0HASH-CLUTHASH-BITS`. TEX0HASH is XXH3-64 over the
+  texture's GS memory: for PSMT8 / PSMT4 its swizzled 16x16 / 32x16
+  blocks in raster order (PCSX2's `columnTable8` / `columnTable4` place a
+  texel in its block), for one smaller than a block its indices row by
+  row, a byte each. CLUTHASH is XXH3-64 of its palette as 32-bit colours
+  (GS alpha) in index order, 256 or 16 entries. BITS is PSM | TW << 6 |
+  TH << 10; older packs also set bit 14 (TCC), which PCSX2 now ignores.
+  CCS textures fill their TW x TH, so the name follows from the texture
+  alone. piney-desktop's `soft::PS2_NAMER` (set only here) has
+  `Assets::image` name each texture it decodes (`Image::ps2_name`);
+  gl_draw names run-time uploads itself.
+- Checked on the Mac against a five-game pack (7,230 files): 3,901 of its
+  names have a texture on Infection's disc, 3,879 of those found with the
+  palette (the other 22 palettes made as the game runs). 2.7 GB of the
+  pack's 5.6 GB is Infection's.
+- Where: `.zip` / `.rar` archives in `hd/` (four folders deep), read in
+  place. Loose `.dds` files were first, and are no longer read (the log
+  counts them): a folder of thousands made every open search it entry
+  by entry (FAT / exFAT); the console read 25 MB in 19.4 s, about 150 ms
+  a file, the game's reads and the log's writes waiting behind (step
+  spikes of 0.6 s). Sorting them into `00/`..`ff/` on the console was
+  slower still (a rename searches the big folder too: under a tenth done
+  after minutes). With the RAR the stutter went (user, 2026-12-15).
+- Archives (`hd::Pack`): one file kept open, each replacement a seek and
+  a read. Zip: the central directory read once (zip64 too); stored
+  entries read in part (only the levels wanted), deflated ones
+  inflated whole (`miniz_oxide`). RAR5: non-solid, single-volume,
+  unencrypted (the .hack pack is: 7,235 files, method 3, 8 MB
+  dictionary); its headers walked once (a read each) and written to
+  `NAME.rar.index` (keyed by size and time); an entry decoded by
+  `rar-codec` (pure Rust) as an archive of one: the signature and main
+  header, its header and data, an end header. Checked on the Mac: every
+  one of the pack's 7,230 replacements from the RAR, a deflated zip and
+  a stored zip64 (5.4 GB) equal to the loose file, whole and at 2x
+  (`packs_match_loose`, HD_CHECK_PACK / HD_CHECK_LOOSE: the pack's
+  files unpacked on the Mac). Decoding a
+  texture took 3.4 ms (RAR) / 1.7 ms (deflate) on the Mac, on the
+  loader's thread.
+- Loading: a thread indexes them, then reads the
+  files gl_draw asks for when a texture is first drawn (not when a scene
+  uploads its files' textures ahead, which would read them all from the
+  card while the game reads the scene from it; not a region-repeat piece,
+  whose square is not the whole texture). The disc's texture is drawn
+  until the replacement is in; one goes to the GPU a frame, in a texture
+  object of its own (the disc's deleted after): filling the old one in
+  place spiked single frames' GL time to 100-230 ms on the console,
+  likely waiting on the GPU still drawing it. Only the levels down to the
+  PS2 texture's size are read and sent (two at 2x, not ten). A
+  replacement or upload over 8 ms is logged.
+- Size: packs are 4x the PS2's across. The frame is drawn 1.6x up at
+  720p, so the loader keeps 2x: it reads the pack's level that size and
+  those below it, seeking past the top level (a quarter of the bytes).
+  The `hdfull` flag reads the whole file. PCSX2 keeps the GS's alpha (0x80 opaque) where the renderer
+  doubles it, so the loader doubles each DXT5 block's alpha end points
+  (alpha interpolates between them), or makes the block opaque for a draw
+  that ignores the texture's alpha. Replacements minify through their mip
+  levels; the texture budget is 1 GB with them on (48 MB off).
+- Off: no `hd/`, the `nohd` flag, or the NRO run as an applet
+  (`appletGetAppletType`).
+- On the Mac: `crates/switch-step/examples/hd_probe.rs` runs the game into
+  Mac Anu (or `FIELD=N`) with switch-step's own `gl_draw` and `hd` drawing
+  into OSMesa at 1280 x 720, an unpacked pack beside it, and writes HD and
+  plain pictures and each texture's name and whether it was replaced;
+  `TIMES=1` prints each frame's naming and replacement time, `NOHD=1` the
+  same run without. Mac Anu: 36 of a view's 38 textures replaced (the
+  other two the HUD's run-time uploads, not in the pack); naming 0.4 ms
+  in all, putting replacements in at most 0.2 ms a frame. The 4x and 2x
+  pictures of the ground look alike at 720p.
+
+  `LIBRARY_PATH=/opt/homebrew/lib PINEY_HOME=DIR cargo run -p switch-step
+  --features osmesa --example hd_probe --release -- DISC.iso PACK_DIR OUT`
 
 ## Not done / to check first on a console
 
