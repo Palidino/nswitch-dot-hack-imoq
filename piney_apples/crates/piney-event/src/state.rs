@@ -15,7 +15,7 @@ pub const DONE: u64 = piney_data::save::EVENT_DONE;
 pub const CLOSED: u64 = piney_data::save::EVENT_CLOSED;
 
 /// `ccItemList`: one slot of a character's item list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Item {
     pub id: i16,
     pub category: i8,
@@ -465,6 +465,7 @@ mod tests {
     /// Drain's levels as skill 2, one already there not again.
     #[test]
     fn a_skill_learned_is_told() {
+        #[derive(Clone)]
         struct Quiet;
         impl piney_events::Observer for Quiet {
             fn event(&mut self, _: piney_events::Frame, _: &piney_events::Event, _: &piney_events::View<'_>) {}

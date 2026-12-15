@@ -9,6 +9,7 @@
 use piney_data::save::{SaveData, offset};
 use piney_data::volume::Volume;
 
+use crate::SaveState;
 use crate::card::{MemoryCard, PortState};
 
 /// `ccSaveDataInfo`: 28 bytes, twelve in the index.
@@ -75,7 +76,7 @@ pub mod code {
 }
 
 /// `ccSaveDataInfo`: one slot of the index.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SaveDataInfo {
     /// +0x00: 0 empty, 1 used.
     pub status: i8,
@@ -142,12 +143,14 @@ pub fn check_right_info(index: &[u8; INDEX_SIZE]) -> bool {
 /// `ccSaveSys` (0x2b8 bytes). The game has one, built at boot, so `port`
 /// and `fileNum` carry the last card slot and file used (by the title
 /// screen's load too) into the desktop.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SaveSys {
     /// +0x000 `info[12]`: the index as `ReadSys` and `SaveSys` move it.
+    #[serde(with = "piney_data::keyed::array")]
     pub info: [u8; INDEX_SIZE],
     /// +0x150 `infoPrev[12]`: the previous volume's index, which CONVERT
     /// (`LoadInfoPrevReq`) reads and lists.
+    #[serde(with = "piney_data::keyed::array")]
     pub info_prev: [u8; INDEX_SIZE],
     /// +0x2a0: the card port, 0 or 1.
     pub port: i32,
@@ -308,9 +311,9 @@ impl SaveSys {
     }
 
     /// `MainProccess` (0x00171c20): one frame of the task.
-    pub fn main_proccess(&mut self, card: &mut dyn MemoryCard, save: &SaveData) {
+    pub fn main_proccess(&mut self, card: &mut dyn MemoryCard, state: &SaveState) {
         if self.gate(card) {
-            self.dispatch(card, save);
+            self.dispatch(card, state);
         }
     }
 
@@ -318,8 +321,10 @@ impl SaveSys {
     /// as [`SaveSys::main_proccess`], and the loads' steps. 6 asks "Load
     /// this data?" and 8 reads the slot into `save`; CONVERT's (volumes
     /// 2-4) read the previous volume's index (4), ask (7) and read its
-    /// slot (9).
-    pub fn main_proccess_load(&mut self, card: &mut dyn MemoryCard, save: &mut SaveData) {
+    /// slot (9). Not the game's: a load takes the rules' sidecar beside the
+    /// slot into `state` (if it is that save's; 0.1.13's no-cheese one is
+    /// migrated), CONVERT only what the rules that carry keep.
+    pub fn main_proccess_load(&mut self, card: &mut dyn MemoryCard, state: &mut SaveState) {
         if !self.gate(card) {
             return;
         }
@@ -333,14 +338,28 @@ impl SaveSys {
             7 => self.ask(LOAD_PREV_QUESTION),
             8 => {
                 let sum = self.record(self.file_index()).sum;
-                self.read_data(card, save, self.volume, sum);
+                if let Some(slot) = self.read_data(card, &mut state.save, self.volume, sum) {
+                    self.read_rules(card, state, self.volume, &slot);
+                }
             }
             9 => {
                 let sum = self.record_prev(self.file_index()).sum;
-                self.read_data(card, save, prev_volume(self.volume), sum);
+                let prev = prev_volume(self.volume);
+                if let Some(slot) = self.read_data(card, &mut state.save, prev, sum) {
+                    self.read_rules(card, state, prev, &slot);
+                    state.rules.carried();
+                }
             }
-            _ => self.dispatch(card, save),
+            _ => self.dispatch(card, state),
         }
+    }
+
+    /// Not the game's: the rules' states the sidecar beside slot `slot` of
+    /// volume `vol` keeps for its bytes, into `state` (none without one).
+    fn read_rules(&self, card: &mut dyn MemoryCard, state: &mut SaveState, vol: Volume, slot: &[u8]) {
+        let side = card.read_beside(self.port, self.file_index(), vol.number());
+        let read = side.and_then(|s| piney_rules::sidecar::read(&s, slot)).unwrap_or_default();
+        state.rules.loaded(read.states, read.no_cheese, &state.save);
     }
 
     /// proccess 6 and 7: the load's question up, the task idle.
@@ -405,15 +424,15 @@ impl SaveSys {
     }
 
     /// MainProccess's steps (jump table 0x0034cf50, by `proccess - 3`).
-    fn dispatch(&mut self, card: &mut dyn MemoryCard, save: &SaveData) {
+    fn dispatch(&mut self, card: &mut dyn MemoryCard, state: &SaveState) {
         match self.proccess {
             3 => {
                 if let Some(index) = self.read_index(card, self.volume) {
                     self.info = index;
                 }
             }
-            11 => self.check_slot(save),
-            12 | 13 => self.write(card, save),
+            11 => self.check_slot(&state.save),
+            12 | 13 => self.write(card, state),
             14 => {
                 self.proccess = 1;
                 self.result = if card.format(self.port) { 0x1022 } else { 0x2023 };
@@ -446,7 +465,14 @@ impl SaveSys {
     /// slot (Mutation's CONVERT) leaves the extension as it was. Not the
     /// game's: a save the port wrote before it ran `ccSaveData::Init` whole
     /// is repaired as it is copied in ([`SaveData::repair_port_save`]).
-    fn read_data(&mut self, card: &mut dyn MemoryCard, save: &mut SaveData, volume: Volume, want: u16) {
+    /// The slot's bytes read, when loaded.
+    fn read_data(
+        &mut self,
+        card: &mut dyn MemoryCard,
+        save: &mut SaveData,
+        volume: Volume,
+        want: u16,
+    ) -> Option<Vec<u8>> {
         self.proccess = 1;
         let file = self.file_index();
         let size = slot_size(volume);
@@ -454,7 +480,7 @@ impl SaveSys {
             Some(d) if d.len() >= size => d,
             _ => {
                 self.result = LOAD_READ_ERROR;
-                return;
+                return None;
             }
         };
         // Not the game's: an Infection slot written at the later volumes'
@@ -464,7 +490,7 @@ impl SaveSys {
         let full = piney_data::save::FULL;
         if sum_of(size) != want && !(size < full && data.len() >= full && sum_of(full) == want) {
             self.result = LOAD_BAD_SUM;
-            return;
+            return None;
         }
         let dst = save.record_mut();
         let kept = LOAD_KEPT.iter().chain(if size > piney_data::save::SIZE { &EXT_KEPT[..] } else { &[] });
@@ -476,6 +502,7 @@ impl SaveSys {
         dst[at..size].copy_from_slice(&data[at..size]);
         save.repair_port_save();
         self.result = load_done(self.volume);
+        Some(data)
     }
 
     /// `LoadSelectReq` (0x00171990): the save list (result 16 "Select data
@@ -537,7 +564,8 @@ impl SaveSys {
     /// proccess 12 and 13 (0x00173cf8): the slot's record from `saveData`,
     /// then `SaveSys` (the index) and `DataWrite` (the slot file). From
     /// Mutation on the slot and its sum take in the extension.
-    fn write(&mut self, card: &mut dyn MemoryCard, save: &SaveData) {
+    fn write(&mut self, card: &mut dyn MemoryCard, state: &SaveState) {
+        let save = &state.save;
         self.proccess = 1;
         self.result = if self.port == 0 { 0x1001a } else { 0x1001b };
         let slot = save.slot_bytes(self.volume);
@@ -561,6 +589,12 @@ impl SaveSys {
             if !card.write_index(self.port, &self.info) || !card.write_slot(self.port, self.file_index(), slot) {
                 0x201d
             } else {
+                // Not the game's: the rules' sidecar, or none when no rule
+                // keeps anything (docs/port/rules.md). The save stands
+                // whatever becomes of it.
+                let kept = state.rules.kept();
+                let side = (!kept.is_empty()).then(|| piney_rules::sidecar::write(&kept, slot));
+                let _ = card.write_beside(self.port, self.file_index(), side.as_deref());
                 piney_events::raise(piney_events::Event::Saved { slot: self.file_index() as u8 });
                 0x101c
             };
@@ -701,6 +735,10 @@ mod tests {
     /// first slot loads too.
     #[test]
     fn an_infection_slot_loads_at_either_size() {
+        // The save folder names are in the parts' tables: none without them (CI).
+        if ![Volume::Inf].into_iter().all(piney_data::store::has_tables) {
+            return;
+        }
         use piney_data::save::{FULL, SIZE};
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-tmp")
@@ -760,7 +798,7 @@ mod tests {
         let mut sys = SaveSys::new(volume);
         sys.info.copy_from_slice(&card.read_index(0, volume.number()).unwrap());
         (sys.file_num, sys.proccess, sys.result) = (file, 12, code::WORKING);
-        sys.main_proccess(&mut card, save);
+        sys.main_proccess(&mut card, &crate::SaveState::new(save.clone()));
         assert_eq!(sys.result, 0x101c, "{volume} saved");
     }
 
@@ -768,6 +806,11 @@ mod tests {
     /// slot.
     #[test]
     fn a_write_is_told() {
+        // The save folder names are in the parts' tables: none without them (CI).
+        if ![Volume::Mut].into_iter().all(piney_data::store::has_tables) {
+            return;
+        }
+        #[derive(Clone)]
         struct Quiet;
         impl piney_events::Observer for Quiet {
             fn event(&mut self, _: piney_events::Frame, _: &piney_events::Event, _: &piney_events::View<'_>) {}
@@ -783,7 +826,9 @@ mod tests {
 
     /// The title's task one frame at a time until it leaves `proccess`.
     fn run(sys: &mut SaveSys, card: &mut FilesCard, save: &mut SaveData) {
-        sys.main_proccess_load(card, save);
+        let mut state = crate::SaveState::new(save.clone());
+        sys.main_proccess_load(card, &mut state);
+        *save = state.save;
         assert_eq!(sys.proccess, 1);
     }
 
@@ -796,6 +841,10 @@ mod tests {
     /// names Infection.
     #[test]
     fn mutation_s_convert_reads_infection_s_saves() {
+        // The save folder names are in the parts' tables: none without them (CI).
+        if ![Volume::Inf, Volume::Mut].into_iter().all(piney_data::store::has_tables) {
+            return;
+        }
         use piney_data::save::{EXT, FULL, SIZE};
         let root = test_card("convert");
         let mut card = FilesCard::slot1(Volume::Mut, &root);
@@ -837,6 +886,10 @@ mod tests {
     /// 0x8d84-byte slot, its extension too; Quarantine's reads Outbreak's.
     #[test]
     fn later_converts_read_the_whole_slot() {
+        // The save folder names are in the parts' tables: none without them (CI).
+        if ![Volume::Mut, Volume::Out, Volume::Qua].into_iter().all(piney_data::store::has_tables) {
+            return;
+        }
         use piney_data::save::{EXT, FULL};
         for (volume, prev) in [(Volume::Out, Volume::Mut), (Volume::Qua, Volume::Out)] {
             assert_eq!(prev_volume(volume), prev);

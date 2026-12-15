@@ -6,8 +6,8 @@
 //! Kite, the towns' merchants and walking PCs and every `CMP_trall` skeleton
 //! share it.
 
+use piney_data::keyed::Keyed;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::Mat4;
@@ -43,17 +43,17 @@ pub fn weapon_of(
 
 /// A model hung on a clump node: `ccObj::SetModel(model)` on the node,
 /// the model from `file` (the body's own file or another, a weapon's).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Attached {
     pub node: u32,
-    pub file: Rc<SceneFile>,
+    pub file: Keyed<SceneFile>,
     pub model: u32,
 }
 
 /// A character's clump and what is hung on it.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Body {
-    pub file: Rc<SceneFile>,
+    pub file: Keyed<SceneFile>,
     /// The clump's node objects, by slot (`ccClump`'s node table: skin and
     /// bone meshes index it).
     pub nodes: Vec<u32>,
@@ -89,7 +89,7 @@ impl Body {
     /// the object it stands for, as `ccMatchIndex` (0x00101ad0) follows
     /// them (a file whose first clump of the name is an animation's - the
     /// Grunties' - poses and draws the model's objects through it).
-    pub fn of(file: Rc<SceneFile>, clump: &str) -> Result<Body> {
+    pub fn of(file: Keyed<SceneFile>, clump: &str) -> Result<Body> {
         let c = file.ccs.find_object(clump).ok_or_else(|| Error::NotFound(clump.into()))?;
         let ext = &file.scene.ext;
         let resolve = |mut o: u32| {
@@ -138,7 +138,7 @@ impl Body {
 
     /// `ccObj::SetModel` of `model` from `file` on the node `node`: true
     /// when both exist.
-    pub fn attach(&mut self, node: &str, file: Rc<SceneFile>, model: &str) -> bool {
+    pub fn attach(&mut self, node: &str, file: Keyed<SceneFile>, model: &str) -> bool {
         let (Some(n), Some(m)) = (self.node(node), file.ccs.find_object(model)) else { return false };
         self.attached.retain(|a| a.node != n);
         self.attached.push(Attached { node: n, file, model: m });

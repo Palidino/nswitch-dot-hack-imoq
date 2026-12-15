@@ -12,7 +12,7 @@ use piney_desktop::eef;
 use crate::spr::{Obj, Packet, Spr};
 
 /// `ccDfComp`'s state (0x2c bytes).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DfComp {
     /// +0x04 the frames left, +0x0c the total (90).
     count: i32,
@@ -107,6 +107,10 @@ mod tests {
     /// last 10; the halves sliding in and parting as the scale grows.
     #[test]
     fn its_frames() {
+        if !piney_data::volume::Volume::ALL.into_iter().all(piney_data::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         let mut d = DfComp::new(1, 7, -1);
         let mut drawn = Vec::new();
         let mut frames = 0;

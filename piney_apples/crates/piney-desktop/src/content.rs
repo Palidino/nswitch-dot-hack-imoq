@@ -4,9 +4,94 @@
 //! `piney_data::tables::mail`), their text as the Shift-JIS the desktop
 //! draws.
 
+use piney_data::keyed::{Disc, Keyed, Source};
 use piney_data::tables::sjis::encode;
 use piney_data::tables::{desktop, mail as mails};
 use piney_data::volume::Volume;
+
+/// One of the overlay's tables as it loads it: disc data, never changed
+/// after, so a state writes its key (the volume; for the mails, Parody
+/// Mode too) and a load builds it again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rows<T>(pub Vec<T>);
+
+impl<T> std::ops::Deref for Rows<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+macro_rules! rows_of_volume {
+    ($($t:ty => $of:ident),*) => {$(
+        impl Disc for Rows<$t> {
+            type Key = Volume;
+
+            fn build(v: &Volume, _: &Source<'_>) -> piney_data::Result<Self> {
+                Ok(Rows($of(*v)))
+            }
+        }
+    )*};
+}
+rows_of_volume!(WallData => walls, WaveData => waves, StrData => streams, HtmlData => news);
+
+/// The volume's table `of` makes, keyed.
+pub fn rows<T>(v: Volume, of: fn(Volume) -> Vec<T>) -> Keyed<Rows<T>>
+where
+    Rows<T>: Disc<Key = Volume>,
+{
+    Keyed::with(v, Rows(of(v)))
+}
+
+/// The mailer's table as the overlay loads it: the volume's mails (Parody
+/// Mode's or not). The rules' mails are the port's slots' ([`port_mail`]).
+pub fn mail_table(v: Volume, parody: bool) -> Vec<Mail> {
+    (0..mail_count(v)).map(|i| mail(v, i, parody)).collect()
+}
+
+/// A slot past the table that no rule's mail holds: nothing to show.
+pub static NO_MAIL: Mail = Mail {
+    no: -1,
+    re_flg: 0,
+    mail_flg: 0,
+    title: Vec::new(),
+    from: Vec::new(),
+    from_no: 0,
+    lines: Vec::new(),
+    one_res: None,
+    two_res: None,
+};
+
+/// Not the game's: a rule's mail in slot `n` as the table holds a mail
+/// (docs/port/rules.md); with replies it waits for an answer.
+pub fn port_mail(n: u16, m: &piney_rules::MailText) -> Mail {
+    let reply = |r: &piney_rules::Reply| ReMail {
+        mail_flg: 0,
+        title: encode(&r.title),
+        from: encode(&r.from),
+        lines: r.lines.iter().map(|l| encode(l)).collect(),
+    };
+    Mail {
+        no: i32::from(n),
+        re_flg: i32::from(!m.replies.is_empty()),
+        mail_flg: 0,
+        title: encode(&m.title),
+        from: encode(&m.from),
+        from_no: m.photo,
+        lines: m.lines.iter().map(|l| encode(l)).collect(),
+        one_res: m.replies.first().map(reply),
+        two_res: m.replies.get(1).map(reply),
+    }
+}
+
+impl Disc for Rows<Mail> {
+    type Key = (Volume, bool);
+
+    fn build(&(v, parody): &(Volume, bool), _: &Source<'_>) -> piney_data::Result<Self> {
+        Ok(Rows(mail_table(v, parody)))
+    }
+}
 
 fn text(s: Option<&str>) -> Vec<u8> {
     s.map(encode).unwrap_or_default()
@@ -19,7 +104,7 @@ fn two(c: Option<&[&str]>) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// `WallData` (0x18 bytes).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WallData {
     pub title: Vec<u8>,
     /// +0x04 `No`.
@@ -61,7 +146,7 @@ pub fn wall(v: Volume, i: usize) -> WallData {
 }
 
 /// `WaveData` (0x18 bytes): one piece of background music.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WaveData {
     pub title: Vec<u8>,
     pub category: i32,
@@ -94,7 +179,7 @@ pub fn waves(v: Volume) -> Vec<WaveData> {
 }
 
 /// `StrData` (0xc bytes): one movie.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StrData {
     pub name: Vec<u8>,
     /// Two lines, NUL-separated.
@@ -123,7 +208,7 @@ pub fn stream_volume(i: usize) -> i32 {
 }
 
 /// `HtmlData` (0x1c bytes): one news headline and its page.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HtmlData {
     pub no: i32,
     pub flg: i32,
@@ -153,7 +238,7 @@ pub fn news(v: Volume) -> Vec<HtmlData> {
 }
 
 /// `ccReMailData` (0x14 bytes).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReMail {
     pub mail_flg: i32,
     pub title: Vec<u8>,
@@ -163,7 +248,7 @@ pub struct ReMail {
 }
 
 /// `ccMailData` (0x48 bytes).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Mail {
     pub no: i32,
     pub re_flg: i32,

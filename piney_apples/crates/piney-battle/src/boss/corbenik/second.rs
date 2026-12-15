@@ -73,7 +73,7 @@ pub mod act {
 
 /// `BODYELEMENT_T` (0x180 bytes): an element thrown at the target
 /// (`m_elementTbl`) or a body press's image (`m_aiElements`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Element {
     pub pos: V4,
     pub sp: V4,
@@ -94,7 +94,7 @@ pub struct Element {
 
 /// `RDINFO_T` (+0xfa5c0): the random drive's point, way, speed, after-image
 /// count and step.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RdInfo {
     pub point: V4,
     pub dir: F,
@@ -104,14 +104,14 @@ pub struct RdInfo {
 }
 
 /// `ccBoss08Root` (0x29360): a root, `bossTbl` row 8 on its own character.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Root {
     /// `m_quakeTime`: frames of the master's quake left.
     pub quake_time: i32,
 }
 
 /// `ccBoss08_b`'s own members (offsets as Quarantine's code has them).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Second {
     pub root_me: [usize; ROOTS],
     /// Scratch for [`main`]'s span: the roots out of their characters.
@@ -978,12 +978,11 @@ fn entry_element(b: &BossBase, x: &mut Second, cx: &mut Cx) {
 fn draw_elements(b: &mut BossBase, x: &mut Second, cx: &mut Cx) -> bool {
     let mut any = false;
     let tp = w2p(cx, b.target_pos);
-    for k in 0..ELEMENTS {
-        if x.elements[k].state == 0 {
+    for e in x.elements.iter_mut().take(ELEMENTS) {
+        if e.state == 0 {
             continue;
         }
         any = true;
-        let e = &mut x.elements[k];
         let d = [NEG_HALF_PI, 0, get_dirc(w2p(cx, e.sp), tp), 0];
         let (pos, alpha) = (e.pos, e.alpha);
         super::pictures::element(cx, pos, d, alpha);
@@ -1003,7 +1002,7 @@ fn draw_elements(b: &mut BossBase, x: &mut Second, cx: &mut Cx) -> bool {
                     b.effect_at(cx, EffKind::AutoSamonRingOf { n: 195, param }, tpos, [rx, 0, rz, 0]);
                     cx.out(Out::SeNote { se: 171, note: 60 });
                 }
-                x.elements[k].alpha = f;
+                e.alpha = f;
             }
             2 => {
                 let mut f = ee::sub(ONE, ee::div(crate::boss::dist(cx, tp, cur), 0x447a_0000));
@@ -1015,14 +1014,12 @@ fn draw_elements(b: &mut BossBase, x: &mut Second, cx: &mut Cx) -> bool {
             }
             _ => {}
         }
-        let e = &mut x.elements[k];
         let n = e.count;
         e.count += 1;
         if n & 3 == 0 {
             let pos = e.pos;
             cx.out(Pic::ElementSmoke { pos, vec: e.vec });
         }
-        let e = &mut x.elements[k];
         e.pos = p2w(cx, geom::vadd(cur, e.vec));
     }
     any

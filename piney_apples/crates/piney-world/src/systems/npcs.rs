@@ -7,7 +7,6 @@
 //! The class is the row's `entry.func` ([`Npc`]); what each asks of the
 //! game goes out in list order as [`NpcEvent`]s.
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
@@ -55,7 +54,7 @@ pub struct NpcCtx<'a> {
 
 /// One NPC: the class `npcTbl[row].entry.func` made (`ccEntryRtownMerchant`,
 /// `ccEntryRtownPC`, `ccEntryDog`, `ccEntryChibiGuso`).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Npc {
     Merchant(Box<Merchant>),
     Pc(Box<RtownPc>),
@@ -65,7 +64,7 @@ pub enum Npc {
 
 /// What an NPC's frame asked of the game, by class; a grown Grunty's line
 /// (`pgChatTbl`) as its text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum NpcEvent {
     Merchant(SysopEvent),
     Pc(PcEvent),
@@ -169,11 +168,11 @@ impl Npc {
 
 /// The list, with what its classes share: the walking PCs' state
 /// (`rtownnpc.cpp`'s globals) and the Grunties' tables.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Npcs {
     list: Vec<Npc>,
     pcs: Option<TownPcs>,
-    grunty_tables: Option<Rc<grunty::Tables>>,
+    grunty_tables: Option<piney_data::keyed::Keyed<grunty::Tables>>,
     /// What the list's tasks asked since the last take, by NPC, in order.
     events: Vec<(i32, NpcEvent)>,
 }
@@ -238,7 +237,7 @@ impl Npcs {
         }
     }
 
-    pub fn set_grunty_tables(&mut self, t: Rc<grunty::Tables>) {
+    pub fn set_grunty_tables(&mut self, t: piney_data::keyed::Keyed<grunty::Tables>) {
         self.grunty_tables = Some(t);
     }
 

@@ -6,7 +6,7 @@
 use crate::volume::Volume;
 
 /// A prize: the item's category and id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RacePrize {
     pub id: i16,
     pub cat: i8,
@@ -19,7 +19,7 @@ impl crate::store::Load for RacePrize {
 }
 
 /// The `race` group's values for a volume, from the build.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Race {
     /// Kite's start by server (MUT 0x006d80e0).
     pub kite_pos: &'static [[f32; 4]],

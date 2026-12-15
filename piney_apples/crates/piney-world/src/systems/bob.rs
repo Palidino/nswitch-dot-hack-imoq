@@ -16,8 +16,9 @@ pub struct BobDef {
 }
 
 /// The bob (+0x1d8, the z of +0x1d0) and its way (+0x1c4: 1 rising).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Bob {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static BobDef,
     pub z: F,
     pub rising: bool,
@@ -41,7 +42,7 @@ impl MapSystem for Bob {
         if hook != Hook::Draw {
             return;
         }
-        let r = cx.core.field_rand.as_mut().map_or(0, |rng| ee::from_int(rng.below(self.def.rand) as i32));
+        let r = ee::from_int(cx.carried.field_rand.below(self.def.rand) as i32);
         if self.rising {
             self.z = ee::add(self.z, r);
             if !ee::le(self.z, self.def.top) {

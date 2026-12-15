@@ -26,7 +26,7 @@ pub(crate) const PI: F = 0x4049_0fdb;
 pub(crate) const TWO_PI: F = 0x40c9_0fdb;
 
 /// The drawn elements' tables (gcmn), names read from the executable.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DrawTables {
     /// `ccRockElement`'s clumps (0x005ed6b0), `ccIceElement`'s
     /// (0x005ed6c0).
@@ -62,7 +62,7 @@ impl DrawTables {
 }
 
 /// A `ccAnm` an element owns: its object and playback.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnmObj {
     pub obj: ObjRef,
     pub play: Play,
@@ -188,7 +188,7 @@ fn turn(a: F, d: F) -> F {
 }
 
 /// What a drawn element draws.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DrawKind {
     /// +0x190 `m_anmFire`, +0x194 `m_cmpKasa`, +0x198 `m_kasaRot`, +0x19c
     /// `m_syncSW` (1), +0x1a0 `m_count`.
@@ -284,7 +284,7 @@ pub enum DrawKind {
 }
 
 /// A `ccDrawElement` (0x190 bytes and its class's own).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DrawElm {
     pub base: Base,
     pub kind: DrawKind,
@@ -313,8 +313,8 @@ impl DrawElm {
     /// `new ccDarkElement` (0x004fa5b0): its heading three ccRandF(pi).
     pub fn dark(cx: &mut Cx) -> DrawElm {
         let mut base = Base::default();
-        for k in 0..3 {
-            base.anim.dirc[k] = thunder::rand_f(cx, PI);
+        for d in base.anim.dirc.iter_mut().take(3) {
+            *d = thunder::rand_f(cx, PI);
         }
         DrawElm { base, kind: DrawKind::Dark { cmp: particle_clump(cx, "CMP_x604") } }
     }
@@ -588,8 +588,8 @@ impl DrawElm {
             }
             DrawKind::Dark { cmp } => {
                 draw_clump(cx, *cmp, vu0::pos_rot_zyx_scale(a.pos, a.dirc, a.scale), a.transparency, true);
-                for k in 1..3 {
-                    self.base.anim.dirc[k] = turn(self.base.anim.dirc[k], 0x3e56_7750);
+                for d in self.base.anim.dirc.iter_mut().take(3).skip(1) {
+                    *d = turn(*d, 0x3e56_7750);
                 }
             }
             DrawKind::Ice { cmp } => {
@@ -656,9 +656,7 @@ impl DrawElm {
                         *scale_spd = 0;
                         b.status[1] += 1;
                     }
-                    for k in 0..3 {
-                        b.anim.scale[k] = v;
-                    }
+                    b.anim.scale[..3].fill(v);
                 }
                 if !ee::eq(0, *fade_spd) {
                     let mut t = ee::add(b.anim.transparency, *fade_spd);

@@ -10,13 +10,14 @@
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
+use piney_data::keyed::KeyedSync;
 use piney_data::volume::Volume;
 use piney_desktop::anm::Ctx;
 use piney_desktop::assets::SceneFile;
 use piney_desktop::kanji::Fonts;
 use piney_desktop::message::WindowTexture;
 use piney_desktop::view::LayerView;
-use piney_draw::{Rgba, TexRef, Upload, UploadFormat};
+use piney_draw::{Colours, TexRef, Upload, UploadFormat};
 
 use super::sprite::{FLIP, Out, Place, Spr, Text};
 use super::{FONT_LAYER, LABEL_COLOUR, MAP_LAYER, colour, pulse};
@@ -40,7 +41,7 @@ pub const SIDE: usize = 200;
 /// portal (`mcHead`, +0x20) or a gimmick (`gimHead`, +0x2c): its
 /// `entParam` id (+0x124), floor (+0x130), block (+0x134), position
 /// (+0x100) and `param[2]` (+0x150).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Ent {
     pub id: i32,
     pub floor: i32,
@@ -67,7 +68,7 @@ pub struct Input<'a> {
 
 /// What a room is to the map (`minimap[f][i]` and what `MakeMiniMap`
 /// reads).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Room {
     /// `animIdx[f][i].info` set: the room exists.
     pub made: bool,
@@ -81,7 +82,7 @@ pub struct Room {
 }
 
 /// A floor as the map reads it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Floor {
     pub rooms: Vec<Room>,
     /// `UpRoom[f]`, `DownRoom[f]` (15 none) and `startpos[0][f]`,
@@ -92,7 +93,7 @@ pub struct Floor {
 }
 
 /// `DUNGEON`'s map.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DungeonMap {
     pub spr: [Spr; 4],
     /// A lake (`DUNGEON.type` 8 or 9): its map shows the lake's own
@@ -105,13 +106,13 @@ pub struct DungeonMap {
     pub map_hide: i32,
     /// `TEX_xdsmap02` as painted, and its palette.
     pub pixels: Vec<u8>,
-    pub clut: Vec<Rgba>,
+    pub clut: KeyedSync<Colours>,
     pub labels: Vec<Vec<u8>>,
     places: Vec<Place>,
 }
 
 /// What a frame of `DrawMap` asks of the rest of the game.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Drawn {
     pub outs: Vec<Out>,
     /// `ccMenu.mapStatus = 1`.
@@ -182,7 +183,7 @@ impl DungeonMap {
         let t2 = find("TEX_xdsmap02")?;
         let mut pixels = t2.levels.first().map(|l| l.pixels.clone()).unwrap_or_default();
         pixels.resize(256 * 256, 0);
-        let clut = cluts.get(&t2.clut).map(|c| c.colours.iter().map(|&c| Rgba(c)).collect()).unwrap_or_default();
+        let clut = Colours::keyed(file.file_key(), t2.clut, &cluts);
         let back = TexRef::Ccs { file: file.stem.clone(), texture: t1.object, clut: t1.clut };
         let arrow = WindowTexture::read_named(archive, "xallow0", "TEX_xallow0", None)
             .ok_or_else(|| piney_data::Error::NotFound("xallow0::TEX_xallow0".into()))?;
@@ -313,7 +314,7 @@ impl DungeonMap {
     }
 
     /// `DUNGEON::DrawMap` on floor `f` for one frame, its pulse `r`
-    /// (`r$8238`, `scroll_statics::DUNGEON_PULSE`).
+    /// (`r$8238`, `Pulses::dungeon`).
     pub fn draw(&mut self, f: usize, inp: &Input, r: &mut F) -> Drawn {
         let mut d = Drawn::default();
         if inp.mode == 1 || inp.special_room != -1 {
@@ -461,7 +462,7 @@ impl DungeonMap {
             height: 256,
             format: UploadFormat::Psmt8,
             pixels: self.pixels.clone(),
-            clut: self.clut.clone(),
+            clut: Some(self.clut.clone()),
         }
     }
 
@@ -522,28 +523,33 @@ pub fn floors_of(area: &crate::dungeon::DungeonArea, edit: Option<&piney_data::d
 /// painted and deleted (false: not done); with none left, the room under
 /// the player built again (true: done). Each `SetRoom`'s `SetDoor` opens
 /// the doors only when `clear(f, i)` (`ccCheckActiveObject`): in a fight
-/// the room is built again with them shut.
-pub fn show_map_step(area: &mut crate::dungeon::DungeonArea, player: V4, clear: &dyn Fn(i32, i32) -> bool) -> bool {
+/// the room is built again with them shut. Each draws from `fieldrand`.
+pub fn show_map_step(
+    area: &mut crate::dungeon::DungeonArea,
+    player: V4,
+    clear: &dyn Fn(i32, i32) -> bool,
+    rng: &mut piney_data::dungeon::Rng,
+) -> bool {
     let f = area.level;
     let here = area.here(player);
-    area.delete_room();
+    area.delete_room(rng);
     let Some(mut map) = area.map.take() else { return true };
-    let set_room = |area: &mut crate::dungeon::DungeonArea, i: usize| {
-        area.set_room_with(f, i, clear(f as i32, i as i32));
+    let set_room = |area: &mut crate::dungeon::DungeonArea, i: usize, rng: &mut piney_data::dungeon::Rng| {
+        area.set_room_with(f, i, clear(f as i32, i as i32), rng);
     };
     let done = match map.unseen(f) {
         Some(i) => {
-            set_room(area, i);
+            set_room(area, i, rng);
             map.make_mini_map(&mut area.core.hits, f, i);
             map.paint(f, false);
-            area.delete_room();
+            area.delete_room(rng);
             false
         }
         None => {
             // A cell with no room (15) is never under the player; there the
             // game's SetRoom(level, 15) would read past its tables (worklog 302).
             if let Some(h) = here {
-                set_room(area, h);
+                set_room(area, h, rng);
             }
             true
         }

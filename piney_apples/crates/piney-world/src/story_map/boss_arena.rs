@@ -7,8 +7,8 @@
 //! models. The collision is the floor model's Hit chunk, with no height map
 //! (docs/engine/evarea.md).
 
+use piney_data::keyed::Keyed;
 use std::borrow::Cow;
-use std::rc::Rc;
 
 use glam::Mat4;
 use piney_data::classes::StoryMapGameClass;
@@ -107,7 +107,7 @@ static SKY: SkyDef = SkyDef {
 static SCROLLS: ScrollsDef = ScrollsDef {
     steps: &[0x3ac4_9ba6],
     wrap: Wrap::Less,
-    carry: Some(crate::systems::scrolls::Carry::Statics(crate::town::scroll_statics::ARENA_BG)),
+    home: Some(crate::systems::scrolls::Home::Exe(piney_desktop::ExeScroll::ArenaBg)),
     first: None,
     mats: &[MatScroll::v("MAT_se1_5clo1", 0).before()],
     turns: None,
@@ -225,7 +225,7 @@ pub static ARENA_8: StoryMapDef = StoryMapDef {
 
 /// `EVENTAREAB0`'s own: `modelArray[5]` on refLayer, or objLayer while
 /// `layerSw` (+0x2b4) is set (`SwitchLayer`, gcmn 0x004095b0).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Reflection {
     pub layer_sw: bool,
 }
@@ -256,7 +256,7 @@ impl MapSystem for Reflection {
 
 /// `EVENTAREAB0`'s own: `modelArray[6..8]` bob, each by `sw[k]` (+0x29c, 0
 /// rising): up by `fieldrand(5)` until past 50, down until under -50.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Bobbing {
     pub sw: [i32; 3],
 }
@@ -279,7 +279,7 @@ impl MapSystem for Bobbing {
         }
         let Some(models) = others.get_mut::<StaticModels>() else { return };
         for (k, sw) in self.sw.iter_mut().enumerate() {
-            let r = cx.core.field_rand.as_mut().map_or(0, |rng| ee::from_int(rng.below(5) as i32));
+            let r = ee::from_int(cx.carried.field_rand.below(5) as i32);
             let Some(m) = models.model_mut(BOBBING + k) else { continue };
             let z = &mut m.pos[2];
             if *sw == 0 {
@@ -303,9 +303,9 @@ impl MapSystem for Bobbing {
 /// its floor `CMP_se4_8f01` (+0x2b0) on floorLayer while +0x2bc holds
 /// (Corbenik's lasers switch it: QUA gcmn 0x0030aa40), and the file's hits
 /// for the collision.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct LastStage {
-    pub file: Rc<SceneFile>,
+    pub file: Keyed<SceneFile>,
     pub anm: piney_desktop::anm::Anm,
     pub clump: Vec<u32>,
     pub clump_on: bool,
@@ -316,14 +316,14 @@ pub struct LastStage {
 
 impl LastStage {
     pub fn new(_: &'static (), cx: &mut BuildCx) -> Result<LastStage> {
-        let file = Rc::new(SceneFile::read(cx.archive, LAST_STAGE)?);
+        let file = SceneFile::read(cx.archive, LAST_STAGE)?;
         let mut anm = piney_desktop::anm::Anm::new();
         anm.set(&file, "ANM_se4_8bac1a");
         if file.ccs.find_object("CMP_se4_8f01").is_none() {
             return Err(Error::NotFound(format!("{LAST_STAGE}: CMP_se4_8f01")));
         }
         let clump = clump_models(&file, "CMP_se4_8f01");
-        let hit_models = HitModel::read(cx.volume, &file.ccs)?;
+        let hit_models = HitModel::read(cx.volume, &file)?;
         Ok(LastStage { file, anm, clump, clump_on: true, hit_models, posed: Vec::new() })
     }
 }
@@ -377,12 +377,11 @@ impl LastStage {
 mod tests {
     use super::*;
     use crate::ee::ONE;
-    use crate::story_map::StoryArea;
     use crate::story_map::tests::made;
+    use crate::systems::Drawn;
     use crate::systems::MapView;
     use crate::systems::fireflies::Fireflies2;
     use crate::systems::scrolls::Scrolls;
-    use crate::systems::{Carried, Drawn};
 
     /// Skeith's arena: the stage's models, the floor's collision, the
     /// start at the centre, the lights.
@@ -401,7 +400,7 @@ mod tests {
         assert_eq!(a.systems().get::<Fireflies2>().unwrap().fireflies.len(), FIREFLIES);
     }
 
-    fn kinds(a: &mut StoryArea) -> Vec<Kind> {
+    fn kinds(a: &mut crate::story_map::tests::Made) -> Vec<Kind> {
         let cams = crate::camera::CamList::default();
         let v = MapView { player: [0, 0, 0, ONE], ..MapView::new(&cams, &crate::systems::NO_SCREEN) };
         a.step(&v, true, None);
@@ -430,14 +429,10 @@ mod tests {
     fn the_arenas_scroll_is_the_executables() {
         let Some(archive) = crate::town::tests::archive() else { return };
         let mut a = made(&archive, Volume::Inf, &ARENA_1, 1, 0);
-        let mut s = [0; piney_desktop::SCROLL_STATICS];
-        s[crate::town::scroll_statics::ARENA_BG] = 0x3e80_0000;
-        a.take(&Carried { statics: &s, move_tex: None, field: None });
-        assert_eq!(a.systems().get::<Scrolls>().unwrap().v[0], 0x3e80_0000);
+        a.state.main.statics.arena_bg = 0x3e80_0000;
         let cams = crate::camera::CamList::default();
         a.step(&MapView::new(&cams, &crate::systems::NO_SCREEN), true, None);
-        let mut out = [0; piney_desktop::SCROLL_STATICS];
-        a.put(&mut out, &mut [[0; 2]; piney_desktop::MOVE_TEX_ROWS]);
-        assert_eq!(out[crate::town::scroll_statics::ARENA_BG], ee::add(0x3e80_0000, 0x3ac4_9ba6));
+        assert_eq!(a.state.main.statics.arena_bg, ee::add(0x3e80_0000, 0x3ac4_9ba6));
+        assert_eq!(a.systems().get::<Scrolls>().unwrap().v[0], a.state.main.statics.arena_bg);
     }
 }

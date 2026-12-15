@@ -7,8 +7,6 @@
 //! no time, so the card mostly shows those 47 (`--dvd`, [`crate::dvd`]). The
 //! card's layout is in docs/engine/field-walk.md.
 
-use std::rc::Rc;
-
 use piney_data::archive::Archive;
 use piney_data::tables::kanji;
 use piney_data::tables::loaddisp;
@@ -41,7 +39,7 @@ const ANM_LAYER: i16 = 0;
 const CARD_LAYER: i16 = 253;
 
 /// `ccLoadDisp +0x170`: which card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// 0: the town's card.
     Town,
@@ -67,7 +65,7 @@ pub fn kind(scene: &Scene, no_field: bool, stream: bool) -> Option<Kind> {
 }
 
 /// A line of the card: text at (x, y) in a colour of `ccSpriteColorTable`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Line {
     text: Vec<u8>,
     x: f32,
@@ -76,6 +74,7 @@ struct Line {
 }
 
 /// The loading display while it is up.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct LoadDisp {
     kind: Kind,
     /// +0x178: the card's alpha.
@@ -99,7 +98,7 @@ impl LoadDisp {
         let fonts = piney_desktop::assets::read_fonts(volume, archive).ok();
         let anm = SceneFile::read(archive, LOAD_FILE).ok().map(|f| {
             let mut a = Anm::new();
-            a.set(&Rc::new(f), LOAD_ANM);
+            a.set(&f, LOAD_ANM);
             a
         });
         let title =
@@ -110,7 +109,7 @@ impl LoadDisp {
         let metrics = match &fonts {
             Some(f) => f,
             None => {
-                bare = Fonts::of(volume, Vec::new());
+                bare = Fonts::bare(volume);
                 &bare
             }
         };
@@ -246,7 +245,7 @@ mod tests {
     use super::*;
 
     fn scene(area: i32, area_prev: i32) -> Scene {
-        let mut s = Scene::init();
+        let mut s = Scene::init(piney_data::volume::Volume::Inf);
         s.area = area;
         s.area_prev = area_prev;
         s.field = 14;

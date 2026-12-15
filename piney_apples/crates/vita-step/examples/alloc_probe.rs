@@ -206,6 +206,7 @@ fn main() {
     piney_data::archive::NOTE_INFLATED.store(true, Relaxed);
     let mut session = Session::at_story_event(disc.clone(), archive, None, story).unwrap_or_else(|e| panic!("{e}"));
     let audio = piney_audio::Audio::headless(&disc).unwrap_or_else(|e| panic!("audio: {e}"));
+    audio.set_streamed(true);
     let pads: Vec<Raw> = std::fs::read_to_string(&pads_file)
         .expect("pads")
         .lines()

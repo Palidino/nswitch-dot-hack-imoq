@@ -81,3 +81,12 @@ README.md is the public overview; docs/switch.md how it fits together.
   the 2D projection's glTranslatef and gl_models' / gl_shadows' `u_pixel`).
   gl_procs.rs regenerated for glTranslatef. Vita master synced at cc0545ae
   (ad6cc1c3 is the wide menus taken before it was committed).
+- 2026-12-15: the Vita's (then uncommitted) merge of piney_apples upstream
+  `992f891` (0.1.14: save states, rewind, fast forward, carry between
+  scenes, `Keyed` disc data), taken by copying its tracked piney_apples
+  files over ours (ours matched vita cc0545ae but for Cargo.lock) and
+  removing the three it deleted. As on the Vita, save states, rewind and
+  fast forward stay `window`-only (not on the Switch); switch-step's
+  `sound::load` calls `set_streamed(true)` (BGM and movie sound read as
+  they play). Cargo.lock: the Vita's plus libc 0.2.191 and switch-step.
+  Built; not yet run on the console.

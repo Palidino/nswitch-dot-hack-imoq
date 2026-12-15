@@ -26,7 +26,7 @@ pub(super) fn field_with_mia_and_elk() -> Option<Session> {
         for at in [offset::PARTY_MEMBER_FLAG, offset::PARTY_MEMBER_CALL] {
             save.set_i32(at, save.i32(at) | 1 << MIA | 1 << ELK);
         }
-        let mut scene = piney_world::area::Scene::log_in(save);
+        let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), save);
         scene.change_scene(1, scene.town, 14, -1, -1, -1, save);
         let wm = crate::area::story_world_man(&mut Iso::open(&iso).unwrap(), 14, false).ok();
         let spcs = Some(crate::start::party_of(&[MIA, ELK]));
@@ -40,7 +40,7 @@ pub(super) fn field_with_mia_and_elk() -> Option<Session> {
         {
             // The fights below as they go from the game's rand() at 1,
             // whatever the set-up drew before.
-            a.world_mut().set_rand(1);
+            a.world_mut().state_mut().main.gens.rand = piney_data::rand::Rand(1);
             return Some(s);
         }
         step(&mut s, 1);
@@ -215,7 +215,7 @@ fn the_fallen_keep_no_condition_marker() {
         .find_map(|seed| {
             let mut s = field_with_mia_and_elk()?;
             if seed > 0 {
-                area(&mut s).world_mut().set_rand(seed);
+                area(&mut s).world_mut().state_mut().main.gens.rand = piney_data::rand::Rand(seed);
             }
             let by = felled_beside_a_mimic(&mut s, mia);
             bys.push(by);

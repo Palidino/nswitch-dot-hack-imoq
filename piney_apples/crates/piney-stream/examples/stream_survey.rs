@@ -24,7 +24,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut iso = Iso::open(&iso_path)?;
     let pad = Pad::default();
     for num in 0..table::count(iso.volume()?) {
-        let mut s = match Stream::with_options(&mut iso, num, opts) {
+        let mut rand = piney_data::rand::Rand::default();
+        let mut s = match Stream::with_options(&mut iso, num, opts, &mut rand) {
             Ok(s) => s,
             Err(e) => {
                 println!("{num:3} -: {e}");
@@ -37,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut frames = Vec::new();
         let mut last = 0;
         while !s.done() && steps < 100_000 {
-            let f = s.step(&pad);
+            let f = s.step(&pad, &mut rand);
             steps += 1;
             max_cmds = max_cmds.max(f.cmds.len());
             if s.frame() == 0 && last != 0 {
@@ -46,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             last = s.frame();
             for r in s.take_requests() {
                 match r {
-                    Request::Pcm(v) => samples += v.len() / 2,
+                    Request::Pcm(v) => samples += v.samples().len() / 2,
                     Request::Effect { param, .. } => *other.entry(format!("effect {param}")).or_default() += 1,
                     r => *other.entry(format!("{r:?}")).or_default() += 1,
                 }

@@ -17,6 +17,7 @@ use piney_desktop::{InitText, SaveState};
 use piney_draw::Frame;
 use piney_event::vm::Vm;
 use piney_input::Pad;
+use piney_world::carry::Carry;
 use piney_world::{Arrival, World};
 
 use crate::area::AreaMode;
@@ -32,11 +33,12 @@ mod request {
     pub const TITLE: i32 = 2;
     pub const DESKTOP: i32 = 3;
     pub const TOPPAGE: i32 = 4;
-    pub const NEW_GAME: i32 = 5;
-    pub const GAME_CTRL: i32 = 6;
+    pub const NEW_GAME: i32 = piney_world::area::NEW_GAME_MODE;
+    pub const GAME_CTRL: i32 = piney_world::area::GAME_CTRL_MODE;
 }
 
 /// The title, with the save and event task it will hand on.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Title {
     demo: Demo,
     state: SaveState,
@@ -47,6 +49,7 @@ struct Title {
     stream: Option<StreamPlayer>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Stage {
     Title(Box<Title>),
     Desktop(Box<DesktopMode>),
@@ -77,16 +80,11 @@ pub struct Session {
     /// Where the title's Load left `ccSaveSys` (`port`, `fileNum`): the
     /// card the field's Recorder starts on.
     card_position: (i32, i32),
-    /// `ccGame`'s scene in The World, and `WORLD_MAN`'s area (the words'
-    /// field and dungeons).
-    scene: piney_world::area::Scene,
-    world_man: Option<piney_world::area::WorldMan>,
-    /// The dungeon the party is in, between its rooms' scenes (or area
-    /// 15's story map, between its blocks'): what `WORLD_MAN` keeps.
-    dungeon: Option<piney_world::story_map::Kept>,
-    /// The last scene's area file and what the game wrote into its dummies
-    /// (`ccFileExistCheck`: kept by a scene whose list holds it again).
-    kept_file: Option<(String, Vec<(String, piney_world::ee::V4)>)>,
+    /// What outlives a scene ([`Carry`]: `ccGame`'s scene, `WORLD_MAN`
+    /// with the area it keeps, the resident area file, the party,
+    /// `StartPos`, `gtHackFlag`, the blur statics) between The World's
+    /// scenes; the World holds it while one runs.
+    carry: Carry,
     /// A change of scene asked for in The World, and the frames of
     /// `ccSetupGameCtrl`'s fade out drawn over the old scene since (its
     /// tasks still run under it).
@@ -96,20 +94,6 @@ pub struct Session {
     pending: Option<Pending>,
     /// The last change refused (a town not ported), not to repeat it.
     refused: Option<piney_data::area::Go>,
-    /// `ccSpcManager` and `ccPartyManager`, carried from one area to the
-    /// next (the town's own until it leaves).
-    spcs: Option<piney_world::chara::party::Spcs>,
-    /// The boss blur callbacks' function statics: power-on to power-off,
-    /// from one area to the next.
-    blur_statics: piney_battle::boss::blur::Statics,
-    /// `StartPos` (main bss) as the last scene's set-up left it: what a
-    /// town with no start of its own keeps (Quarantine's town 5).
-    start_before: ([u32; 4], [u32; 4]),
-    /// `gtHackFlag` and `ccGame.setupMode`, from the gate hack's OK to the
-    /// next scene's set-up (`ccClearGtHack` in each set-up decides whether
-    /// the flag stays).
-    gt_hack: bool,
-    setup_mode: bool,
     /// The picture on screen: the last frame of The World the layers
     /// flipped to, held through a change of scene's fade.
     shown: Option<std::sync::Arc<Frame>>,
@@ -121,12 +105,10 @@ pub struct Session {
     load_started: bool,
     /// `--dvd`'s disc timing, when on ...
     dvd: Option<crate::dvd::Dvd>,
-    /// ... the vertical blanks the new scene waits for its files, under the
-    /// loading display (each frame takes its `frameRate`) ...
+    /// ... the vertical blanks the new scene waits for the files it reads
+    /// anew (the carry's resident files hold the last set-up's), under the
+    /// loading display (each frame takes its `frameRate`).
     hold: u32,
-    /// ... and the files the last scene's set-up read, which the next does
-    /// not read again (`loadCheck`).
-    resident: std::collections::BTreeSet<String>,
     /// The console's `god`: the party at full HP and SP every frame.
     god: bool,
     /// The console's `items`: the volume's reference, built at the first.
@@ -134,6 +116,9 @@ pub struct Session {
     /// Not the game's: the HUD's size ([`Mode::set_hud_scale`]), handed to
     /// the field UI every frame.
     hud_scale: f32,
+    /// Not the game's: the rules' switches and settings ([`Mode::set_rules`]),
+    /// handed to the stage's save state every frame.
+    rules: piney_rules::Config,
     /// `ccSys+0x358`, which `ccSystem::Ctrl` (main 0x0010a6bc) adds one to
     /// every frame from power-on. A town's `ccInitRand` draws the walking
     /// PCs' generator that many times, so each arrival has its own PCs.
@@ -170,28 +155,42 @@ pub struct Session {
     listeners: piney_events::Events,
 }
 
-/// Log in's `ccSetupNewGame` (main 0x001687a0), its part in the state:
-/// `InitSpcParam` (a new game's kit while `newGameFlag` is 0),
+/// Log in: TOPPAGE's `ChangeRequest(5, 8)` and `ChangeArea(0, lastTown)`
+/// ([`piney_world::area::Scene::log_in`]), then `ccSetupNewGame` (main
+/// 0x001687a0), its part in the state: `InitSpcParam` (a new game's kit while `newGameFlag` is 0),
 /// `newGameFlag` = 1, `SetSpcBaseMsg`
 /// ([`piney_fieldui::newgame::setup_new_game`]); GCMN.PRG loaded anew, so
 /// the story maps' scrolls are 0 and the towns' signs the file's
-/// ([`SaveState::load_gcmn`]); and `WORLD_MAN::Init`'s `fieldrand` from
-/// `ccSys.count`, `frames` at the request plus [`NEW_GAME_FRAMES`].
-pub(crate) fn log_in(iso: &std::path::Path, state: &mut SaveState, frames: u32) {
-    state.load_gcmn();
+/// ([`SaveState::load_gcmn`]), and its bss is zeroed: the party, the
+/// stored conditions, `StartPos` ([`Carry::load_gcmn`]); `WORLD_MAN::Init` (its random area on
+/// `game.server` as the `ChangeArea` set it, and `fieldrand` from
+/// `ccSys.count`, `frames` at the request plus [`NEW_GAME_FRAMES`]);
+/// `ccSPC::Initialise` and `ccParty::InitParty` ([`Carry::log_in`]).
+pub(crate) fn log_in(iso: &std::path::Path, carry: &mut Carry, frames: u32) {
+    carry.scene.log_in(&mut carry.state.save);
+    carry.state.load_gcmn();
+    carry.load_gcmn();
+    let state = &mut carry.state;
     let done = crate::open_disc(iso).map_err(|e| e.to_string()).and_then(|mut disc| {
         let v = disc.volume().map_err(|e| e.to_string())?;
-        let town = usize::from(state.save.u8(offset::LAST_TOWN)).min(7);
-        let server = piney_world::area::SERVER_OF_TOWN[town];
+        piney_fieldui::newgame::setup_new_game(state, &mut disc).map_err(|e| e.to_string())?;
+        let server = carry.scene.server;
         let tables = piney_data::area::AreaTables::of(v);
         let flag71 = piney_data::area::flag71(&state.save);
         let count = frames.wrapping_add(NEW_GAME_FRAMES);
-        state.field_rand = piney_data::area::world_man_init(tables, count, server, flag71);
-        piney_fieldui::newgame::setup_new_game(state, &mut disc).map_err(|e| e.to_string())
+        let (code, field_rand) = piney_data::area::world_man_init(tables, count, server, flag71);
+        state.main.field_rand = field_rand;
+        let code = code.ok_or("WORLD_MAN::Init: a word its tables lack")?;
+        let crisis = state.save.u8(offset::CRISIS) != 0;
+        let dungeon_flag = piney_world::area::dungeon_flag(tables, &state.save);
+        let world_man = carry.world_man.init(&code, tables, crisis, dungeon_flag);
+        carry.world_man = world_man;
+        Ok(())
     });
     if let Err(e) = done {
         tracing::warn!("ccSetupNewGame: {e}");
     }
+    carry.log_in();
 }
 
 /// `ccSetupNewGame`'s frames before `WORLD_MAN::Init` reads
@@ -201,7 +200,7 @@ pub(crate) fn log_in(iso: &std::path::Path, state: &mut SaveState, frames: u32) 
 const NEW_GAME_FRAMES: u32 = 3;
 
 /// A change of scene the session makes itself.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Pending {
     /// `WORLD_MAN::SetGenerateCode(a, b, c)`.
     Words([i32; 3]),
@@ -222,6 +221,7 @@ const PLAY_TIME_MAX: i32 = 0x0cdf_e5c4;
 
 /// Where a session made from a save and an event task starts
 /// ([`Session::resume`]).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Resume {
     /// `ccSetupDesktop`.
     Desktop,
@@ -233,6 +233,7 @@ pub enum Resume {
 
 /// Mode 6 in `scene`: Mac Anu for area 0, else a field or dungeon of
 /// `world_man`'s area, the party `spcs` (a new game's when None).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct InWorld {
     pub scene: piney_world::area::Scene,
     pub world_man: Option<piney_world::area::WorldMan>,
@@ -257,28 +258,20 @@ impl Session {
             desktop_run: false,
             area: None,
             card_position: (0, 0),
-            scene: piney_world::area::Scene::init(),
-            world_man: None,
-            dungeon: None,
-            kept_file: None,
+            carry: Carry::power_on(volume),
             leaving: None,
             pending: None,
             refused: None,
-            spcs: None,
-            blur_statics: Default::default(),
-            start_before: ([0; 4], [0; 4]),
-            gt_hack: false,
-            setup_mode: false,
             shown: None,
             load_disp: None,
             at_load: false,
             load_started: false,
             dvd: crate::dvd::get(),
             hold: 0,
-            resident: Default::default(),
             god: false,
             codex: None,
             hud_scale: 1.0,
+            rules: piney_rules::Config::default(),
             sys_frames: 0,
             logos_played: 0,
             settings_path: None,
@@ -312,7 +305,7 @@ impl Session {
     fn tell_scene(&mut self, save: &SaveData) {
         use piney_events::{Event as E, Floor};
         use piney_world::area::kind;
-        let s = self.scene;
+        let s = self.scene();
         let floor = (s.area == kind::DUNGEON)
             .then(|| Floor { dungeon: s.dungeon.clamp(0, 255) as u8, floor: s.floor.clamp(0, 255) as u8 });
         let e = match floor {
@@ -330,7 +323,7 @@ impl Session {
     fn place(&self, save: &SaveData) -> piney_events::Place {
         use piney_events::Place;
         use piney_world::area::kind;
-        let s = &self.scene;
+        let s = self.scene();
         let story = || Place::Story(s.field.clamp(0, i32::from(u16::MAX)) as u16);
         if s.area == kind::TOWN {
             return piney_data::world::Town::from_index(s.town).map_or_else(story, Place::Town);
@@ -338,8 +331,9 @@ impl Session {
         let tables = piney_data::area::AreaTables::of(self.volume);
         let info = (s.field > 0).then(|| tables.event_area_info(s.field, piney_data::area::flag71(save))).flatten();
         let server = piney_data::world::Server::from_index(info.map_or(s.server, |i| i.server));
-        match (server, self.world_man) {
-            (Some(server), Some(wm))
+        let wm = self.world_man();
+        match server {
+            Some(server)
                 if matches!(s.area, kind::FIELD | kind::DUNGEON)
                     && wm.event == s.field.max(0)
                     && wm.words.iter().all(|&w| w >= 0) =>
@@ -426,7 +420,7 @@ impl Session {
         let mut disc = piney_data::iso::Iso::open(&iso).map_err(|e| format!("{}: {e}", iso.display()))?;
         let mut state = crate::world::new_game_state(&mut disc)?;
         state.save.set_u8(piney_data::save::offset::LAST_TOWN, 0);
-        let scene = piney_world::area::Scene::log_in(&mut state.save);
+        let scene = piney_world::area::Scene::first_log_in(disc.volume().map_err(|e| e.to_string())?, &mut state.save);
         Session::in_world(iso, archive, card, state, None, scene, None)
     }
 
@@ -436,7 +430,7 @@ impl Session {
     pub fn new_game_in_field(iso: PathBuf, archive: Arc<Archive>, card: Option<PathBuf>, n: i32) -> Result<Self, String> {
         let mut disc = piney_data::iso::Iso::open(&iso).map_err(|e| format!("{}: {e}", iso.display()))?;
         let mut state = crate::world::new_game_state(&mut disc)?;
-        let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+        let mut scene = piney_world::area::Scene::first_log_in(disc.volume().map_err(|e| e.to_string())?, &mut state.save);
         let crisis = state.save.u8(piney_data::save::offset::CRISIS) != 0;
         let world_man = crate::area::story_world_man(&mut disc, n, crisis)?;
         scene.change_scene(1, scene.town, n, -1, -1, -1, &mut state.save);
@@ -449,7 +443,7 @@ impl Session {
     pub fn new_game_opening(iso: PathBuf, archive: Arc<Archive>, card: Option<PathBuf>) -> Result<Self, String> {
         let mut disc = piney_data::iso::Iso::open(&iso).map_err(|e| format!("{}: {e}", iso.display()))?;
         let (mut state, vm) = crate::world::new_game_events(&mut disc)?;
-        let scene = piney_world::area::Scene::log_in(&mut state.save);
+        let scene = piney_world::area::Scene::first_log_in(disc.volume().map_err(|e| e.to_string())?, &mut state.save);
         Session::in_world(iso, archive, card, state, Some(vm), scene, None)
     }
 
@@ -506,10 +500,18 @@ impl Session {
             }
             Resume::World(w) => {
                 let InWorld { scene, world_man, spcs } = *w;
-                let mut state = state;
-                log_in(&self.iso, &mut state, self.sys_frames);
+                self.carry.state = state;
+                log_in(&self.iso, &mut self.carry, self.sys_frames);
+                let state = self.carry.lend_state();
                 self.area = Some((scene.area, scene.town));
-                (self.scene, self.world_man, self.spcs) = (scene, world_man, spcs);
+                self.carry.scene = scene;
+                if let Some(wm) = world_man {
+                    self.carry.world_man = wm;
+                }
+                if let Some(spcs) = spcs {
+                    self.carry.gcmn.spcs = spcs;
+                }
+                self.carry.gcmn.spcs.store_as_built(&state.save);
                 self.world_stage(state, vm, false)?
             }
         };
@@ -522,45 +524,38 @@ impl Session {
         self.put_up_load_disp();
         // What the set-up reads, timed as the disc would take (`--dvd`).
         piney_data::archive::record();
-        let stage = self.enter_world(state, vm, faded);
+        let before = self.carry.resident.files.clone();
+        let mut stage = self.enter_world(state, vm, faded);
         let files = piney_data::archive::recorded();
         // loadCheck: no card when the scene reads nothing the last did not,
         // as an event's `scene -2` setting the same town up again.
-        if files.keys().all(|f| self.resident.contains(f)) {
+        if files.keys().all(|f| before.contains(f)) {
             self.load_disp = None;
         }
         if let Some(dvd) = self.dvd {
-            self.hold = dvd.vblanks(&files, &self.resident);
+            self.hold = dvd.vblanks(&files, &before);
         }
-        self.resident = files.into_keys().collect();
+        let resident = match &mut stage {
+            Ok(Stage::Area(a)) => &mut a.world_mut().carry_mut().resident,
+            _ => &mut self.carry.resident,
+        };
+        resident.files = files.into_keys().collect();
         stage
     }
 
     fn enter_world(&mut self, mut state: SaveState, vm: Option<Vm>, faded: bool) -> Result<Stage, String> {
         self.restock(&mut state);
         let mut disc = crate::open_disc(&self.iso).map_err(|e| format!("{}: {e}", self.iso.display()))?;
-        let scene = self.scene;
-        let at = Arrival { frames: self.sys_frames, faded, before: self.start_before };
-        let wm = self.world_man.unwrap_or_default();
-        let kept = self.dungeon.take();
-        let spcs = self.spcs.clone().unwrap_or_default();
-        let mut world =
-            World::enter(&mut disc, self.archive.clone(), state, scene, wm, kept, at, spcs).map_err(|e| {
-                format!("area {} town {} field {} dungeon {}: {e}", scene.area, scene.town, scene.field, scene.dungeon)
-            })?;
-        // The boss's blur statics, gtHackFlag and ccGame.setupMode as the
-        // last scene left them (game globals).
-        world.combat_mut().blur_statics = self.blur_statics;
-        world.set_gate_hack(self.gt_hack, self.setup_mode);
-        self.setup_mode = false;
-        // ccFileExistCheck (INF main 0x001640f0): a file the last scene's
-        // list held too stays resident, with what the game wrote into it.
-        if let Some((stem, written)) = self.kept_file.take()
-            && world.area().core().file.stem == stem
-        {
-            world.area_mut().core_mut().written = written;
-        }
-        self.start_before = world.start();
+        let scene = self.carry.scene;
+        let at = Arrival { frames: self.sys_frames, faded };
+        // The World holds the carry while the scene runs (Session::scene
+        // and world_man read it there); a power-on one stands in.
+        let mut carry = std::mem::replace(&mut self.carry, Carry::power_on(self.volume));
+        carry.state = state;
+        let world = World::enter(&mut disc, self.archive.clone(), carry, at).map_err(|(e, carry)| {
+            self.carry = *carry;
+            format!("area {} town {} field {} dungeon {}: {e}", scene.area, scene.town, scene.field, scene.dungeon)
+        })?;
         let mut a = AreaMode::enter(&self.iso, &self.archive.clone(), world, vm)?;
         a.set_card(self.card.as_deref(), self.card_position);
         self.tell_scene(a.save());
@@ -573,9 +568,8 @@ impl Session {
     fn restock(&mut self, state: &mut SaveState) {
         match crate::open_disc(&self.iso).and_then(|mut d| d.volume()) {
             Ok(v) => {
-                let mut rand = piney_world::Rand(state.rand);
-                self.scene.restock().apply(&mut state.save, v, self.scene.server, &mut rand);
-                state.rand = rand.0;
+                let scene = &self.carry.scene;
+                scene.restock().apply(&mut state.save, v, scene.server, &mut state.main.gens.rand);
             }
             Err(e) => tracing::warn!("the restock: {e}"),
         }
@@ -586,16 +580,16 @@ impl Session {
     /// plays instead of any card.
     fn put_up_load_disp(&mut self) {
         use crate::loaddisp::{LoadDisp, kind};
-        let no_field = self.world_man.is_some_and(|w| w.no_field());
+        let no_field = self.carry.world_man.no_field();
         (self.at_load, self.load_started) = (false, false);
-        self.load_disp = kind(&self.scene, no_field, self.setup_mode).map(|k| {
+        self.load_disp = kind(&self.carry.scene, no_field, self.carry.setup_mode).map(|k| {
             let mut disc = crate::open_disc(&self.iso).ok();
             let v = disc.as_mut().and_then(|d| d.volume().ok()).unwrap_or(piney_data::volume::Volume::Inf);
             let tables = piney_data::area::AreaTables::of(v);
             let word = |id: i32| tables.word_by_id(id).map_or("", |w| w.text);
-            let ids = self.world_man.map_or([-1; 3], |w| w.words);
+            let ids = self.carry.world_man.words;
             let words = ids.map(word);
-            LoadDisp::new(k, &self.archive, v, &self.scene, words)
+            LoadDisp::new(k, &self.archive, v, &self.carry.scene, words)
         });
     }
 
@@ -617,13 +611,12 @@ impl Session {
         };
         match self.pending.take() {
             Some(Pending::Words(words)) => {
-                match crate::area::set_generate_code(&self.iso, words, self.scene.server, &state.save) {
+                let server = self.carry.scene.server;
+                match crate::area::set_generate_code(&self.iso, words, server, &state.save) {
                     Ok((wm, go)) => {
-                        crate::area::sim_field_rand(&self.iso, Some(words), 0, self.scene.server, &mut state);
-                        // A new area: the last one's dungeon is gone.
-                        self.world_man = Some(wm.keeping_start(self.world_man.as_ref()));
-                        self.dungeon = None;
-                        self.scene.go(go, &mut state.save);
+                        crate::area::sim_field_rand(&self.iso, Some(words), 0, server, &mut state);
+                        self.carry.world_man = wm.keeping_own(&self.carry.world_man);
+                        self.carry.scene.go(go, &mut state.save);
                     }
                     Err(e) => tracing::warn!("{e}"),
                 }
@@ -638,24 +631,28 @@ impl Session {
         Ok(())
     }
 
-    /// Mode 6 left: what the game keeps in its globals for the next scene
-    /// (gtHackFlag, ccGame.setupMode, the boss's blur statics, WORLD_MAN,
-    /// the dungeon or story map kept, ccSpcManager and ccPartyManager with
-    /// the old scene's fellow tasks deleted, the area's file and what was
-    /// written into it), the save and the event task.
-    fn leave_area(&mut self, mut a: AreaMode) -> (SaveState, Option<Vm>) {
-        let w = a.world_mut();
-        self.gt_hack = w.gt_hack();
-        self.setup_mode = w.setup_mode();
-        self.blur_statics = w.combat().blur_statics;
-        w.delete_fellows();
-        let core = w.area().core();
-        self.kept_file = Some((core.file.stem.clone(), core.written.clone()));
-        let (state, vm, _, wm, kept, spcs) = a.leave();
-        self.world_man = Some(wm);
-        self.dungeon = kept;
-        self.spcs = Some(spcs);
-        (state, vm)
+    /// Mode 6 left ([`AreaMode::leave`]): the carry for the next scene,
+    /// the save and the event task.
+    fn leave_area(&mut self, a: AreaMode) -> (SaveState, Option<Vm>) {
+        let (vm, carry) = a.leave();
+        self.carry = carry;
+        (self.carry.lend_state(), vm)
+    }
+
+    /// Mode 6 left for mode `num`: as [`Session::leave_area`] after
+    /// `ChangeRequest(num)`'s `InitScene`
+    /// ([`piney_world::area::Scene::change_request`]), so
+    /// `WORLD_MAN::Quit` (INF main 0x0019c740) runs with `game.area` -1
+    /// and frees every map it kept (0x0019cb90); and that mode's set-up
+    /// frees the area file (`ccFileExistCheck` on its own list:
+    /// ccSetupDesktop 0x00168474, ccSetupToppage 0x001686c4, the soft
+    /// reset's on gcmn's 0x00167bdc).
+    fn leave_for_mode(&mut self, a: AreaMode, num: i32) -> (SaveState, Option<Vm>) {
+        let left = self.leave_area(a);
+        self.carry.scene.change_request(num);
+        self.carry.quit_maps();
+        self.carry.resident = Default::default();
+        left
     }
 
     /// The scripts' `area n` and `scene` (`c`) applied to the session's
@@ -666,34 +663,31 @@ impl Session {
         // follows in the same frame and puts every task to sleep, so no
         // draw comes between.
         if let Some((n, _)) = c.area {
-            crate::area::sim_field_rand(&self.iso, None, i32::from(n), self.scene.server, state);
+            let server = self.carry.scene.server;
+            crate::area::sim_field_rand(&self.iso, None, i32::from(n), server, state);
             let save = &mut state.save;
-            match crate::area::ev_area_world_man(&self.iso, i32::from(n), self.scene.server, save) {
-                Ok(Some(wm)) => {
-                    self.world_man = Some(wm.keeping_start(self.world_man.as_ref()));
-                    self.dungeon = None;
-                }
+            match crate::area::ev_area_world_man(&self.iso, i32::from(n), server, save) {
+                // SimGenerateCode frees nothing: the scene's set-up runs
+                // Quit.
+                Ok(Some(wm)) => self.carry.world_man = wm.keeping_own(&self.carry.world_man),
                 // 1-13 (and Quarantine's 126): no words; the same
                 // WORLD_MAN takes the number (its fixed story map, model
-                // and flags).
-                // A session started on the desktop (a story start point)
-                // has none yet: the game's is WORLD_MAN::Init's random
-                // area, of which the number is all a story map reads.
-                Ok(None) => {
-                    let cur = self.world_man.unwrap_or_default();
-                    match crate::area::ev_area_number(&self.iso, i32::from(n), &cur, save) {
-                        Ok(wm) => {
-                            self.world_man = Some(wm);
-                            self.dungeon = None;
+                // and flags). For 1-13 WORLD_MAN::Quit runs first on the
+                // scene as it is, unless in a town (INF main 0x001b0500).
+                Ok(None) => match crate::area::ev_area_number(&self.iso, i32::from(n), &self.carry.world_man, save) {
+                    Ok(wm) => {
+                        if (1..=13).contains(&n) && self.carry.scene.area != piney_world::area::kind::TOWN {
+                            self.carry.quit_maps();
                         }
-                        Err(e) => tracing::warn!("{e}"),
+                        self.carry.world_man = wm;
                     }
-                }
+                    Err(e) => tracing::warn!("{e}"),
+                },
                 Err(e) => tracing::warn!("{e}"),
             }
         }
         let go = piney_data::area::Go::ChangeScene(c.scene.map(i32::from));
-        self.scene.go(go, &mut state.save);
+        self.carry.scene.go(go, &mut state.save);
     }
 
     /// Whether the port has the scene `go` leads to: Mac Anu and Dun
@@ -790,6 +784,14 @@ impl Session {
         }
         if cmd == "where" {
             return Mode::title(self);
+        }
+        // A pad log's rules (the window writes them at power-on and as they
+        // change), or the console's in a run with no window.
+        if cmd == "rules" {
+            return self.rules.describe();
+        }
+        if cmd == "rule" {
+            return self.rules.apply_line(line).unwrap_or_else(|e| e);
         }
         if cmd == "gate" {
             return self.gate(w.get(1..).unwrap_or_default().join(" ").as_str());
@@ -913,7 +915,7 @@ impl Session {
         if !matches!(self.stage, Stage::Area(_)) {
             return "gate works in The World (a town, field or dungeon)".into();
         }
-        let server = piney_data::world::Server::from_index(self.scene.server);
+        let server = piney_data::world::Server::from_index(self.scene().server);
         let Some(codex) = self.codex() else { return "gate: no tables".into() };
         let Some(words) = codex.keywords.parse_address(text) else {
             return "gate A B C: three keywords, A B C in order (the launcher's Database lists them)".into();
@@ -1000,8 +1002,8 @@ impl Session {
         // `ccGame.gameCnt`, on the scene a field or dungeon holds until it
         // hands it over, else on the session's.
         match &mut self.stage {
-            Stage::Area(a) if self.leaving.is_none() => a.add_play_time(rate),
-            _ => self.scene.add_play_time(rate),
+            Stage::Area(a) => a.add_play_time(rate),
+            _ => self.carry.scene.add_play_time(rate),
         }
     }
 
@@ -1011,6 +1013,22 @@ impl Session {
     fn change_area_now(&mut self, area: i32, n: i32) {
         if let Stage::Area(a) = &mut self.stage {
             a.change_area(area, n);
+        }
+    }
+
+    /// `ccGame`'s scene: the World's while one runs, else the carry's.
+    pub(crate) fn scene(&self) -> piney_world::area::Scene {
+        match &self.stage {
+            Stage::Area(a) => a.world().scene(),
+            _ => self.carry.scene,
+        }
+    }
+
+    /// `WORLD_MAN`: the World's while one runs, else the carry's.
+    fn world_man(&self) -> piney_world::area::WorldMan {
+        match &self.stage {
+            Stage::Area(a) => *a.world().world_man(),
+            _ => self.carry.world_man,
         }
     }
 
@@ -1033,7 +1051,7 @@ impl Session {
             return;
         }
         // A gate's words always take a town's party out to a new area.
-        let replaced = go.is_none_or(|go| self.scene.replaced_by(go));
+        let replaced = go.is_none_or(|go| self.scene().replaced_by(go));
         self.pending = Some(p);
         self.leave(replaced);
     }
@@ -1062,7 +1080,6 @@ impl Session {
             match e {
                 Event::ChangeScene(scene) => {
                     if self.leaving.is_none() {
-                        self.scene = scene;
                         self.leave(scene.changed());
                     }
                 }
@@ -1279,14 +1296,17 @@ impl Session {
         // `ccSystem`'s frame rate, which the next setup starts with.
         let rate = Mode::frame_rate(self);
         // The mode's own set-up loads its lists: none of The World's stays.
-        self.resident.clear();
+        self.carry.resident.files.clear();
         let stage = std::mem::replace(&mut self.stage, Stage::Gone);
+        let from_title = matches!(stage, Stage::Title(_));
         self.stage = match (num, stage) {
             (request::DESKTOP, Stage::Title(t)) => {
                 let Title { demo, mut state, vm, .. } = *t;
                 // The title writes into its own copy of the save: New
-                // Game's, or the one Load read from the card.
+                // Game's, or the one Load read from the card; and the
+                // rules' states with it (a load's sidecar).
                 state.save = demo.save().clone();
+                state.rules = demo.rules().clone();
                 let mut d = DesktopMode::enter(
                     self.iso.clone(),
                     self.archive.clone(),
@@ -1311,12 +1331,10 @@ impl Session {
                     Stage::Title(t) => Some(t.state.clone()),
                     Stage::Desktop(d) => Some(d.leave().0),
                     Stage::TopPage(t) => Some(t.leave().0),
-                    Stage::Area(a) => {
-                        self.blur_statics = a.world().combat().blur_statics;
-                        Some(a.leave().0)
-                    }
+                    Stage::Area(a) => Some(self.leave_for_mode(*a, num).0),
                     Stage::Gone => None,
                 };
+                self.carry.soft_reset();
                 let mut stage = self.boot_title(false)?;
                 self.title_sound();
                 if let Stage::Title(t) = &mut stage {
@@ -1334,9 +1352,7 @@ impl Session {
             // Log Out: The World's ChangeRequest(4, 7), back to its top
             // page; the field or dungeon is left behind.
             (request::TOPPAGE, Stage::Area(a)) => {
-                self.blur_statics = a.world().combat().blur_statics;
-                let (state, vm, ..) = a.leave();
-                self.dungeon = None;
+                let (state, vm) = self.leave_for_mode(*a, num);
                 Stage::TopPage(Box::new(TopPageMode::enter(&self.iso.clone(), self.archive.clone(), state, vm)?))
             }
             (request::DESKTOP, Stage::TopPage(t)) => {
@@ -1347,8 +1363,7 @@ impl Session {
             // from the dungeon) and from the desktop's own setup (+0x02d8,
             // which sets the desktop up again on the same event task).
             (request::DESKTOP, Stage::Area(a)) => {
-                let (state, vm, ..) = a.leave();
-                self.dungeon = None;
+                let (state, vm) = self.leave_for_mode(*a, num);
                 self.enter_desktop(state, vm, rate)?
             }
             (request::DESKTOP, Stage::Desktop(d)) => {
@@ -1362,17 +1377,16 @@ impl Session {
                 let c = d.scene_change().cloned().expect("a scene change");
                 let (mut state, vm) = d.leave();
                 self.story_scene(&c, &mut state);
-                self.area = Some((self.scene.area, self.scene.town));
+                self.area = Some((self.carry.scene.area, self.carry.scene.town));
                 self.world_stage(state, vm, false)?
             }
             (request::NEW_GAME | request::GAME_CTRL, Stage::TopPage(t)) => {
                 // Log in: `ccSetupNewGame` (GCMN.PRG), then `ccSetupGameCtrl`
                 // in the area `ChangeArea` left (area 0, a Root Town).
-                let (mut state, vm) = t.leave();
-                log_in(&self.iso, &mut state, self.sys_frames);
-                self.scene = piney_world::area::Scene::log_in(&mut state.save);
-                // ccSetupNewGame's ccSPC::Initialise and ccParty::InitParty.
-                self.spcs = None;
+                let (state, vm) = t.leave();
+                self.carry.state = state;
+                log_in(&self.iso, &mut self.carry, self.sys_frames);
+                let state = self.carry.lend_state();
                 match self.enter_world(state.clone(), vm, false) {
                     Ok(stage) => stage,
                     Err(e) => {
@@ -1394,19 +1408,41 @@ impl Session {
                 stage
             }
         };
+        // Not the game's: the rules hear of the desktop set up.
+        if let (request::DESKTOP, Stage::Desktop(d)) = (num, &mut self.stage) {
+            let entered = piney_rules::hook::DesktopEntered { first: from_title };
+            d.tell_rules(self.volume, &piney_rules::Hook::DesktopEntered(entered));
+        }
         Ok(())
     }
 }
 
 impl Session {
+    /// Not the game's: the rules' switches and settings into the book of
+    /// every save state the stage holds (the title's two).
+    fn configure_rules(&mut self) {
+        let c = &self.rules;
+        match &mut self.stage {
+            Stage::Title(t) => {
+                t.state.rules.configure(c);
+                t.demo.rules_mut().configure(c);
+            }
+            Stage::Desktop(d) => d.rules_mut().into_iter().for_each(|b| b.configure(c)),
+            Stage::TopPage(t) => t.rules_mut().into_iter().for_each(|b| b.configure(c)),
+            Stage::Area(a) => a.world_mut().state_mut().rules.configure(c),
+            Stage::Gone => {}
+        }
+        self.carry.state.rules.configure(c);
+    }
+
     /// One frame of `ccThMother` and the mode, as [`Mode::step`] runs it
     /// with its events collected.
     fn frame(&mut self, pad: &Pad) -> Frame {
+        self.configure_rules();
         self.sys_frames = self.sys_frames.wrapping_add(1);
         match &mut self.stage {
             Stage::Area(a) => {
                 a.ui_mut().hud_scale = self.hud_scale;
-                self.blur_statics = a.world().combat().blur_statics;
                 a.set_sys_frames(self.sys_frames);
             }
             Stage::Desktop(d) => d.set_sys_frames(self.sys_frames),
@@ -1456,15 +1492,12 @@ impl Session {
                     if let (frame, true) = p.frame() {
                         t.demo.stream_tick(pad, frame);
                     }
-                    match p.step(pad, &mut self.events) {
+                    match p.step(pad, &mut t.state.main.gens.rand, &mut self.events) {
                         Some(mut frame) => {
                             t.demo.stream_fade(&mut frame);
                             break 'title frame;
                         }
-                        None => {
-                            t.state.rand = p.rand();
-                            t.stream = None;
-                        }
+                        None => t.stream = None,
                     }
                 }
                 // `ccDecodeMpeg` holds the title's task until the movie ends.
@@ -1519,9 +1552,9 @@ impl Session {
                         // stream that does not start counts as played.
                         Request::Stream { num, .. } => {
                             // The title's own copy of the save, the game's `rand()`.
-                            let state = SaveState { save: t.demo.save().clone(), ..t.state.clone() };
+                            let (save, rand) = (t.demo.save(), &mut t.state.main.gens.rand);
                             let started = usize::try_from(num).map_err(|_| format!("stream {num}")).and_then(|n| {
-                                StreamPlayer::start(&self.iso, n, &state, self.desktop_run, &mut self.events)
+                                StreamPlayer::start(&self.iso, n, save, rand, self.desktop_run, &mut self.events)
                             });
                             match started {
                                 Ok(p) => t.stream = Some(p),
@@ -1576,6 +1609,9 @@ impl Session {
         };
         if let Some(on) = self.stage_mode_mut().and_then(|m| m.take_pause_write()) {
             self.pause_flag = on;
+        }
+        if self.stage_mode_mut().is_some_and(|m| m.take_gcmn_load()) {
+            self.carry.load_gcmn();
         }
         self.add_play_time();
         if let Some(num) = change {
@@ -1661,12 +1697,418 @@ impl Session {
     }
 }
 
+/// The session as a save state holds it ([`Session::view`]): every
+/// part the game's frames read or write, owned, so a copy plays on as the
+/// session would have. The disc, the card's folder, whoever listens and
+/// the port's own settings (the HUD's size, `--dvd`, `settings.toml`'s
+/// place) are not the game's and stay the running session's. It is
+/// written as its [`SessionView`].
+#[derive(Clone, serde::Deserialize)]
+pub struct SessionState {
+    pub(crate) volume: piney_data::volume::Volume,
+    scripts: bool,
+    name_entry: bool,
+    stage: Stage,
+    events: Vec<Event>,
+    loading: Option<(i32, u32)>,
+    desktop_run: bool,
+    area: Option<(i32, i32)>,
+    card_position: (i32, i32),
+    carry: Carry,
+    leaving: Option<u32>,
+    pending: Option<Pending>,
+    refused: Option<piney_data::area::Go>,
+    shown: Option<Frame>,
+    load_disp: Option<crate::loaddisp::LoadDisp>,
+    at_load: bool,
+    load_started: bool,
+    hold: u32,
+    god: bool,
+    sys_frames: u32,
+    logos_played: i32,
+    #[cfg(feature = "window")]
+    settings: Option<crate::settings::Settings>,
+    settings_stage: u8,
+    pause_flag: bool,
+    pause: Option<piney_demo::pause::Pause>,
+    game_fade: piney_demo::fade::ScFade,
+    last_shown: Option<Frame>,
+}
+
+/// A [`SessionState`] borrowed, from the running session or a state: how
+/// either is written. The rewind writes the running session through it, so
+/// a state kept costs no copy of the game (worklog 652).
+#[derive(serde::Serialize)]
+pub struct SessionView<'a> {
+    volume: piney_data::volume::Volume,
+    scripts: bool,
+    name_entry: bool,
+    stage: &'a Stage,
+    events: &'a Vec<Event>,
+    loading: Option<(i32, u32)>,
+    desktop_run: bool,
+    area: Option<(i32, i32)>,
+    card_position: (i32, i32),
+    carry: &'a Carry,
+    leaving: Option<u32>,
+    pending: &'a Option<Pending>,
+    refused: Option<piney_data::area::Go>,
+    shown: Option<&'a Frame>,
+    load_disp: &'a Option<crate::loaddisp::LoadDisp>,
+    at_load: bool,
+    load_started: bool,
+    hold: u32,
+    god: bool,
+    sys_frames: u32,
+    logos_played: i32,
+    #[cfg(feature = "window")]
+    settings: Option<crate::settings::Settings>,
+    settings_stage: u8,
+    pause_flag: bool,
+    pause: &'a Option<piney_demo::pause::Pause>,
+    game_fade: &'a piney_demo::fade::ScFade,
+    last_shown: Option<&'a Frame>,
+}
+
+impl SessionView<'_> {
+    /// The state it borrows, owned.
+    pub fn owned(&self) -> SessionState {
+        SessionState {
+            volume: self.volume,
+            scripts: self.scripts,
+            name_entry: self.name_entry,
+            stage: self.stage.clone(),
+            events: self.events.clone(),
+            loading: self.loading,
+            desktop_run: self.desktop_run,
+            area: self.area,
+            card_position: self.card_position,
+            carry: self.carry.clone(),
+            leaving: self.leaving,
+            pending: self.pending.clone(),
+            refused: self.refused,
+            shown: self.shown.cloned(),
+            load_disp: self.load_disp.clone(),
+            at_load: self.at_load,
+            load_started: self.load_started,
+            hold: self.hold,
+            god: self.god,
+            sys_frames: self.sys_frames,
+            logos_played: self.logos_played,
+            #[cfg(feature = "window")]
+            settings: self.settings,
+            settings_stage: self.settings_stage,
+            pause_flag: self.pause_flag,
+            pause: self.pause.clone(),
+            game_fade: self.game_fade.clone(),
+            last_shown: self.last_shown.cloned(),
+        }
+    }
+}
+
+impl serde::Serialize for SessionState {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.view().serialize(s)
+    }
+}
+
+impl SessionState {
+    /// The state borrowed, as a session's is ([`Session::view`]).
+    pub fn view(&self) -> SessionView<'_> {
+        let SessionState {
+            volume,
+            scripts,
+            name_entry,
+            stage,
+            events,
+            loading,
+            desktop_run,
+            area,
+            card_position,
+            carry,
+            leaving,
+            pending,
+            refused,
+            shown,
+            load_disp,
+            at_load,
+            load_started,
+            hold,
+            god,
+            sys_frames,
+            logos_played,
+            #[cfg(feature = "window")]
+            settings,
+            settings_stage,
+            pause_flag,
+            pause,
+            game_fade,
+            last_shown,
+        } = self;
+        SessionView {
+            volume: *volume,
+            scripts: *scripts,
+            name_entry: *name_entry,
+            stage,
+            events,
+            loading: *loading,
+            desktop_run: *desktop_run,
+            area: *area,
+            card_position: *card_position,
+            carry,
+            leaving: *leaving,
+            pending,
+            refused: *refused,
+            shown: shown.as_ref(),
+            load_disp,
+            at_load: *at_load,
+            load_started: *load_started,
+            hold: *hold,
+            god: *god,
+            sys_frames: *sys_frames,
+            logos_played: *logos_played,
+            #[cfg(feature = "window")]
+            settings: *settings,
+            settings_stage: *settings_stage,
+            pause_flag: *pause_flag,
+            pause,
+            game_fade,
+            last_shown: last_shown.as_ref(),
+        }
+    }
+}
+
+impl SessionState {
+    /// The picture of the movie the title is playing, if it plays one.
+    pub fn movie_frame(&self) -> Option<&Frame> {
+        match &self.stage {
+            Stage::Title(t) => t.movie.as_ref().map(Playing::frame),
+            _ => None,
+        }
+    }
+
+    /// For the save states' tests: the title's movie a frame nearer its
+    /// next picture, or a frame further from it.
+    #[cfg(test)]
+    pub(crate) fn perturb_movie(&mut self) {
+        if let Stage::Title(t) = &mut self.stage
+            && let Some(m) = t.movie.as_mut()
+        {
+            m.at_mut().perturb();
+        }
+    }
+
+    /// `ccSys.count`: the frames since power-on.
+    #[cfg(test)]
+    pub fn sys_frames(&self) -> u32 {
+        self.sys_frames
+    }
+
+    /// For the save states' tests: the game's one `rand()` moved on a
+    /// draw, where the scene holds it (The World's carry) or the session.
+    #[cfg(test)]
+    pub(crate) fn perturb_rand(&mut self) {
+        let carry = match &mut self.stage {
+            Stage::Area(a) => a.world_mut().carry_mut(),
+            _ => &mut self.carry,
+        };
+        carry.state.main.gens.rand.rand();
+    }
+
+    /// For the save states' tests: `ccSys.count` a frame on.
+    #[cfg(test)]
+    pub(crate) fn perturb_count(&mut self) {
+        self.sys_frames += 1;
+    }
+
+    /// For the save states' tests: one byte of the save the stage plays
+    /// on changed.
+    #[cfg(test)]
+    pub(crate) fn perturb_save(&mut self) {
+        let save = match &mut self.stage {
+            Stage::Title(t) => Some(t.demo.save_mut()),
+            Stage::Desktop(d) => d.save_mut(),
+            Stage::TopPage(t) => t.save_mut(),
+            Stage::Area(a) => Some(a.save_mut()),
+            Stage::Gone => None,
+        };
+        if let Some(s) = save {
+            let at = 0x100;
+            s.set_u8(at, s.record()[at] ^ 1);
+        }
+    }
+
+    /// For the save states' tests: Kite a step east, in a scene.
+    #[cfg(test)]
+    pub(crate) fn perturb_kite(&mut self) {
+        let Stage::Area(a) = &mut self.stage else { return };
+        let c = a.world_mut().combat_mut();
+        if let Some(k) = c.kite {
+            let x = &mut c.scene.chars[k].pos[0];
+            *x = (f32::from_bits(*x) + 40.0).to_bits();
+        }
+    }
+}
+
+impl Session {
+    /// A save state of the session as it stands between two frames,
+    /// borrowed ([`SessionView::owned`] copies it). Every field is named
+    /// here, so a new one is a choice: the game's state, or the port's
+    /// (left out, as the listeners are).
+    pub fn view(&self) -> SessionView<'_> {
+        let Session {
+            iso: _,
+            archive: _,
+            scripts,
+            card: _,
+            name_entry,
+            stage,
+            events,
+            loading,
+            desktop_run,
+            area,
+            card_position,
+            carry,
+            leaving,
+            pending,
+            refused,
+            shown,
+            load_disp,
+            at_load,
+            load_started,
+            dvd: _,
+            hold,
+            god,
+            codex: _,
+            hud_scale: _,
+            rules: _,
+            sys_frames,
+            logos_played,
+            settings_path: _,
+            #[cfg(feature = "window")]
+            settings,
+            settings_stage,
+            pause_flag,
+            pause,
+            game_fade,
+            last_shown,
+            pause_font: _,
+            volume,
+            listeners: _,
+            returns_frames: _,
+            keep: _,
+        } = self;
+        SessionView {
+            volume: *volume,
+            scripts: *scripts,
+            name_entry: *name_entry,
+            stage,
+            events,
+            loading: *loading,
+            desktop_run: *desktop_run,
+            area: *area,
+            card_position: *card_position,
+            carry,
+            leaving: *leaving,
+            pending,
+            refused: *refused,
+            shown: shown.as_deref(),
+            load_disp,
+            at_load: *at_load,
+            load_started: *load_started,
+            hold: *hold,
+            god: *god,
+            sys_frames: *sys_frames,
+            logos_played: *logos_played,
+            #[cfg(feature = "window")]
+            settings: *settings,
+            settings_stage: *settings_stage,
+            pause_flag: *pause_flag,
+            pause,
+            game_fade,
+            last_shown: last_shown.as_deref(),
+        }
+    }
+
+    /// The session put back as `state` holds it: the next frame is the one
+    /// that followed the snapshot. Refused (nothing changed) for another
+    /// volume's state.
+    pub fn restore(&mut self, state: SessionState) -> Result<(), String> {
+        if state.volume != self.volume {
+            return Err(format!("a save state of {}, not {}", state.volume.title(), self.volume.title()));
+        }
+        let SessionState {
+            volume: _,
+            scripts,
+            name_entry,
+            stage,
+            events,
+            loading,
+            desktop_run,
+            area,
+            card_position,
+            carry,
+            leaving,
+            pending,
+            refused,
+            shown,
+            load_disp,
+            at_load,
+            load_started,
+            hold,
+            god,
+            sys_frames,
+            logos_played,
+            #[cfg(feature = "window")]
+            settings,
+            settings_stage,
+            pause_flag,
+            pause,
+            game_fade,
+            last_shown,
+        } = state;
+        self.scripts = scripts;
+        self.name_entry = name_entry;
+        self.stage = stage;
+        self.events = events;
+        self.loading = loading;
+        self.desktop_run = desktop_run;
+        self.area = area;
+        self.card_position = card_position;
+        self.carry = carry;
+        self.leaving = leaving;
+        self.pending = pending;
+        self.refused = refused;
+        self.shown = shown.map(std::sync::Arc::new);
+        self.load_disp = load_disp;
+        self.at_load = at_load;
+        self.load_started = load_started;
+        self.hold = hold;
+        self.god = god;
+        self.sys_frames = sys_frames;
+        self.logos_played = logos_played;
+        #[cfg(feature = "window")]
+        {
+            self.settings = settings;
+        }
+        self.settings_stage = settings_stage;
+        self.pause_flag = pause_flag;
+        self.pause = pause;
+        self.game_fade = game_fade;
+        self.last_shown = last_shown.map(std::sync::Arc::new);
+        Ok(())
+    }
+}
+
 impl Mode for Session {
     fn set_hud_scale(&mut self, k: f32) {
         self.hud_scale = k;
     }
 
-    #[cfg(test)]
+    fn set_rules(&mut self, config: &piney_rules::Config) {
+        self.rules.clone_from(config);
+    }
+
     fn session(&mut self) -> Option<&mut Session> {
         Some(self)
     }
@@ -1715,6 +2157,15 @@ impl Mode for Session {
             return Some(t.demo.save().clone());
         }
         self.save_mut().map(|s| s.clone())
+    }
+
+    #[cfg(test)]
+    fn by_value(&mut self) -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = self.save_copy().map(|s| s.record().to_vec()).into_iter().collect();
+        if let Stage::Area(a) = &self.stage {
+            out.extend(a.by_value());
+        }
+        out
     }
 
     fn frame_rate(&self) -> u32 {
@@ -1808,6 +2259,11 @@ mod tests {
 
     use super::*;
 
+    /// The volume of the disc at `iso`: whose code its scenes run.
+    pub(super) fn volume_of(iso: &std::path::Path) -> piney_data::volume::Volume {
+        Iso::open(iso).and_then(|mut d| d.volume()).expect("the disc's volume")
+    }
+
     /// The console's `items`: the categories, a search by name, a whole
     /// category, one row by `CAT ID`, and nothing found.
     #[test]
@@ -1840,6 +2296,7 @@ mod tests {
     }
 
     /// The area as its class, for the tests' looks into it.
+    #[derive(Clone)]
     pub(crate) enum MapKind<'a> {
         Field(&'a piney_world::field::area::FieldArea),
         Dungeon(&'a piney_world::dungeon::DungeonArea),
@@ -1957,6 +2414,15 @@ mod tests {
         dir
     }
 
+    /// The slot the Old Worlds rule gave Helba's mail: the top port slot.
+    fn helba_slot(s: &Session) -> u16 {
+        let Stage::Desktop(d) = &s.stage else { panic!("not on the desktop") };
+        let book = &d.desktop().expect("the desktop").state().rules;
+        let slot = piney_rules::bundled::old_worlds::slot(book).expect("Helba's mail has a slot");
+        assert_eq!(slot, 511, "the first port slot, 0.1.13's");
+        slot
+    }
+
     /// A session with an empty card in slot 1, so the boot's card check
     /// passes without a question.
     fn session(scripts: bool) -> Option<Session> {
@@ -2014,7 +2480,7 @@ mod tests {
         // Event 1's mail in the order it came: Yasuhiko's, the port's from
         // Helba, CC Corporation's two. The mailer lists the newest first,
         // so Helba's shows straight below CC Corporation's.
-        let helba = piney_event::extras::HELBA_MAIL;
+        let helba = helba_slot(&s) as i16;
         let save = s.save_mut().expect("the desktop's save");
         let order: Vec<i16> =
             (0..piney_data::save::MAIL_SLOTS).map(|i| save.mail_order(i)).take_while(|&m| m >= 0).collect();
@@ -2076,7 +2542,7 @@ mod tests {
         run(&mut s, &mut pad, 0..400, &[]);
         assert!(matches!(s.stage, Stage::Desktop(_)), "{}", Mode::title(&s));
         // The port's mail from Helba is in the box, already read.
-        let helba = piney_event::extras::HELBA_MAIL as usize;
+        let helba = helba_slot(&s) as usize;
         let save = s.save_mut().expect("the desktop's save");
         assert_eq!(save.mail(helba), 4, "Helba's mail read");
         assert!((0..piney_data::save::MAIL_SLOTS).any(|i| save.mail_order(i) == helba as i16), "in the order list");
@@ -2447,6 +2913,10 @@ mod tests {
     #[test]
     fn load_from_the_card() {
         use piney_desktop::savesys::{INDEX_SIZE, LOAD_DONE, LOAD_QUESTION, LOAD_SELECT};
+        if !piney_data::store::has_tables(piney_data::volume::Volume::Inf) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         let dir = empty_card();
         let mut card = FilesCard::slot1(piney_data::volume::Volume::Inf, &dir);
         assert!(card.make_dir(0));
@@ -3037,8 +3507,10 @@ mod tests {
         let flag = i32::from(save.i16(TOWN_MOVE_FLAG));
         let towns: Vec<i32> = (0..5).filter(|&t| flag & (1 << t) != 0 && t != here).collect();
         let marked = |server: i32| (0..5).any(|k| save.i32(GATE_LIST_MARK + 20 * server as usize + 4 * k) != 0);
+        // ChangeArea(0, t)'s server on this executable.
+        let exe = w.world().scene().exe;
         towns.iter().position(|&t| {
-            let s = piney_world::area::SERVER_OF_TOWN[t as usize];
+            let s = piney_world::area::server_of_town(exe, t).expect("a town of 0 or more");
             s != w.server() && marked(s)
         })
     }
@@ -3100,6 +3572,7 @@ mod tests {
 
     /// While held, the autopilot follows side event `n` alone (the side
     /// event surveys); the main story again once dropped.
+    #[derive(Clone)]
     pub(super) struct Follow;
 
     impl Follow {
@@ -3343,8 +3816,10 @@ mod tests {
             return Some(GateGoal::Area(row));
         }
         let flag = i32::from(save.i16(TOWN_MOVE_FLAG));
+        let exe = w.world().scene().exe;
         let town = (0..5).find(|&t| {
-            flag & (1 << t) != 0 && list(piney_world::area::SERVER_OF_TOWN[t as usize] as usize).contains(&area)
+            let s = piney_world::area::server_of_town(exe, t).expect("a town of 0 or more");
+            flag & (1 << t) != 0 && list(s as usize).contains(&area)
         })?;
         town_row(w, town).map(GateGoal::Town)
     }
@@ -3870,11 +4345,7 @@ mod tests {
             eprintln!("infection.iso not present; skipped");
             return None;
         }
-        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
-        let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
-        let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
-        let scene = piney_world::area::Scene::log_in(&mut state.save);
-        let mut s = Session::in_world(iso, archive, None, state, Some(vm), scene, None).unwrap();
+        let mut s = first_log_in(iso);
         let mut pad = Pad::default();
         let mut f = 0u64;
         while !matches!(s.stage, Stage::Area(ref t) if !t.in_town()) {
@@ -3895,6 +4366,15 @@ mod tests {
             each(&s);
         }
         Some((s, arrived))
+    }
+
+    /// A new game's first Log in, as the story helpers start it.
+    fn first_log_in(iso: PathBuf) -> Session {
+        let mut disc = Iso::open(&iso).unwrap();
+        let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
+        let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
+        let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
+        Session::in_world(iso, archive, None, state, Some(vm), scene, None).unwrap()
     }
 
     /// Prints what event 3 asked in the field: `cargo test --release -p
@@ -4076,7 +4556,7 @@ mod tests {
         let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
-        let scene = piney_world::area::Scene::log_in(&mut state.save);
+        let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
         let mut s = Session::in_world(iso, archive, None, state, Some(vm), scene, None).unwrap();
         let mut f = 0;
         let mut log = Vec::new();
@@ -4148,41 +4628,153 @@ mod tests {
     /// [`walk_to_east_portal`], `each` seeing each frame drawn too.
     fn walk_to_east_portal_frames(s: &mut Session, frames: u64, attack: bool, mut each: impl FnMut(&Session, &Frame)) {
         let mut pad = Pad::default();
-        let goal = [28600.0f32, 24600.0];
         for i in 0..frames {
-            let raw = {
-                let Stage::Area(a) = &s.stage else { break };
-                let w = a.world();
-                let c = w.combat();
-                let k = c.kite.unwrap();
-                let p = c.scene.chars[k].pos.map(f32::from_bits);
-                let (dx, dy) = (goal[0] - p[0], goal[1] - p[1]);
-                let enemies = c.enemies();
-                let foe = enemies.iter().copied().find(|&e| c.scene.chars[e].hp > 0);
-                let cam_z = f32::from_bits(w.camera().list.rot()[2]);
-                let still = Raw { analog: true, lx: 128, ly: 128, rx: 128, ry: 128, ..Raw::default() };
-                match foe {
-                    // Up to the goblin, then the attack button.
-                    Some(e) if attack => {
-                        let q = c.scene.chars[e].pos.map(f32::from_bits);
-                        let (ex, ey) = (q[0] - p[0], q[1] - p[1]);
-                        if ex * ex + ey * ey > 180.0 * 180.0 {
-                            stick_toward(cam_z, ex.atan2(-ey))
-                        } else if i.is_multiple_of(8) {
-                            Raw { buttons: Buttons::CROSS, ..still }
-                        } else {
-                            still
-                        }
-                    }
-                    _ if !enemies.is_empty() || dx * dx + dy * dy < 2500.0 * 2500.0 => still,
-                    _ => stick_toward(cam_z, dx.atan2(-dy)),
-                }
-            };
+            let Some(raw) = east_portal_pad(s, i, attack) else { break };
             pad.read(&raw);
             let frame = s.step(&pad);
             s.take_events();
             each(s, &frame);
         }
+    }
+
+    /// The pad [`walk_to_east_portal`] gives on its `i`th frame; None out
+    /// of the area.
+    fn east_portal_pad(s: &Session, i: u64, attack: bool) -> Option<Raw> {
+        let goal = [28600.0f32, 24600.0];
+        let Stage::Area(a) = &s.stage else { return None };
+        let w = a.world();
+        let c = w.combat();
+        let k = c.kite.unwrap();
+        let p = c.scene.chars[k].pos.map(f32::from_bits);
+        let (dx, dy) = (goal[0] - p[0], goal[1] - p[1]);
+        let enemies = c.enemies();
+        let foe = enemies.iter().copied().find(|&e| c.scene.chars[e].hp > 0);
+        let cam_z = f32::from_bits(w.camera().list.rot()[2]);
+        let still = Raw { analog: true, lx: 128, ly: 128, rx: 128, ry: 128, ..Raw::default() };
+        Some(match foe {
+            // Up to the goblin, then the attack button.
+            Some(e) if attack => {
+                let q = c.scene.chars[e].pos.map(f32::from_bits);
+                let (ex, ey) = (q[0] - p[0], q[1] - p[1]);
+                if ex * ex + ey * ey > 180.0 * 180.0 {
+                    stick_toward(cam_z, ex.atan2(-ey))
+                } else if i.is_multiple_of(8) {
+                    Raw { buttons: Buttons::CROSS, ..still }
+                } else {
+                    still
+                }
+            }
+            _ if !enemies.is_empty() || dx * dx + dy * dy < 2500.0 * 2500.0 => still,
+            _ => stick_toward(cam_z, dx.atan2(-dy)),
+        })
+    }
+
+    /// A save state in a battle: after event 3's lessons, Kite walked to
+    /// the east portal's goblins and attacking until the battle is on; a
+    /// snapshot there plays the fight on frame for frame after a restore,
+    /// and one with `rand()` a draw on does not.
+    #[test]
+    fn a_battle_restores() {
+        use crate::states::tests as st;
+        let Some((mut s, mut f)) = story_to_field(0) else { return };
+        let mut log = Vec::new();
+        story_until(&mut s, &mut f, "menu_ban false", 60, &mut log);
+        let fighting = |s: &Session| matches!(&s.stage, Stage::Area(a) if a.world().combat().battle.in_battle != 0);
+        for _ in 0..150 {
+            if fighting(&s) {
+                break;
+            }
+            walk_to_east_portal(&mut s, 10, true, |_| {});
+        }
+        assert!(fighting(&s), "no battle on: {}", Mode::title(&s));
+        let iso = crate::check_image("infection");
+        let mut run = st::Run::new(Box::new(s), None);
+        let fresh =
+            || st::Run::new(Box::new(crate::start::session(iso.clone(), st::archive_of(&iso), None, 3).unwrap()), None);
+        st::round_trip("battle", &mut run, &st::walker, (30, 240), st::RAND, &st::Fresh { iso: &iso, make: &fresh });
+    }
+
+    /// A rewind in a battle: a new game's first Log in played (every
+    /// frame's pad kept) through event 3's lessons to the east portal's
+    /// goblins until the battle is on, then those pads played again from
+    /// power-on as the window plays them, the sound hearing every frame's
+    /// events and the rewind keeping its states; in the fight, the rewind
+    /// held back 300 frames and let go plays on as a load of that point.
+    #[test]
+    fn a_battle_rewinds() {
+        use crate::rewind::tests as rt;
+        use crate::states::tests as st;
+        let Some((iso, archive)) = st::disc() else { return };
+        let pads = pads_to_a_battle(&iso);
+        let reached = pads.len() as u64;
+        let audio = piney_audio::Audio::headless(&iso).unwrap();
+        let mut run = st::Run::new(Box::new(first_log_in(iso.clone())), Some(audio));
+        let mut ring = crate::rewind::Ring::default();
+        let config = rt::defaults();
+        let player = |f: u64| pads.get(f as usize).copied().unwrap_or_else(|| st::walker(f));
+        let frames = (reached + 30, 240);
+        let to = rt::rewound("battle", &mut run, &mut ring, &config, &player, frames, st::RAND, (&iso, &archive));
+        assert!(to > reached, "the rewind went back to frame {to}, before the battle at {reached}");
+    }
+
+    /// The pads from power-on that log in, play event 3's lessons and walk
+    /// Kite out to his first battle, to its first frame.
+    fn pads_to_a_battle(iso: &std::path::Path) -> Vec<Raw> {
+        let mut s = first_log_in(iso.to_path_buf());
+        let mut pads = Vec::new();
+        let mut pad = Pad::default();
+        let mut step = |s: &mut Session, raw: Raw| {
+            pads.push(raw);
+            pad.read(&raw);
+            s.step(&pad);
+            s.take_events();
+        };
+        let fighting = |s: &Session| matches!(&s.stage, Stage::Area(a) if a.world().combat().battle.in_battle != 0);
+        let called = |s: &Session| match &s.stage {
+            Stage::Area(a) if !a.in_town() => a.calls().iter().any(|(_, c)| c.starts_with("menu_ban false")),
+            _ => false,
+        };
+        let mut f = 0u64;
+        while !called(&s) {
+            f += 1;
+            assert!(f < 30_000, "no lessons: {}", Mode::title(&s));
+            let raw = story_player(&s, f);
+            step(&mut s, raw);
+        }
+        for _ in 0..60 {
+            f += 1;
+            let raw = story_player(&s, f);
+            step(&mut s, raw);
+        }
+        let mut i = 0;
+        while !fighting(&s) {
+            assert!(i < 1500, "no battle on: {}", Mode::title(&s));
+            let raw = east_portal_pad(&s, i % 10, true).expect("the field");
+            step(&mut s, raw);
+            i += 1;
+        }
+        pads
+    }
+
+    /// What the ring costs the process from the first battle on: ten
+    /// minutes of the walker's pads, the rewind on and off
+    /// ([`crate::rewind::tests::memory`]): `cargo test -p piney-game
+    /// battle_ring_memory -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn battle_ring_memory() {
+        use crate::states::tests as st;
+        let Some((iso, _)) = st::disc() else { return };
+        let pads = pads_to_a_battle(&iso);
+        let start = || {
+            let audio = piney_audio::Audio::headless(&iso).unwrap();
+            let mut run = st::Run::new(Box::new(first_log_in(iso.clone())), Some(audio));
+            for raw in &pads {
+                let _ = run.frame(raw);
+            }
+            run
+        };
+        crate::rewind::tests::memory("battle", &start, &st::walker);
     }
 
     /// Kite walked up to `near` of event 3's east portal (28600, 24600)
@@ -4348,7 +4940,7 @@ mod tests {
             }
             // The fight as it goes from the game's rand() at 1, whatever
             // the set-up drew before.
-            a.world_mut().set_rand(1);
+            a.world_mut().state_mut().main.gens.rand = piney_data::rand::Rand(1);
             let save = &mut a.world_mut().state_mut().save;
             let free = (0..20).find(|&k| save.i16(piney_fieldui::items::SKILL_LIST + 2 * k) < 0).unwrap();
             save.set_i16(piney_fieldui::items::SKILL_LIST + 2 * free, 2);
@@ -4721,41 +5313,44 @@ mod tests {
         assert_eq!(s.save_mut().unwrap().i16(piney_battle::exp::SAVE_EROSION), 100);
     }
 
-    /// A member's item use reaches the world: in event 3's field Orca's AI
-    /// asks `ccUseItemRequest(Orca, Kite, recovery row 0, 0)` (as its
-    /// `UseItem` does; the stage queues the call), and the runtime runs the
-    /// use: the item's heal skill (150) runs.
+    /// A member's item use reaches the world: in a field Orca, holding
+    /// recovery row 0 and told by CHAT to cast its skill (150, Repth) on
+    /// Kite, has his AI ask `ccUseItemRequest(Orca, Kite, 10 << 16, 0)` (as
+    /// its `UseItem` does), which the battle makes at the call: the item
+    /// is spent and its heal skill (150) heals Kite.
     #[test]
     fn a_member_uses_an_item() {
-        let Some((mut s, mut f)) = story_to_field(0) else { return };
-        let mut log = Vec::new();
-        story_until(&mut s, &mut f, "menu_ban false", 60, &mut log);
-        {
-            let Stage::Area(a) = &mut s.stage else { panic!("left the area") };
-            if a.in_town() {
-                panic!("left the area")
-            }
-            let c = a.world_mut().combat_mut();
-            let (Some(k), Some(o)) = (c.kite, c.party.members[1]) else { panic!("no Orca in the party") };
-            let ch = &mut c.scene.chars[k];
-            ch.hp = ch.max_hp / 4;
-            c.member_items.push(piney_world::combat::MemberItem { user: o, target: k, code: 10 << 16, arg: 0 });
-        }
+        let Some((mut s, _)) = ride::in_field_on("infection", 25) else { return };
         let mut pad = Pad::default();
         let still = Raw { analog: true, lx: 128, ly: 128, rx: 128, ry: 128, ..Raw::default() };
-        let mut cast = None;
-        for _ in 0..30 {
+        let (mut ordered, mut healed) = (false, None);
+        for _ in 0..600 {
             pad.read(&still);
             s.step(&pad);
             s.take_events();
-            let Stage::Area(a) = &s.stage else { break };
-            let skills = a.world().combat().skills.borrow();
-            if let Some(r) = skills.runs.iter().find(|r| r.id == 150) {
-                cast = Some(r.id);
+            let Stage::Area(a) = &mut s.stage else { continue };
+            if !ordered && matches!(a.world().phase(), piney_world::Phase::Play(n) if n > 90) {
+                let save = &mut a.world_mut().state_mut().save;
+                let at = piney_data::save::by_id::item_list(2);
+                save.set_i16(at, 0);
+                save.set_u8(at + 2, 10);
+                save.set_u8(at + 3, 1);
+                let c = a.world_mut().combat_mut();
+                let (Some(k), Some(o)) = (c.kite, c.party.members[1]) else { panic!("no Orca in the party") };
+                let ch = &mut c.scene.chars[k];
+                ch.hp = ch.max_hp / 4;
+                a.world_mut().chat_cmd(o, 5, Some(k), 150);
+                ordered = true;
+            }
+            let c = a.world().combat();
+            let (Some(k), true) = (c.kite, ordered) else { continue };
+            let left = a.world().state().save.u8(piney_data::save::by_id::item_list(2) + 3);
+            if left == 0 && c.scene.chars[k].hp > c.scene.chars[k].max_hp / 4 {
+                healed = Some(c.scene.chars[k].hp);
                 break;
             }
         }
-        assert_eq!(cast, Some(150), "Orca's item skill (heal, 150) never ran");
+        assert!(healed.is_some(), "Orca's item skill (heal, 150) never healed Kite");
     }
 
     /// After [`drain_in_a_fight`] the goblin is its drained form: an enemy
@@ -6144,7 +6739,7 @@ mod tests {
         let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
-        let scene = piney_world::area::Scene::log_in(&mut state.save);
+        let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
         let mut s = Session::in_world(iso, archive.clone(), None, state, Some(vm), scene, None).unwrap();
         let mut gs = piney_gs::Gs::headless(piney_gs::Assets::new(archive)).unwrap();
         let mut pad = Pad::default();
@@ -6648,7 +7243,7 @@ mod tests {
                     _ => Buttons::UP,
                 };
                 let p = c.scene.chars[k].pos.map(f32::from_bits);
-                let list = if alive.is_empty() { c.ctrl.list(Kind::Circle) } else { alive.clone() };
+                let list = if alive.is_empty() { c.ctrl.list(Kind::Circle) } else { alive };
                 let target = list.iter().map(|&e| c.scene.chars[e].pos.map(f32::from_bits)).min_by(|a, b| {
                     let d = |q: [f32; 4]| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
                     d(*a).total_cmp(&d(*b))
@@ -6854,7 +7449,7 @@ mod tests {
         let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
-        let scene = piney_world::area::Scene::log_in(&mut state.save);
+        let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
         let mut s = Session::in_world(iso, archive.clone(), None, state, Some(vm), scene, None).unwrap();
         let mut gs = piney_gs::Gs::headless(piney_gs::Assets::new(archive)).unwrap();
         let mut pad = Pad::default();
@@ -6941,7 +7536,7 @@ mod tests {
         let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
-        let scene = piney_world::area::Scene::log_in(&mut state.save);
+        let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
         let mut s = Session::in_world(iso, archive, None, state, Some(vm), scene, None).unwrap();
         let mut f = 0;
         let mut log = Vec::new();
@@ -7048,23 +7643,19 @@ mod tests {
         let mut state = crate::world::new_game_state(&mut disc).unwrap();
         let wm = crate::area::story_world_man(&mut disc, 33, false).unwrap();
         assert_eq!(wm.field_type, 4, "area 33 is a lake");
-        let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+        let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
         scene.change_scene(2, scene.town, 33, 0, 0, 0, &mut state.save);
         assert_eq!(scene.area_prev, 0, "from the town");
+        // The town before stored the party as built (`ccStoreSpcCondition`
+        // as it is left); the dungeon's set-up restores it.
+        let mut carry = Carry { scene, world_man: wm, ..Carry::with_state(volume_of(&iso), state) };
+        carry.gcmn.spcs.store_as_built(&carry.state.save);
         let mut a = AreaMode::enter(
             &iso,
             &archive,
-            piney_world::World::enter(
-                &mut Iso::open(&iso).unwrap(),
-                archive.clone(),
-                state,
-                scene,
-                wm,
-                None,
-                Arrival::default(),
-                piney_world::chara::party::Spcs::default(),
-            )
-            .unwrap(),
+            piney_world::World::enter(&mut Iso::open(&iso).unwrap(), archive.clone(), carry, Arrival::default())
+                .map_err(|(e, _)| e)
+                .unwrap(),
             None,
         )
         .unwrap();
@@ -7099,14 +7690,15 @@ mod tests {
     }
 
     /// A lake (field type 4, story area 33) has two dungeons, and
-    /// `WORLD_MAN` keeps each (`dungeon[n]`): the lake's stairs down make
-    /// the second, of its own type (`dungeonType[1]`, not a lake), and the
-    /// way back up finds the lake as it was left, the party arriving at
-    /// its stairs (`GO(2)`, `DungeonArea::come_back`). Before, the one
-    /// dungeon kept was taken for whichever came next.
+    /// `WORLD_MAN::Quit` keeps only the one the party is in on the way
+    /// between them (`dungeon[dungeonPrev]` freed, INF main 0x0019cb3c):
+    /// the lake's stairs down make the second, of its own type
+    /// (`dungeonType[1]`, not a lake), and the way back up makes the lake
+    /// anew, the party arriving at its stairs (`GO(2)`,
+    /// `DungeonArea::come_back`) and its portals and gimmicks placed again
+    /// (`entryFlag[1]` cleared by the stairs down).
     #[test]
-    fn a_lake_keeps_both_its_dungeons() {
-        use piney_world::story_map::Kept;
+    fn a_lake_is_made_anew_on_the_way_back() {
         let iso = crate::check_image("infection");
         if !iso.exists() {
             return;
@@ -7116,26 +7708,18 @@ mod tests {
         let mut state = crate::world::new_game_state(&mut disc).unwrap();
         let wm = crate::area::story_world_man(&mut disc, 33, false).unwrap();
         assert_eq!(wm.field_type, 4, "area 33 is a lake");
-        let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+        let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
         scene.change_scene(1, scene.town, 33, -1, -1, -1, &mut state.save);
         scene.change_area(2, 0, &mut state.save);
         // Each visit plays a few frames, past the entry control's set-up:
         // the portals and gimmicks then in the lake (dungeon 0).
-        let visit = |state, scene, kept| {
+        let visit = |carry| {
             let mut a = AreaMode::enter(
                 &iso,
                 &archive,
-                piney_world::World::enter(
-                    &mut Iso::open(&iso).unwrap(),
-                    archive.clone(),
-                    state,
-                    scene,
-                    wm,
-                    kept,
-                    Arrival::default(),
-                    piney_world::chara::party::Spcs::default(),
-                )
-                .unwrap(),
+                piney_world::World::enter(&mut Iso::open(&iso).unwrap(), archive.clone(), carry, Arrival::default())
+                    .map_err(|(e, _)| e)
+                    .unwrap(),
                 None,
             )
             .unwrap();
@@ -7148,29 +7732,29 @@ mod tests {
             }
             let e = a.world().map_entries();
             let placed = (e.dungeon_circles.len(), e.gims.len());
-            let (state, _, scene, _, kept, _) = a.leave();
-            let Some(Kept::Dungeon(k)) = kept else { panic!("no dungeon kept") };
+            let (_, carry) = a.leave();
+            let k = &carry.maps.dungeons;
             let lakes: Vec<Option<bool>> =
-                k.slots.iter().map(|d| d.as_ref().map(|d| piney_data::dungeon::is_lake(d.dtype))).collect();
-            let back = k.slots[0].as_ref().map(|d| (d.position, d.floors[0].start[1]));
-            (state, scene, Some(Kept::Dungeon(k)), lakes, back, placed)
+                k.iter().map(|d| d.as_ref().map(|d| piney_data::dungeon::is_lake(d.dtype))).collect();
+            let back = k[0].as_ref().map(|d| (d.position, d.floors[0].start[1]));
+            (carry, lakes, back, placed)
         };
         // The lake; then down its stairs into the second dungeon.
-        let (mut state, mut scene, mut kept, lakes, _, first) = visit(state, scene, None);
+        let carry = Carry { scene, world_man: wm, ..Carry::with_state(volume_of(&iso), state) };
+        let (mut carry, lakes, _, first) = visit(carry);
         assert_eq!(lakes, [Some(true), None, None]);
         assert!(first.0 + first.1 > 0, "nothing placed in the lake: {first:?}");
+        assert_eq!(carry.world_man.entry_flag, [true, false, false], "EntryGimmick's flag for the lake");
         // The lake's stairs down clear its entryFlag (WORLD_MAN::Enter).
-        if let Some(Kept::Dungeon(k)) = &mut kept {
-            k.slots[0].as_mut().unwrap().gimmicks_placed = false;
-        }
-        scene.change_scene(2, -2, -2, 1, 0, 0, &mut state.save);
-        let (mut state, mut scene, kept, lakes, _, _) = visit(state, scene, kept);
-        assert_eq!(lakes, [Some(true), Some(false), None], "the second dungeon made, the lake kept");
-        // Back up to the lake's room left (lastRoom 0 here): the lake again,
-        // its portals and gimmicks placed again.
-        scene.change_scene(2, -2, -2, 0, 0, 0, &mut state.save);
-        let (_, _, _, lakes, back, again) = visit(state, scene, kept);
-        assert_eq!(lakes, [Some(true), Some(false), None]);
+        carry.world_man.entry_flag[0] = false;
+        carry.scene.change_scene(2, -2, -2, 1, 0, 0, &mut carry.state.save);
+        let (mut carry, lakes, _, _) = visit(carry);
+        assert_eq!(lakes, [None, Some(false), None], "the lake freed, the second dungeon made");
+        // Back up to the lake's room left (lastRoom 0 here): the lake made
+        // again, the second freed, its portals and gimmicks placed again.
+        carry.scene.change_scene(2, -2, -2, 0, 0, 0, &mut carry.state.save);
+        let (_, lakes, back, again) = visit(carry);
+        assert_eq!(lakes, [Some(true), None, None]);
         let (pos, stairs) = back.unwrap();
         assert_eq!(pos, stairs, "at the lake's stairs down");
         assert_eq!(again, first, "the lake's portals and gimmicks again");
@@ -8181,6 +8765,10 @@ mod tests {
     /// Issue #77: Mac Anu's frame times, a diagnostic.
     mod mac_anu_frames;
 
+    /// The no-cheese dungeon mode: a dungeon left as it was played.
+    mod no_cheese;
+    mod rules;
+
     /// A story start's session (`--mode story:N`), its event task recording
     /// the blocks it plays. None without the disc.
     fn story_session(n: i32) -> Option<Session> {
@@ -8244,8 +8832,8 @@ mod tests {
         match std::mem::replace(&mut s.stage, Stage::Gone) {
             Stage::Desktop(d) => d.leave().1,
             Stage::TopPage(t) => t.leave().1,
-            Stage::Area(w) if w.in_town() => w.leave().1,
-            Stage::Area(a) if !a.in_town() => a.leave().1,
+            Stage::Area(w) if w.in_town() => w.leave().0,
+            Stage::Area(a) if !a.in_town() => a.leave().0,
             _ => None,
         }
     }
@@ -8688,7 +9276,7 @@ mod area15 {
     use piney_data::iso::Iso;
     use piney_input::{Buttons, Raw};
 
-    use super::tests::KindOf;
+    use super::tests::{KindOf, volume_of};
     use super::*;
 
     pub(super) fn disc() -> Option<(PathBuf, Arc<Archive>)> {
@@ -8707,7 +9295,7 @@ mod area15 {
     pub(super) fn start(iso: &Path, archive: &Arc<Archive>, field: Option<i32>) -> Session {
         let mut d = Iso::open(iso).unwrap();
         let mut state = crate::world::new_game_state(&mut d).unwrap();
-        let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+        let mut scene = piney_world::area::Scene::first_log_in(volume_of(iso), &mut state.save);
         let mut wm = None;
         if let Some(n) = field {
             wm = Some(crate::area::story_world_man(&mut d, n, false).unwrap());
@@ -8896,11 +9484,9 @@ mod area15 {
             server: 0,
             save: &save,
             event_start: [0; 4],
-            field_rand: piney_data::dungeon::Rng::new(0),
-            move_tex: Default::default(),
-            scroll_statics: [0; piney_desktop::SCROLL_STATICS],
+            field_rand: &mut piney_data::dungeon::Rng::new(0),
             def_se: 0,
-            kept: None,
+            kept: &mut None,
             cc: &mut cc,
         };
         let giant = &piney_world::story_map::giant::GIANT;
@@ -8989,7 +9575,8 @@ mod area15 {
     /// (`compulsionGameOver`): the next frame `ccThGameCtrl` signals it,
     /// then `ccSndGameOver`, `ccThGameOver`'s noise and the television
     /// switching off (sound 90), the field's tasks gone, the GAME OVER clip,
-    /// and the soft reset to the title.
+    /// and the soft reset to the title, which keeps main's memory: the title
+    /// holds `lastRnd` and `ccRand` as the field's last frame left them.
     #[test]
     fn a_game_over_ends_at_the_title() {
         let Some((iso, archive)) = disc() else { return };
@@ -9003,6 +9590,7 @@ mod area15 {
         a.world_mut().compulsion_game_over = true;
         let (mut sound, mut tv, mut title_at) = (None, None, None);
         let mut pad = Pad::default();
+        let mut main = None;
         for f in 0..1500u32 {
             pad.read(&Raw { analog: true, lx: 128, ly: 128, rx: 128, ry: 128, ..Raw::default() });
             s.step(&pad);
@@ -9013,9 +9601,16 @@ mod area15 {
                     _ => {}
                 }
             }
-            if matches!(s.stage, Stage::Title(_)) {
-                title_at = Some(f);
-                break;
+            match &s.stage {
+                Stage::Area(a) => main = Some(a.world().state().main.clone()),
+                Stage::Title(t) => {
+                    let main = main.as_ref().expect("the field's memory");
+                    assert_ne!(main.gens.rand_s, 0, "ccInitRand moved lastRnd on");
+                    assert_eq!((t.state.main.gens.rand_s, &t.state.main.gens.cc), (main.gens.rand_s, &main.gens.cc));
+                    title_at = Some(f);
+                    break;
+                }
+                _ => {}
             }
         }
         eprintln!("game over: sound {sound:?}, the TV off {tv:?}, the title {title_at:?}");
@@ -9225,7 +9820,7 @@ mod area15 {
         if a.in_town() {
             panic!("left the holy ground")
         }
-        let vm = a.leave().1.unwrap();
+        let vm = a.leave().0.unwrap();
         let passes: Vec<i32> = vm
             .trace
             .iter()

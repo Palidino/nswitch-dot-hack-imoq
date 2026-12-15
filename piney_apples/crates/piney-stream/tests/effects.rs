@@ -168,7 +168,8 @@ fn check(num: usize, text: &str) -> (usize, usize, BTreeMap<i16, usize>) {
 fn check_with(num: usize, text: &str, opts: Options) -> (usize, usize, BTreeMap<i16, usize>) {
     let fx = fixture(text);
     let mut iso = Iso::open(iso_path().unwrap()).unwrap();
-    let mut s = Stream::with_options(&mut iso, num, opts).unwrap();
+    let mut rand = piney_data::rand::Rand::default();
+    let mut s = Stream::with_options(&mut iso, num, opts, &mut rand).unwrap();
     let pad = Pad::default();
     let mut cues = Vec::new();
     let mut drawn = 0;
@@ -177,7 +178,7 @@ fn check_with(num: usize, text: &str, opts: Options) -> (usize, usize, BTreeMap<
         let mut extra = Vec::new();
         if k > 0 {
             assert!(!s.done(), "stream {num}: the stream ended before step {k}");
-            s.step(&pad);
+            s.step(&pad, &mut rand);
             for r in s.take_requests() {
                 match r {
                     Request::Effect { param, .. } => cues.push((k as u32, param)),
@@ -193,7 +194,7 @@ fn check_with(num: usize, text: &str, opts: Options) -> (usize, usize, BTreeMap<
         assert_eq!(extra, want.extra, "stream {num} step {k}: marks and divZ");
         let got = lines(s.effect_draws());
         assert_eq!((got.len(), fnv(&got)), want.draws, "stream {num} step {k}: {got:#?}");
-        assert_eq!(s.rand().next, want.rand, "stream {num} step {k}: rand");
+        assert_eq!(rand.0, want.rand, "stream {num} step {k}: rand");
         drawn += got.len();
         for (l, _) in s.effect_draws() {
             *layers.entry(*l).or_default() += 1;
@@ -417,7 +418,7 @@ fn str7100_effects_match_the_game() {
             fx.cues.iter().filter(|(step, _)| *step as usize == k).map(|&(_, param)| Cue { param, obj: 0 }).collect();
         let got = lines(&task.step(&cues, false, &mut rand));
         assert_eq!((got.len(), fnv(&got)), want.draws, "step {k}: {got:#?}");
-        assert_eq!(rand.next, want.rand, "step {k}: rand");
+        assert_eq!(rand.0, want.rand, "step {k}: rand");
         drawn += got.len();
     }
     eprintln!("str7100: {} steps, {drawn} primitives", fx.steps.len());

@@ -7,7 +7,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use glam::Mat4;
 use piney_data::Result;
@@ -33,7 +32,7 @@ const SPIN: F = 0x3d4c_cccd;
 const FLOOR: F = 0x4396_0000;
 
 /// One `LEAF` (0x50 bytes).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Leaf {
     /// +0x04: frames until the spin's direction is drawn again.
     pub timer: i32,
@@ -120,9 +119,9 @@ impl Leaf {
 
 /// The tree and its leaves (none outside the room), the `ccRandF`s owed,
 /// and where the last `Draw` put each leaf.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Leaves {
-    rooms: Rc<Rooms>,
+    rooms: piney_data::keyed::Keyed<Rooms>,
     pub tree: Option<Anm>,
     pub leaves: Vec<Leaf>,
     owed: u32,
@@ -152,7 +151,7 @@ impl MapSystem for Leaves {
             tree.play.forward(&file);
             tree.objects = self.rooms.pose_with(true, &tree.play, &tree.root, None);
         }
-        let Some(rng) = cx.core.field_rand.as_mut() else { return };
+        let rng = &mut *cx.carried.field_rand;
         self.matrices = self
             .leaves
             .iter_mut()

@@ -8,6 +8,7 @@
 use piney_data::classes::TownGameClass;
 use piney_data::statics::DrawPass;
 use piney_data::{Error, Result};
+use piney_desktop::ExeScroll;
 
 use crate::draw::{EFF_LAYER, OBJ_LAYER};
 use crate::ee::{F, ONE, V4};
@@ -20,7 +21,6 @@ use crate::systems::statics::ModelsDef;
 use crate::systems::{
     BuildCx, DRAW_BG, DrawCx, Hook, Kind, MapSystem, Others, PASSES, Piece, Request, Step, StepCx, SystemDef,
 };
-use crate::town::scroll_statics as statics;
 use crate::town::{BASE_TOWN, FogParams, TownDef};
 
 pub const FILE: &str = "town05";
@@ -66,7 +66,7 @@ pub const BG_COLOR: [u8; 3] = [0x80, 0xc0, 0xf0];
 pub const BG_STEP: [F; 3] = [0x3c23_d70a, 0x3ca3_d70a, 0x3a83_126f];
 
 static MODELS: ModelsDef = ModelsDef::on("RT_MODELTABLE05", OBJ_LAYER);
-static SCROLLS: ScrollsDef = ScrollsDef::statics(&BG_STEP, statics::TOWN05_BG, &[]);
+static SCROLLS: ScrollsDef = ScrollsDef::statics(&BG_STEP, ExeScroll::Town05Bg, &[]);
 static SKY_CLUMPS: SkyDef = SkyDef { clumps: &[SkyClump::on(SKY, -100)] };
 
 /// `ROOTTOWN05::DrawMap`: its own layers (2.0 a step, OUT gcmn 0x0043c7ec),
@@ -91,7 +91,7 @@ static MINIMAP: MinimapDef = MinimapDef {
     balloons: Balloons::OutsideRace,
     dim: Some([8, 46, 10, 45]),
     hold_fade: false,
-    pulse: statics::TOWN05_PULSE,
+    pulse: 4,
 };
 
 /// `ROOTTOWN05` (`town05`, whatever the crisis byte says): its `Draw` is
@@ -125,7 +125,7 @@ pub static LIA_FAIL: TownDef = TownDef {
 };
 
 /// One omni point's glow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Glow {
     /// +0x330: the pattern it draws while it waits.
     pub frame: u16,
@@ -137,7 +137,7 @@ pub struct Glow {
 
 /// Lia Fail's own: the omni points (w 1), their glows and the glow's
 /// `patNum`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Glows {
     pub points: [V4; GLOWS],
     pub glows: [Glow; GLOWS],
@@ -151,7 +151,7 @@ impl Glows {
         let file = &**cx.file;
         let pat_num = cloud::eff_pat_num(&file.ccs, GLOW).ok_or_else(|| Error::NotFound(format!("{FILE}: {GLOW}")))?;
         let pat_num = pat_num.max(1);
-        let rng = &mut cx.rng;
+        let rng = &mut *cx.rng;
         let glows = std::array::from_fn(|_| {
             let frame = rng.below(u32::from(pat_num)) as u16;
             let wait = rng.below(100) as i32 + 30;
@@ -179,7 +179,7 @@ impl MapSystem for Glows {
         if hook != Hook::Draw {
             return;
         }
-        let Some(rng) = &mut cx.core.field_rand else { return };
+        let rng = &mut *cx.carried.field_rand;
         let mut shown = Vec::with_capacity(GLOWS);
         for (k, g) in self.glows.iter_mut().enumerate() {
             if g.wait == 0 {
@@ -243,6 +243,28 @@ mod tests {
         );
     }
 
+    /// The constructor's draws are the game's one `fieldrand`'s: its three
+    /// per glow (OUT gcmn 0x0043cfd4, 0x0043cfe8, 0x0043d000) move the
+    /// stream on, and `GO(0)`'s town branch (OUT main 0x001ab39c-0x001ab3f4)
+    /// puts nothing back, so the town's first frames go on from there.
+    /// The town had drawn them on a copy it threw away.
+    #[test]
+    fn the_constructor_moves_fieldrand_on() {
+        let Some(archive) = crate::town::tests::archive() else { return };
+        let mut rng = piney_data::dungeon::Rng::new(0x1234_5678);
+        let mut copy = rng;
+        let t = Town::open_with(&archive, Volume::Out, 4, false, &mut rng).unwrap();
+        let g = t.systems().get::<Glows>().unwrap();
+        for x in &g.glows {
+            let frame = copy.below(u32::from(g.pat_num)) as u16;
+            let wait = copy.below(100) as i32 + 30;
+            let flicker = copy.below(15) as i32 + 1;
+            assert_eq!((x.frame, x.wait, x.flicker), (frame, wait, flicker));
+        }
+        assert_eq!(rng, copy, "the stream after the constructor's draws");
+        assert_eq!(rng.count, 3 * GLOWS as u32);
+    }
+
     /// Each frame: the sky, the rows by pass, the map, then the 19 glows;
     /// a glow waiting steps its pattern and its wait.
     #[test]
@@ -250,7 +272,8 @@ mod tests {
         let Some(mut t) = town() else { return };
         let before = t.systems().get::<Glows>().unwrap().glows;
         let cams = crate::camera::CamList::default();
-        t.step(&MapView::new(&cams, &crate::systems::NO_SCREEN));
+        let mut state = piney_desktop::SaveState::fresh();
+        t.step(&MapView::new(&cams, &crate::systems::NO_SCREEN), &mut crate::systems::Carried::of(&mut state));
         assert_eq!(t.frame()[0], Drawn::Piece(Kind::Sky, Piece::Clump(0)));
         assert!(t.frame().contains(&Drawn::Map));
         let glows = t.frame().iter().filter(|d| matches!(d, Drawn::Piece(Kind::Glows, _))).count();

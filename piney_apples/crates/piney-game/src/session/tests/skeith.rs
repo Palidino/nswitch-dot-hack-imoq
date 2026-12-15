@@ -20,7 +20,7 @@ fn arena() -> Option<Session> {
     let mut d = Iso::open(&iso).unwrap();
     let archive = Arc::new(Archive::new(d.read_path("DATA/DATA.BIN").unwrap()).unwrap());
     let mut state = crate::world::new_game_state(&mut d).unwrap();
-    let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let wm = crate::area::story_world_man(&mut d, 27, false).unwrap();
     scene.change_scene(1, 1, 1, -1, -1, -1, &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, None, scene, Some(wm)).unwrap();
@@ -156,7 +156,7 @@ fn skeith_plays_its_own_music() {
     let mut d = Iso::open(&iso).unwrap();
     let archive = Arc::new(Archive::new(d.read_path("DATA/DATA.BIN").unwrap()).unwrap());
     let mut state = crate::world::new_game_state(&mut d).unwrap();
-    let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let wm = crate::area::story_world_man(&mut d, 27, false).unwrap();
     // Area 27's dungeon, then its last door's ChangeArea(1, 1).
     scene.change_scene(2, 1, 27, 0, 4, 3, &mut state.save);
@@ -323,7 +323,7 @@ fn event_30_arena_from(prev: i32) -> Option<Session> {
     state.save.set_event_flag(30, f | ((1 << 20) - 1));
     // Block 11's status_set 0 4 (Dun Loireag, BlackRose along).
     state.save.set_u8(offset::EVENT_STATUS, 4);
-    let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let wm = crate::area::story_world_man(&mut d, 27, false).unwrap();
     scene.change_scene(1, 1, 1, -1, -1, -1, &mut state.save);
     scene.area_prev = prev;
@@ -854,7 +854,7 @@ fn drain_with_side(side: Side, mut each: impl FnMut(&mut Session, i16, i16, &FxC
             let menu = a.ui().ctrl.menu;
             if menu == 66 && !in_drain {
                 in_drain = true;
-                a.ui_mut().ctrl.rng = piney_fieldui::ctrl::MenuRand::Fixed(Box::new(|| 0));
+                a.ui_mut().ctrl.rng = piney_fieldui::ctrl::MenuRand::Fixed(piney_fieldui::ctrl::Numbers::new(|| 0));
             }
             if in_drain && menu != 66 {
                 break;
@@ -962,6 +962,7 @@ const FF_LEVEL_DOWN: &[u8] = b"1.2.1 3456";
 /// exp lost and effAfterDrain's wave (12), and at count 30 LEVEL DOWN.
 #[test]
 fn drain_side_effects_show() {
+    #[derive(Clone)]
     struct Case {
         id: i32,
         side: Side,
@@ -1104,7 +1105,7 @@ pub(super) fn event_107_arena() -> Option<Session> {
     let f = state.save.event_flag(107);
     state.save.set_event_flag(107, f | ((1 << 17) - 1));
     state.save.set_u8(offset::EVENT_STATUS, 1);
-    let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let wm = crate::area::story_world_man(&mut d, 46, false).unwrap();
     scene.change_scene(1, 2, 2, -1, -1, -1, &mut state.save);
     Some(Session::in_world(iso, archive, None, state, Some(start.vm), scene, Some(wm)).unwrap())
@@ -1303,7 +1304,7 @@ fn event_108_disc() -> Option<Session> {
     let f = state.save.event_flag(108);
     state.save.set_event_flag(108, f | ((1 << 21) - 1));
     state.save.set_u8(offset::EVENT_STATUS, 1);
-    let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let wm = crate::area::story_world_man(&mut d, 47, false).unwrap();
     let wm = crate::area::ev_area_number(&iso, 9, &wm, &state.save).unwrap();
     scene.change_scene(1, 2, 9, -1, -1, -1, &mut state.save);
@@ -1409,7 +1410,7 @@ pub(super) fn event_115_session() -> Option<Session> {
     for k in 10..=15 {
         state.save.set_u8(offset::EVENT_STATUS + k, 1);
     }
-    let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     // Area 52's `WORLD_MAN` (the event comes from its dungeon), then block
     // 11's `area 13`, which names no words but sets the event's area number.
     let wm = crate::area::story_world_man(&mut d, 52, false).unwrap();

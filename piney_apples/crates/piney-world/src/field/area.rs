@@ -8,14 +8,15 @@
 //! (docs/engine/field-walk.md). The weather, the ambient pictures and the
 //! background are the field type's systems ([`crate::field::def::FieldDef`]).
 
+use piney_data::keyed::Keyed;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 use piney_data::archive::Archive;
 use piney_data::dungeon::Rng;
 use piney_data::field::{self, Field, Kind, Tables};
+use piney_data::keyed::SharedSync;
 use piney_data::light::Light;
 use piney_data::volume::Volume;
 use piney_data::{Error, Result};
@@ -27,14 +28,11 @@ use crate::area::AreaCore;
 use crate::chara::pose::Play;
 use crate::draw::{self, Draw, FLOOR_LAYER, OBJ_LAYER, OBJ2_LAYER};
 use crate::ee::{self, F, ONE, V4};
-use crate::field::ambient::{BOOT_STATICS, Weather};
+use crate::field::ambient::Weather;
 use crate::field::def::FieldDef;
 use crate::hit::{HitModel, Hits};
 use crate::sprite::EffSprite;
-use crate::systems::{
-    BuildCx, Carried, CarriedMut, DrawCx, Drawn, FieldCx, FieldStatics, MapEvent, MapView, Request, Statics, Systems,
-    paint,
-};
+use crate::systems::{BuildCx, Carried, DrawCx, Drawn, FieldCx, MapEvent, MapView, Request, Systems, paint};
 use crate::town::TownLights;
 
 /// The field's size, 48,000 units a side (`WORLD_MAN` bounds in `GO(1)`).
@@ -59,7 +57,7 @@ fn obj2_type(kind: Kind) -> u32 {
 
 /// One placed object: a `FOBJECT` (base and tree objects, 0x50 bytes) or a
 /// `FOBJECT2` (the entrance, key, sub and lake objects, 0x80 bytes).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FieldObject {
     pub kind: Kind,
     /// A `FOBJECT2`.
@@ -88,8 +86,10 @@ pub struct FieldObject {
 }
 
 /// A field as `WORLD` holds it.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct FieldArea {
     /// The field type's def.
+    #[serde(with = "piney_data::keyed::fixed")]
     pub def: &'static FieldDef,
     /// The field's CCS file (`fieldccs[type]`, a hacked field's
     /// `fieldccs2[type]`), its collision (the height map and the objects'
@@ -97,13 +97,14 @@ pub struct FieldArea {
     /// takes it), `fieldrand` as `Generate` left it, which the drawing goes
     /// on drawing from, and the start.
     pub core: AreaCore,
-    pub field: Rc<Field>,
+    pub field: Keyed<Field>,
+    #[serde(with = "piney_data::keyed::fixed")]
     pub tables: &'static Tables,
     /// The background (`DrawBG`'s clumps and the lens flare's sun) and the
     /// effects' file (`field_eff`).
-    pub bg: Rc<SceneFile>,
-    pub eff: Option<Rc<SceneFile>>,
-    pub scene: field::Scene,
+    pub bg: Keyed<SceneFile>,
+    pub eff: Option<Keyed<SceneFile>>,
+    pub scene: Keyed<field::Scene>,
     /// Every object, in `Generate`'s order.
     pub objects: Vec<FieldObject>,
     /// `fobj2[]`: indices of the `FOBJECT2`s, in order.
@@ -119,9 +120,9 @@ pub struct FieldArea {
     pub list: Vec<usize>,
     /// The lit colours `WORLD::Init` wrote into the objects' models, by
     /// model; and the ground tiles' and covers' rewritten vertices.
-    lit: HashMap<u32, Arc<VertexEdits>>,
-    tile_edits: Vec<Arc<VertexEdits>>,
-    cover_edits: Vec<Arc<VertexEdits>>,
+    lit: HashMap<u32, SharedSync<VertexEdits>>,
+    tile_edits: Vec<SharedSync<VertexEdits>>,
+    cover_edits: Vec<SharedSync<VertexEdits>>,
     /// The ground tile model and the covers' models (MDL_ objects).
     ground_model: Option<u32>,
     cover_models: Vec<Option<u32>>,
@@ -129,33 +130,14 @@ pub struct FieldArea {
     drawn: Vec<(usize, i16)>,
     /// `WORLD`'s minimap (`crate::map::field`), made by the runtime.
     pub map: Option<Box<crate::map::field::FieldMap>>,
-    /// The field type's systems, what the last frame drew, what their
-    /// constructors started (for the host once the field is up), and the
-    /// drawing's statics as the field took them (a system the field lacks
-    /// leaves its own as they were).
+    /// The field type's systems, what the last frame drew, and what their
+    /// constructors started (for the host once the field is up).
     systems: Systems,
     frame: Vec<Drawn>,
     made: Vec<MapEvent>,
-    statics: FieldStatics,
 }
 
 impl FieldArea {
-    /// What outlives the field, into its systems: the executable's
-    /// statics, and the drawing's (the executable's own before any field).
-    pub fn take(&mut self, statics: &Statics, field: Option<&FieldStatics>) {
-        self.statics = field.copied().unwrap_or(BOOT_STATICS);
-        let carried = Carried { statics, move_tex: None, field: Some(&self.statics) };
-        self.systems.take(&carried);
-    }
-
-    /// The systems' statics written back, and the drawing's for the next
-    /// field.
-    pub fn put(&self, statics: &mut Statics) -> FieldStatics {
-        let mut field = self.statics;
-        self.systems.put(&mut CarriedMut { statics, move_tex: None, field: Some(&mut field) });
-        field
-    }
-
     /// The systems, for tests and probes to read by kind.
     pub fn systems(&self) -> &Systems {
         &self.systems
@@ -223,16 +205,6 @@ fn clump_nodes(scene: &piney_data::scene::Scene, clump: u32) -> Option<&[u32]> {
 /// The field's bounds as `GO(1)` sets them: 0..48000 both ways.
 pub const BOUNDS: [F; 4] = [0, 0, SIZE, SIZE];
 
-/// `WORLD::GetHeight` over a generated field, for `WORLD_MAN::GetHeight`.
-#[derive(Debug)]
-struct Heights(Rc<Field>);
-
-impl crate::hit::Heights for Heights {
-    fn height(&self, x: F, y: F) -> F {
-        self.0.get_height(x, y)
-    }
-}
-
 /// The ground distance of `d` (`FOBJECT::Draw`, OUT gcmn 0x005db030).
 pub(crate) fn ground_dist(volume: Volume, d: V4) -> F {
     ee::ground_dist(volume, d[0], d[1])
@@ -245,8 +217,8 @@ fn fade(d: F, near: F, far: F, len: F) -> F {
 
 impl FieldArea {
     /// [`FieldArea::with_world`] on server 0, not hacked.
-    pub fn new(archive: &Arc<Archive>, params: field::Params) -> Result<FieldArea> {
-        FieldArea::with_world(archive, Volume::Inf, params, 2, 0, None)
+    pub fn new(archive: &Arc<Archive>, params: field::Params, field_rand: &mut Rng) -> Result<FieldArea> {
+        FieldArea::with_world(archive, Volume::Inf, params, 2, 0, None, field_rand)
     }
 
     /// `WORLD::WORLD`, `Init` and `Generate` for `params` (a story area's
@@ -254,7 +226,9 @@ impl FieldArea {
     /// field type's systems. `hack` is `WORLD_MAN` +0xf0 (`SetHackFlag`),
     /// `server` `ccGame.server`; `centre` is `WORLD_MAN`'s centre as `Init`
     /// finds it (the last area's), the start when None: the flakes are
-    /// wrapped about the player on the first frame either way.
+    /// wrapped about the player on the first frame either way. `fieldrand`
+    /// is left as `Generate` leaves it.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_world(
         archive: &Arc<Archive>,
         volume: Volume,
@@ -262,6 +236,7 @@ impl FieldArea {
         hack: u32,
         server: i32,
         centre: Option<V4>,
+        field_rand: &mut Rng,
     ) -> Result<FieldArea> {
         let ft = params.field_type;
         let def = FieldDef::of(ft)
@@ -269,7 +244,7 @@ impl FieldArea {
             .ok_or_else(|| Error::NotFound(format!("field type {ft} has no field")))?;
         let tables = field::tables_of(volume);
         let generated = field::generate(tables, &params).map_err(|e| Error::Format(e.to_string()))?;
-        let field = Rc::new(generated);
+        let field = Keyed::with((volume, params), generated);
         // The field file (+0x6148): FIELD::SetCCS's models, SNOW's, the
         // minimap's texture; a hacked field's is fieldccs2's.
         let weather = Weather { field_type: ft, b: params.weather, hack: hack as i32 };
@@ -277,10 +252,11 @@ impl FieldArea {
         // isHacked other than 2: BGTBL2's background, light and fog.
         let hacked = hack != 2 && tables.backgrounds.has_hacked(ft);
         let bg_name = tables.backgrounds.file_name(ft, params.weather, hacked);
-        let bg = Rc::new(SceneFile::read(archive, &bg_name)?);
-        let eff = SceneFile::read(archive, tables.effect_ccs).ok().map(Rc::new);
-        let scene = field.scene_of(tables, &file.ccs, &bg.ccs, hacked)?;
-        let hit_models = crate::hit::HitModel::read(volume, &file.ccs)?;
+        let bg = SceneFile::read(archive, &bg_name)?;
+        let eff = SceneFile::read(archive, tables.effect_ccs).ok();
+        let key = field::SceneKey { volume, params, file: file.stem.clone(), background: bg_name, hacked };
+        let scene = Keyed::made_by(key, |_| field.scene_of(tables, &file.ccs, &bg.ccs, hacked))?;
+        let hit_models = crate::hit::HitModel::read(volume, &file)?;
         let mut model_hits = Vec::new();
 
         // WORLD::Init's CalcObjectVertexColor: the tables' clumps' rigid
@@ -307,7 +283,7 @@ impl FieldArea {
                     }
                     edits.rgb.extend(colours.iter().enumerate().map(|(v, c)| (k as u32, v as u32, [c[0], c[1], c[2]])));
                 }
-                lit.insert(m.object, Arc::new(edits));
+                lit.insert(m.object, SharedSync::new(edits));
             }
         }
 
@@ -377,7 +353,7 @@ impl FieldArea {
             .tiles
             .iter()
             .map(|t| {
-                Arc::new(VertexEdits {
+                SharedSync::new(VertexEdits {
                     z: t.z.iter().map(|&(v, z)| (0, u32::from(v), z)).collect(),
                     rgb: t.colours.iter().map(|&(v, c)| (0, u32::from(v), c)).collect(),
                     ..VertexEdits::default()
@@ -388,7 +364,7 @@ impl FieldArea {
             .covers
             .iter()
             .map(|c| {
-                Arc::new(VertexEdits {
+                SharedSync::new(VertexEdits {
                     z: c.z.iter().map(|&(v, z)| (0, u32::from(v), z)).collect(),
                     rgb: c.colours.iter().map(|&(v, c)| (0, u32::from(v), c)).collect(),
                     ..VertexEdits::default()
@@ -411,7 +387,7 @@ impl FieldArea {
             objects: Vec::new(),
         };
 
-        let heights: Rc<dyn crate::hit::Heights> = Rc::new(Heights(field.clone()));
+        let heights = crate::hit::Heights::Field(field.clone());
         let hits = Hits {
             volume,
             area: 1,
@@ -422,7 +398,7 @@ impl FieldArea {
             ..Hits::default()
         };
         let start = [field.start_pos[0], field.start_pos[1], field.start_pos[2], ONE];
-        let core = AreaCore { file, hits, lights, field_rand: None, start, written: Vec::new() };
+        let core = AreaCore { file, hits, lights, start, written: Vec::new() };
         let mut area = FieldArea {
             def,
             core,
@@ -447,13 +423,13 @@ impl FieldArea {
             systems: Systems::default(),
             frame: Vec::new(),
             made: Vec::new(),
-            statics: BOOT_STATICS,
         };
         // WORLD::Init's systems from the seed's fieldrand (before the
         // layout's draws), DrawBG's, then Generate's after SetStartPos from
         // the layout's.
         let bg_systems = if area.scene.background.hacked { def.hacked } else { def.plain };
-        let (systems, made, rng) = {
+        *field_rand = Rng::new(params.seed);
+        let (systems, made) = {
             let fcx = FieldCx { def, weather, server, field: Some(&area), centre: centre.unwrap_or(start) };
             let mut cx = BuildCx {
                 archive,
@@ -462,7 +438,7 @@ impl FieldArea {
                 file: &area.bg,
                 stem: "",
                 crisis: false,
-                rng: Rng::new(params.seed),
+                rng: &mut *field_rand,
                 map: None,
                 cc: None,
                 field: Some(fcx),
@@ -471,13 +447,12 @@ impl FieldArea {
             };
             let mut systems = Systems::build(def.init, &mut cx)?;
             systems.extend(bg_systems, &mut cx)?;
-            cx.rng = area.field.rng;
+            *cx.rng = area.field.rng;
             systems.extend(def.generate, &mut cx)?;
-            (systems, cx.made, cx.rng)
+            (systems, cx.made)
         };
         area.systems = systems;
         area.made = made;
-        area.core.field_rand = Some(rng);
         // SetDungeonEnter: FOBJECT2::HitEnable at the entrance's own place.
         if let Some(k) = area.objects.iter().position(|o| o.kind == Kind::Entrance) {
             let wp = area.objects[k].wp;
@@ -832,14 +807,20 @@ impl FieldArea {
     /// background for the frame (after the objects, the ground and the
     /// water), in the def's order: awake, its steps; asleep, the last
     /// frame's pieces again ([`FieldDef::asleep`]).
-    pub fn step(&mut self, v: &MapView, awake: bool, cc: Option<&mut dyn piney_battle::rand::Rng>) -> Vec<MapEvent> {
+    pub fn step(
+        &mut self,
+        v: &MapView,
+        awake: bool,
+        cc: Option<&mut dyn piney_battle::rand::Rng>,
+        carried: &mut Carried,
+    ) -> Vec<MapEvent> {
         let mut events = Vec::new();
         if awake {
             self.frame.clear();
-            self.systems.run_rand(self.def.order, &mut self.core, v, &mut self.frame, &mut events, cc);
+            self.systems.run_rand(self.def.order, &mut self.core, carried, v, &mut self.frame, &mut events, cc);
         } else {
             let mut kept = Vec::new();
-            self.systems.run(self.def.asleep, &mut self.core, v, &mut kept, &mut events);
+            self.systems.run(self.def.asleep, &mut self.core, carried, v, &mut kept, &mut events);
         }
         events
     }
@@ -1001,8 +982,9 @@ impl crate::area::AreaMap for FieldArea {
         self.core.hits.center = [x, y];
     }
 
-    fn put(&self, out: &mut piney_desktop::SaveState) {
-        out.field_ambient = Some(FieldArea::put(self, &mut out.scroll_statics));
+    /// Back into `WORLD_MAN`'s `WORLD` (+0x434).
+    fn keep(self: Box<Self>, maps: &mut crate::carry::KeptMaps) {
+        maps.field = Some(self);
     }
 
     /// `WORLD::Draw` and `DrawEffect`: the ground and objects round the
@@ -1012,7 +994,7 @@ impl crate::area::AreaMap for FieldArea {
         let v = MapView::of(cx.camera, cx.player, cx.odd);
         self.draw(cx.layers, cx.to_screen, v.player, v.eye(), cx.awake);
         cx.events.extend(self.take_made());
-        let events = self.step(&v, cx.awake, Some(&mut *cx.cc));
+        let events = self.step(&v, cx.awake, Some(&mut *cx.cc), &mut cx.carried);
         cx.events.extend(events);
         cx.sprites.extend(self.paint(cx.layers, cx.to_screen));
     }
@@ -1032,11 +1014,10 @@ impl crate::area::AreaMap for FieldArea {
     }
 
     /// `WORLD_MAN::EntryGimmick`'s field branch.
-    fn entries(&mut self, scene: &crate::area::Scene, wm: &crate::area::WorldMan) -> crate::combat::AreaEntries {
+    fn entries(&mut self, scene: &crate::area::Scene, wm: &mut crate::area::WorldMan) -> crate::combat::AreaEntries {
         let field = crate::combat::FieldEntries {
             gims: self.field_gims(scene.field),
             map: self.field.clone(),
-            rng: self.core.field_rand.expect("a field's fieldrand"),
             circle_ofs: wm.circle_ofs,
             event_area: scene.field,
             start: self.start_pos(),
@@ -1119,7 +1100,7 @@ fn model_fogged(
     layer: i16,
     to_screen: Mat4,
     d: &Draw,
-    edits: Option<&Arc<VertexEdits>>,
+    edits: Option<&SharedSync<VertexEdits>>,
     fog: draw::Fogging,
 ) {
     draw::model_edited(layers, layer, to_screen, d, edits, fog);
@@ -1161,7 +1142,8 @@ mod tests {
             protect: false,
             skip_init: false,
         };
-        FieldArea::new(archive, params).unwrap()
+        let mut rng = Rng::POWER_ON;
+        FieldArea::new(archive, params, &mut rng).unwrap()
     }
 
     /// Issue #38: each field object owns its `ccModelHit`s (`ccObj::Init`
@@ -1217,10 +1199,11 @@ mod tests {
             protect: false,
             skip_init: false,
         };
-        let mut f = FieldArea::with_world(&archive, Volume::Inf, params, 2, 0, None).unwrap();
+        let mut state = piney_desktop::SaveState::fresh();
+        let mut f =
+            FieldArea::with_world(&archive, Volume::Inf, params, 2, 0, None, &mut state.main.field_rand).unwrap();
         assert_eq!(f.systems().get::<Tobj>().and_then(|t| t.tobj.as_ref()).map(|t| t.server), Some(0));
         assert_eq!(f.take_made(), [MapEvent::SeLoopStart]);
-        f.take(&[0; piney_desktop::SCROLL_STATICS], None);
         let player = [24000f32.to_bits(), 24000f32.to_bits(), 0, 1f32.to_bits()];
         f.core.hits.center = [player[0], player[1]];
         let mut cc = piney_battle::rand::Genrand::default();
@@ -1228,7 +1211,7 @@ mod tests {
         let cams = crate::camera::CamList::new(Volume::Inf, crate::camera::Cam { pos: player, ..Default::default() });
         for i in 0..120 {
             let v = MapView { player, odd: i & 1 != 0, ..MapView::new(&cams, &crate::systems::NO_SCREEN) };
-            let events = f.step(&v, true, Some(&mut cc));
+            let events = f.step(&v, true, Some(&mut cc), &mut Carried::of(&mut state));
             let hums: Vec<F> =
                 events.iter().filter_map(|e| if let MapEvent::SeLoop(_, r) = e { Some(*r) } else { None }).collect();
             assert_eq!(hums.len(), 1, "frame {i}: {events:?}");

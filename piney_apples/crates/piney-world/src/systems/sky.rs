@@ -1,11 +1,11 @@
 //! `DrawBG`'s clumps: the sky, the sun, the cloud layers and mountains, and
 //! in crisis (`town0Nd`) the clumps over them, each at the origin, a dummy,
-//! the bob ([`super::bob::Bob`]) or a field's centre turned by its scrolls'
-//! turns on its own layer, its materials offset as the scrolls
+//! the bob ([`super::bob::Bob`]) or a field's centre turned by the
+//! turns its scroll steps on its own layer, its materials offset as the scrolls
 //! ([`super::scrolls::Scrolls`]) last wrote them.
 
+use piney_data::keyed::Keyed;
 use std::borrow::Cow;
-use std::rc::Rc;
 
 use glam::Mat4;
 use piney_data::volume::Volume;
@@ -13,14 +13,13 @@ use piney_data::{Error, Result};
 use piney_desktop::assets::SceneFile;
 
 use super::bob::Bob;
-use super::scrolls::Scrolls;
 use super::{BuildCx, DrawCx, Hook, Kind, MapSystem, Others, Piece, Request, StepCx};
 use crate::draw::Fogging;
 use crate::ee::ONE;
 use crate::town::clump_models;
 
 /// The layer a clump draws on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SkyLayer {
     /// One of `WORLD_MAN`'s layers, by priority.
     On(i16),
@@ -44,10 +43,10 @@ impl SkyLayer {
 /// bob (`EVENTAREA07`'s), or at a field's centre (`WORLD` +0x6140, z 0)
 /// turned about z by the scrolls' turn `k`: each `DrawBG`'s
 /// `SetMatrix_PosRotZYX`, unturned but at the centre.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum At {
     Origin,
-    Dummy(&'static str),
+    Dummy(#[serde(with = "piney_data::keyed::name")] piney_data::keyed::Name),
     Bob,
     Centre(Option<usize>),
 }
@@ -55,15 +54,15 @@ pub enum At {
 /// Which clump: one of the file's by name, or `WORLD::DrawBG`'s by its
 /// background row (`BGTBL`'s four, or `BGTBL2`'s `p` and four, by slot;
 /// field type 6's aurora).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ClumpName {
-    Named(&'static str),
+    Named(#[serde(with = "piney_data::keyed::name")] piney_data::keyed::Name),
     Row(usize),
     Aurora,
 }
 
 /// One clump of `DrawBG`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SkyClump {
     pub name: ClumpName,
     pub layer: SkyLayer,
@@ -99,7 +98,7 @@ pub struct SkyDef {
 }
 
 /// A clump as made: its models, and where the last `DrawBG` put it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Made {
     models: Vec<u32>,
     world: Mat4,
@@ -107,10 +106,11 @@ struct Made {
 
 /// `DrawBG`'s clumps: by the def's order, None where it makes none (the
 /// crisis sky outside crisis); each one's name as the file has it.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Sky {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static SkyDef,
-    file: Rc<SceneFile>,
+    file: Keyed<SceneFile>,
     made: Vec<Option<Made>>,
     names: Vec<String>,
 }
@@ -187,7 +187,9 @@ impl MapSystem for Sky {
             return;
         }
         let bob = others.get::<Bob>().map_or(0, Bob::z);
-        let turn = others.get::<Scrolls>().map_or([0; 2], |s| s.turn);
+        // The field's turns (`rot2.z`, `rot3.z`), statics of the executable
+        // `WORLD::DrawBG` steps beside its scroll.
+        let turn = cx.carried.statics.world_bg_turn;
         let [x, y] = cx.core.hits.center;
         for (k, (c, made)) in self.def.clumps.iter().zip(&mut self.made).enumerate() {
             let Some(made) = made else { continue };

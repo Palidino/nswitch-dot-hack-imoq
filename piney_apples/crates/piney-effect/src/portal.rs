@@ -41,7 +41,7 @@ const FADE_LEN: F = 0x4416_0000;
 const VIEW_CONE: i16 = 12288;
 
 /// What the portal asks of the rest of the game.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CircleEvent {
     /// `ccSeOn3D(se, pos)`.
     Sound3d { se: i32, pos: V4 },
@@ -58,7 +58,7 @@ pub enum CircleEvent {
 }
 
 /// What `ccEntryObj::routine` and the world leave for the portal's `main`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CircleInput {
     /// `ccEntryObj` +0xe0 bit 2 `freezeFlag` (Kite beyond 10000) and bit 4
     /// `dispSW` (within 7000), +0xe4 `plDist`.
@@ -74,7 +74,7 @@ pub struct CircleInput {
 }
 
 /// A `ccMcPart` (0x70 bytes): one spark.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct McPart {
     /// +0x00 bit 0 `anmFlag`: its life is over.
     pub anm_flag: bool,
@@ -139,7 +139,7 @@ pub fn camera_transparency(volume: Volume, pos: V4, eye: V4, player: V4, bounds:
 }
 
 /// The portal.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MagicCircle {
     /// Its file in [`Assets`] ([`Assets::add_file`]), the circle and its
     /// animations, the spark's Eff chunk.
@@ -176,7 +176,7 @@ pub struct MagicCircle {
 }
 
 /// What a frame of the portal did.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct CircleFrame {
     /// `main`'s result: the entry control deletes the portal.
     pub delete: bool,
@@ -633,7 +633,7 @@ mod tests {
         let mut iso = piney_data::iso::Iso::open(ISO).unwrap();
         let archive = piney_data::archive::Archive::new(iso.read_path("DATA/DATA.BIN").unwrap()).unwrap();
         let mut fx = crate::Effects::new(&archive, iso.volume().unwrap()).unwrap();
-        fx.assets.add_file(&archive, FILE).unwrap();
+        crate::files::Assets::add_file(&mut fx.assets, &archive, FILE).unwrap();
         let mut r = || 0;
         let eye = [0, k(-1200.0), k(500.0), ONE];
         let cam = Camera { eye, cam_pos: eye, cam_view: [0, 0, k(250.0), ONE], ..Camera::default() };
@@ -688,7 +688,7 @@ mod tests {
         let mut iso = piney_data::iso::Iso::open(ISO).unwrap();
         let archive = piney_data::archive::Archive::new(iso.read_path("DATA/DATA.BIN").unwrap()).unwrap();
         let mut fx = crate::Effects::new(&archive, iso.volume().unwrap()).unwrap();
-        let k = fx.assets.add_file(&archive, FILE).unwrap();
+        let k = crate::files::Assets::add_file(&mut fx.assets, &archive, FILE).unwrap();
         let file = &fx.assets.files[k];
         let obj = ObjRef { file: k, object: file.ccs.find_object(CLUMP).unwrap() };
         let mut play = Play::new(file, OPENING).unwrap();

@@ -7,12 +7,12 @@
 //! 11 opens, 0 closes). `ccChgate::main` (0x00459280) draws within 4500 of
 //! Kite (docs/engine/field-game.md).
 
-use std::rc::Rc;
+use piney_data::keyed::Keyed;
 use std::sync::Arc;
 
 use glam::Mat4;
 use piney_data::archive::Archive;
-use piney_data::light::{AnimLight, Light};
+use piney_data::light::Light;
 use piney_data::{Error, Result};
 use piney_desktop::assets::SceneFile;
 use piney_desktop::layers::Layers;
@@ -50,7 +50,7 @@ pub const SE_CLOSE: i32 = 72;
 pub use crate::chara::char::{camera_transparency, w2p};
 
 /// What the gate did in a frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GateFrame {
     /// Within 4500 of the player: the gate's anm stepped.
     pub near: bool,
@@ -63,12 +63,13 @@ pub struct GateFrame {
 }
 
 /// One scene file's animation on a clump.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Anm {
     play: Play,
     nodes: Vec<u32>,
     /// Its light records, and the light as the last step left it (black,
     /// `ccOmniLight::Init`, before the first).
-    lights: Vec<AnimLight>,
+    lights: Option<piney_data::keyed::Keyed<town::AnimLights>>,
     light: Light,
 }
 
@@ -79,7 +80,7 @@ impl Anm {
         let mut a = Anm {
             play: Play { anim: 0, time: 0, posed: 0, frame_spd: 256, hidden: Vec::new() },
             nodes,
-            lights: Vec::new(),
+            lights: None,
             light: BLACK,
         };
         a.set(file, anim)?;
@@ -89,7 +90,7 @@ impl Anm {
     /// `ccAnm::SetAnm`: frame 0, its light new and black.
     fn set(&mut self, file: &SceneFile, anim: &str) -> Result<()> {
         self.play = Play::new(file, anim).ok_or_else(|| Error::NotFound(anim.into()))?;
-        self.lights = town::anim_lights(file, self.play.anim)?.1;
+        self.lights = Some(town::AnimLights::of(file, self.play.anim)?);
         self.light = BLACK;
         Ok(())
     }
@@ -98,7 +99,7 @@ impl Anm {
     /// under the anm's `root`, its parent).
     fn forward(&mut self, file: &SceneFile, root: &[V4; 4]) -> bool {
         let ended = self.play.forward(file);
-        if let Some(l) = self.lights.first() {
+        if let Some(l) = self.lights.as_ref().and_then(|l| l.0.first()) {
             self.light = l.at(self.play.posed, root);
         }
         ended
@@ -109,8 +110,9 @@ impl Anm {
 const BLACK: Light = Light::BLACK;
 
 /// A Root Town's Chaos Gate.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Gate {
-    pub file: Rc<SceneFile>,
+    pub file: Keyed<SceneFile>,
     /// +0x40 `pos` (DMY_gate's position) and +0x60 `dirc` (0, 0, -pi).
     pub pos: V4,
     pub dirc: V4,
@@ -140,7 +142,7 @@ impl Gate {
     /// `ccSetChaosGate` and `ccChgate::ccChgate`: `town` is the town's file,
     /// which holds `DMY_gate`.
     pub fn new(archive: &Arc<Archive>, town: &SceneFile) -> Result<Gate> {
-        let file = Rc::new(SceneFile::read(archive, FILE)?);
+        let file = SceneFile::read(archive, FILE)?;
         let dummy = town
             .ccs
             .find_object(DUMMY)

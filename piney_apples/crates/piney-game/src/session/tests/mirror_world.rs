@@ -88,7 +88,7 @@ fn in_area_66_dungeon(disc: &str) -> Option<Session> {
     let f = state.save.event_flag(115);
     state.save.set_event_flag(115, f | piney_event::state::DONE);
     state.save.set_event_flag(163, 0b11);
-    let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let wm = crate::area::story_world_man(&mut d, 66, false).unwrap();
     scene.change_scene(2, 1, 66, 0, 2, 0, &mut state.save);
     Some(Session::in_world(iso, archive, None, state, Some(vm), scene, Some(wm)).unwrap())
@@ -210,10 +210,10 @@ fn fields_66_and_91_are_their_maps() {
         let mut d = Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(d.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let (mut state, vm) = crate::start::state_at(&iso, 116).unwrap();
-        let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+        let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
         let wm = crate::area::story_world_man(&mut d, field, false).unwrap();
         scene.change_scene(1, 1, field, -1, -1, -1, &mut state.save);
-        let mut s = Session::in_world(iso.clone(), archive, None, state, Some(vm), scene, Some(wm)).unwrap();
+        let mut s = Session::in_world(iso, archive, None, state, Some(vm), scene, Some(wm)).unwrap();
         let mut pad = Pad::default();
         let mut door = None;
         for _ in 0..400 {
@@ -335,7 +335,7 @@ fn in_dun_loireag() -> Option<(Session, &'static piney_data::area::AreaTables)> 
     let tables = crate::area::area_tables(&mut d).unwrap();
     let (mut state, vm) = crate::start::state_at(&iso, 116).unwrap();
     state.save.set_u8(offset::LAST_TOWN, piney_world::town::dun_loireag::DUN_LOIREAG.no as u8);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, Some(vm), scene, None).unwrap();
     let mut pad = Pad::default();
     for _ in 0..300 {
@@ -365,8 +365,10 @@ fn gate_to_66(s: &mut Session, tables: &piney_data::area::AreaTables) -> (piney_
             && let Some(m) = a.world().area().kind().story().filter(|m| m.def == &piney_world::story_map::sky::MIRROR)
         {
             assert!(!m.systems().get::<Clouds>().unwrap().started, "the map drew before the first look");
-            let v = &m.systems().get::<Scrolls>().unwrap().v;
-            return (m.core.field_rand.expect("the sky draws from fieldrand"), [v[0], v[1]]);
+            // The scroll its first step goes on from: gcmn's row, in place.
+            assert!(m.systems().get::<Scrolls>().is_some());
+            let state = a.world().state();
+            return (state.main.field_rand, state.gcmn.move_tex.ea04[0]);
         }
     }
     panic!("no Mirror World: {}", Mode::title(s));
@@ -431,11 +433,7 @@ fn the_mirror_worlds_scroll_carries_across_visits() {
     if !w.in_town() {
         unreachable!()
     }
-    assert_eq!(
-        w.world().state().move_tex[piney_world::story_map::move_tex::EA04],
-        left,
-        "the town carries gcmn's data"
-    );
+    assert_eq!(w.world().state().gcmn.move_tex.ea04[0], left, "the town carries gcmn's data");
     for _ in 0..100 {
         pad.read(&still());
         s.step(&pad);
@@ -448,9 +446,11 @@ fn the_mirror_worlds_scroll_carries_across_visits() {
     if a.in_town() {
         unreachable!()
     }
-    let mut state = a.world().state_out();
-    crate::session::log_in(&s.iso, &mut state, 0);
-    assert_eq!(state.move_tex, [[0; 2]; piney_desktop::MOVE_TEX_ROWS]);
+    let state = a.world().state().clone();
+    let mut carry = piney_world::carry::Carry::with_state(volume_of(&s.iso), state);
+    crate::session::log_in(&s.iso, &mut carry, 0);
+    let state = carry.state;
+    assert_eq!(state.gcmn.move_tex, piney_desktop::MoveTex::FILE);
 }
 
 /// Worklog 473: area 15's `EA_moveTex02` is gcmn's data too: Infection's
@@ -459,7 +459,6 @@ fn the_mirror_worlds_scroll_carries_across_visits() {
 #[test]
 fn the_holy_grounds_scroll_carries_across_visits() {
     use piney_world::story_map::holy_ground::HOLY_GROUND;
-    use piney_world::story_map::move_tex as scroll;
     use piney_world::systems::scrolls::Scrolls;
     let Some((iso, archive)) = crate::session::area15::disc() else { return };
     let mut d = Iso::open(&iso).unwrap();
@@ -473,9 +472,10 @@ fn the_holy_grounds_scroll_carries_across_visits() {
         s.take_events();
     };
     let scroll_of = |s: &Session| match &s.stage {
+        // The scroll as its steps leave it, in place in gcmn's row.
         Stage::Area(a) if !a.in_town() => a.world().area().kind().story().filter(|e| e.def == &HOLY_GROUND).map(|e| {
-            let v = &e.systems().get::<Scrolls>().unwrap().v;
-            [v[0], v[1]]
+            assert!(e.systems().get::<Scrolls>().is_some());
+            a.world().state().gcmn.move_tex.ea02[0]
         }),
         _ => None,
     };
@@ -512,7 +512,7 @@ fn the_holy_grounds_scroll_carries_across_visits() {
     if !w.in_town() {
         panic!("{}", Mode::title(&s))
     }
-    assert_eq!(w.world().state().move_tex[scroll::EA02], left);
+    assert_eq!(w.world().state().gcmn.move_tex.ea02[0], left);
     let (again, _) = visit(&mut s);
     assert_eq!(again, left, "the second visit's scroll");
 }
@@ -529,19 +529,19 @@ fn dun_loireags_scrolls_carry_across_visits() {
     use piney_world::systems::scrolls::Scrolls;
     use piney_world::systems::water::Water;
     use piney_world::town::dun_loireag::DUN_LOIREAG;
-    use piney_world::town::scroll_statics as statics;
     let Some((mut s, tables)) = in_dun_loireag() else { return };
     let town = |s: &Session| match &s.stage {
         Stage::Area(w) if w.in_town() && w.world().area().get::<piney_world::town::Town>()?.def == &DUN_LOIREAG => {
             let systems = w.world().area().get::<piney_world::town::Town>()?.systems();
             let v = systems.get::<Scrolls>()?.v.clone();
-            Some(([v[0], v[1]], v[2], systems.get::<Water>()?.u))
+            systems.get::<Water>()?;
+            Some(([v[0], v[1]], v[2], w.world().state().main.statics.town02_water))
         }
         _ => None,
     };
     // The live statics, where the town's map steps its pulse.
     let pulse = |s: &Session| match &s.stage {
-        Stage::Area(w) => w.world().state().scroll_statics[statics::TOWN02_PULSE],
+        Stage::Area(w) => w.world().state().main.statics.pulses.towns[1],
         _ => panic!("{}", Mode::title(s)),
     };
     let left = town(&s).expect("Dun Loireag");
@@ -553,7 +553,7 @@ fn dun_loireags_scrolls_carry_across_visits() {
     if a.in_town() {
         panic!("{}", Mode::title(&s))
     }
-    let carried = a.world().state_out().scroll_statics;
+    let carried = a.world().state().main.statics;
     a.gate_out();
     a.vm_mut().unwrap().disable();
     let mut pad = Pad::default();
@@ -571,11 +571,11 @@ fn dun_loireags_scrolls_carry_across_visits() {
     let pulse_back = pulse(&s);
     // u$1777 steps 0.005 a frame and wraps at 1: the town back goes on
     // from what the field carried, a few steps on, not from 0.
-    let carried_u = f32::from_bits(carried[statics::TOWN02_WATER]);
+    let carried_u = f32::from_bits(carried.town02_water);
     let on = (f32::from_bits(back.2) - carried_u).rem_euclid(1.0);
     assert!(carried_u > 0.0, "the field carried no u$1777");
     assert!(on < 0.05, "u$1777 restarted: {carried_u} then {}", f32::from_bits(back.2));
-    let carried_v = f32::from_bits(carried[statics::TOWN02_BG]);
+    let carried_v = f32::from_bits(carried.town02_bg[0]);
     let v_on = (f32::from_bits(back.0[0]) - carried_v).rem_euclid(1.0);
     assert!(v_on < 0.1, "v$1346 restarted: {carried_v} then {}", f32::from_bits(back.0[0]));
     // r$1488 steps with each drawn frame: the field (a story map, no
@@ -588,17 +588,19 @@ fn dun_loireags_scrolls_carry_across_visits() {
             at
         })
     };
-    let carried_pulse = carried[statics::TOWN02_PULSE];
+    let carried_pulse = carried.pulses.towns[1];
     assert!(!steps(0).any(|r| r == carried_pulse), "the field carried no r$1488: {carried_pulse:#x}");
     assert!(steps(carried_pulse).any(|r| r == pulse_back), "r$1488 did not go on: {pulse_back:#x}");
     assert!(!steps(0).any(|r| r == pulse_back), "r$1488 restarted: {pulse_back:#x}");
-    let mut state = match &s.stage {
-        Stage::Area(w) if w.in_town() => w.world().state_out(),
+    let state = match &s.stage {
+        Stage::Area(w) if w.in_town() => w.world().state().clone(),
         _ => unreachable!(),
     };
-    let before = state.scroll_statics;
-    crate::session::log_in(&s.iso, &mut state, 0);
-    assert_eq!(state.scroll_statics, before, "log in leaves the executable's statics");
+    let before = state.main.statics;
+    let mut carry = piney_world::carry::Carry::with_state(volume_of(&s.iso), state);
+    crate::session::log_in(&s.iso, &mut carry, 0);
+    let state = carry.state;
+    assert_eq!(state.main.statics, before, "log in leaves the executable's statics");
 }
 
 /// Worklog 592: Dun Loireag's signs (`RT02ICONPOS`) are gcmn's data, kept
@@ -614,7 +616,7 @@ fn dun_loireags_signs_carry_across_visits() {
     let Some((mut s, tables)) = in_dun_loireag() else { return };
     let slot = SignTable::Rt02.slot();
     let signs = |s: &Session| match &s.stage {
-        Stage::Area(w) => w.world().state().town_signs[slot],
+        Stage::Area(w) => w.world().state().gcmn.town_signs[slot],
         _ => panic!("{}", Mode::title(s)),
     };
     let in_town = |s: &Session| {
@@ -633,7 +635,7 @@ fn dun_loireags_signs_carry_across_visits() {
     if a.in_town() {
         panic!("{}", Mode::title(&s))
     }
-    let carried = a.world().state_out().town_signs[slot].expect("the field carries the signs");
+    let carried = a.world().state().gcmn.town_signs[slot].expect("the field carries the signs");
     assert_eq!(carried.map(|r| r.alpha), [0, 0, 128, 128, 128, 128], "{carried:?}");
     assert!(carried.iter().all(|r| r.tmpx != -1), "{carried:?}");
     a.gate_out();
@@ -654,10 +656,12 @@ fn dun_loireags_signs_carry_across_visits() {
     assert_eq!(back, Some(carried), "the town back holds the signs it left");
     let want: Vec<i32> = (0..=32).map(|k| 4 * k).collect();
     assert_eq!(fade_in, want, "the northern sign fades in again");
-    let mut state = match &s.stage {
-        Stage::Area(w) if w.in_town() => w.world().state_out(),
+    let state = match &s.stage {
+        Stage::Area(w) if w.in_town() => w.world().state().clone(),
         _ => panic!("{}", Mode::title(&s)),
     };
-    crate::session::log_in(&s.iso, &mut state, 0);
-    assert_eq!(state.town_signs, [None; piney_desktop::SIGN_TABLES], "log in loads GCMN.PRG again");
+    let mut carry = piney_world::carry::Carry::with_state(volume_of(&s.iso), state);
+    crate::session::log_in(&s.iso, &mut carry, 0);
+    let state = carry.state;
+    assert_eq!(state.gcmn.town_signs, [None; piney_desktop::SIGN_TABLES], "log in loads GCMN.PRG again");
 }

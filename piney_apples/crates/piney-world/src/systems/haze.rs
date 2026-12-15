@@ -4,8 +4,8 @@
 //! heading, scaled 1.3 wide, at transparency 0.7. While the tasks sleep it
 //! stands as it was, its sampling brought up to the camera.
 
+use piney_data::keyed::Keyed;
 use std::borrow::Cow;
-use std::rc::Rc;
 
 use glam::Mat4;
 use piney_data::Result;
@@ -35,8 +35,7 @@ pub(super) fn sampled(file: &SceneFile, name: &str) -> Option<WaterZero> {
     let o = file.ccs.find_object(name)?;
     let target = file.scene.ext.get(&o).copied().unwrap_or(o);
     let id = file.obj_model.get(&target).copied()?;
-    let model = piney_data::model::models(&file.ccs).ok()?.into_iter().find(|m| m.object == id)?;
-    Some(WaterZero { model, st: None, reach: 0x7f7f_ffff })
+    crate::town::FileModel::of(file, id).ok().map(WaterZero::sampled)
 }
 
 /// `waterUVModifi` of `water` for the posed object whose model is its own,
@@ -55,17 +54,17 @@ pub(super) fn sample(water: &mut WaterZero, file: &SceneFile, play: &Play, root:
 
 /// The haze: its file, animation and model as read (none without the
 /// file), where the last frame put it.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Haze {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static HazeDef,
-    made: Option<(Rc<SceneFile>, Play, WaterZero)>,
+    made: Option<(Keyed<SceneFile>, Play, WaterZero)>,
     pub matrix: [V4; 4],
 }
 
 impl Haze {
     pub fn new(def: &'static HazeDef, cx: &mut BuildCx) -> Result<Haze> {
         let made = SceneFile::read(cx.archive, FILE).ok().and_then(|f| {
-            let f = Rc::new(f);
             let play = Play::new(&f, ANIM)?;
             let water = sampled(&f, MODEL)?;
             Some((f, play, water))
@@ -95,7 +94,7 @@ impl MapSystem for Haze {
     fn step(&mut self, hook: Hook, cx: &mut StepCx, _: &mut Others) {
         match hook {
             Hook::Draw => {
-                self.matrix = self.stand(&Env::of(cx), cx.view.draw_turn());
+                self.matrix = self.stand(&Env::of(cx.core, cx.view), cx.view.draw_turn());
                 if let Some((file, play, _)) = &mut self.made {
                     play.forward(file);
                 }

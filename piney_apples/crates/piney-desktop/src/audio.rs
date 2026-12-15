@@ -7,12 +7,13 @@
 
 use piney_data::tables::desktop;
 use piney_data::tables::sjis::encode;
+use piney_data::volume::Volume;
 use piney_draw::TexRef;
 use piney_input::{Buttons, Pad};
 
 use crate::anm::Ctx;
 use crate::assets::Assets;
-use crate::content::{self, StrData, WaveData};
+use crate::content::{self, Rows, StrData, WaveData};
 use crate::kanji::dec2sjis;
 use crate::layers::{KANJI_LAYER, RESK_LAYER};
 use crate::mail::{MailCtx, cursor_alpha, cursor_texture, frame};
@@ -20,6 +21,7 @@ use crate::save::SaveState;
 use crate::sprite::Sprite;
 use crate::view::LayerView;
 use crate::{Request, Se, fade};
+use piney_data::keyed::Keyed;
 use piney_data::tables::kanji;
 
 /// `Numremit`: rows a list shows.
@@ -65,7 +67,7 @@ pub mod cell {
     pub const SCROLL: (i32, i32, i32, i32) = (0, 368, 7, 7);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Keys {
     push: u32,
     unpush: u32,
@@ -79,10 +81,18 @@ struct Keys {
 /// the game#W", 1 "for #YVol." 2 "#W movies.", 3-4 "Watch movies " /
 /// "you've obtained.", 5-6 "Change desktop " / "music.", 7 "???", 8
 /// "#YClear the game#W.", 9-10 "Cannot be used in" / "Parody Mode.".
+#[derive(Clone)]
 struct Strings {
     snd_mode: Vec<u8>,
     str_mode: Vec<u8>,
     lock: Vec<Vec<u8>>,
+}
+
+/// The disc's texts, never changed: a state writes none of them.
+impl piney_data::keyed::OfVolume for Strings {
+    fn of_volume(_: Volume) -> Strings {
+        Strings::new()
+    }
 }
 
 impl Strings {
@@ -96,7 +106,7 @@ impl Strings {
 }
 
 /// A fading element of the movie's (`ccScFade`), and its frames drawn.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Fade {
     c0: u32,
     c1: u32,
@@ -104,13 +114,15 @@ struct Fade {
 }
 
 /// `Audio_control`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Audio {
     curs: (TexRef, i32),
+    #[serde(with = "piney_data::keyed::of_volume")]
     strings: Strings,
     /// The disc's `volumeNum`: Movie Mode opens once it is cleared.
     volume_num: i32,
-    waves: Vec<WaveData>,
-    streams: Vec<StrData>,
+    waves: Keyed<Rows<WaveData>>,
+    streams: Keyed<Rows<StrData>>,
     /// `WaveList`: `Wave` indices.
     pub wave_list: Vec<usize>,
     /// `StrList` and `StrNumList`: `Stream` indices and their volumes.
@@ -146,8 +158,8 @@ impl Audio {
     /// The constructor (0x00405b70) and the tables as the overlay loads
     /// them.
     pub fn new(assets: &Assets, save: &SaveState) -> piney_data::Result<Self> {
-        let waves = content::waves(assets.volume);
-        let streams = content::streams(assets.volume);
+        let waves = content::rows(assets.volume, content::waves);
+        let streams = content::rows(assets.volume, content::streams);
         Ok(Audio {
             curs: cursor_texture(&assets.desk),
             strings: Strings::new(),

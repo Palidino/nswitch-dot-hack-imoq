@@ -34,6 +34,7 @@ const SPARK_ALPHA: F = 0x3e4c_cccd;
 /// What a firefly reads of the world: the player's place and the map's
 /// bounds (`ccTransPosW2P` / `P2W`), and for type 1 the camera and the
 /// ground.
+#[derive(Clone)]
 pub struct Fly<'a> {
     /// The disc's volume: its code's square roots.
     pub volume: piney_data::volume::Volume,
@@ -62,7 +63,7 @@ impl Fly<'_> {
 }
 
 /// One `FIREFLY2`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Firefly {
     /// +0: 0 wanders about its base, 1 roams about the camera (field type
     /// 9).
@@ -93,7 +94,7 @@ pub struct Firefly {
 
 /// What one firefly's `Draw` sends: `ccEff::Draw(pos, pattern)` with the
 /// transparency and scale the ccEff holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FireflyDraw {
     pub pos: V4,
     pub pattern: u16,

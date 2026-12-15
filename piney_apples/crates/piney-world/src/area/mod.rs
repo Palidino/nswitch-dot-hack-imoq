@@ -6,12 +6,11 @@
 //! `ChangeRequest(6, 7)`. -2 keeps a value, -1 is none
 //! (docs/engine/field-game.md).
 
-use std::rc::Rc;
+use piney_data::keyed::Keyed;
 use std::sync::Arc;
 
 use piney_battle::entry::DifficultyIn;
 use piney_data::archive::Archive;
-use piney_data::dungeon::Rng;
 use piney_data::save::{SaveData, offset};
 use piney_data::volume::Volume;
 use piney_data::{Error, Result};
@@ -26,15 +25,15 @@ pub use map::{AreaMap, Disp, EnterCx, Exit, MapFrame};
 
 /// What every area holds, a Root Town ([`crate::town::Town`]) and each
 /// story map alike: its scene file (the stream `marker_pos` reads, +0x1a4
-/// on an `EVENTAREA`), its collision, its light group, `fieldrand` when its
-/// draws take from it (None leaves the game's as the map found it), and
+/// on an `EVENTAREA`), its collision, its light group, and
 /// `WORLD_MAN.eventStartPos` as a story map's `SetStartPos` left it (w the
-/// facing; a town's stays 0).
+/// facing; a town's stays 0). Its draws take `fieldrand` where the game
+/// keeps it, in the carry ([`crate::systems::Carried`]).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct AreaCore {
-    pub file: Rc<SceneFile>,
+    pub file: Keyed<SceneFile>,
     pub hits: Hits,
     pub lights: TownLights,
-    pub field_rand: Option<Rng>,
     pub start: V4,
     /// Dummies of the file whose rotation the game wrote (from Mutation
     /// on, `setMerchant`'s Event NPC's), by name: the markers read them so
@@ -60,13 +59,27 @@ impl AreaCore {
         let file = SceneFile::read_kept(archive, stem)?;
         let anim = file.anim(light_anim).ok_or_else(|| Error::NotFound(light_anim.into()))?;
         let lights = TownLights { fog: Some(fog), ..crate::town::read_lights(&file, anim, lights, tables)? };
-        let hits = Hits::new(tables, HitModel::read(tables, &file.ccs)?);
-        Ok(AreaCore { file, hits, lights, field_rand: None, start: [0; 4], written: Vec::new() })
+        let hits = Hits::new(tables, HitModel::read(tables, &file)?);
+        Ok(AreaCore { file, hits, lights, start: [0; 4], written: Vec::new() })
     }
 }
 
-/// `@1489` (main 0x00306dc0): each town's server.
-pub const SERVER_OF_TOWN: [i32; 8] = [0, 1, 2, 3, 4, 0, 1, 2];
+/// `@1489` (INF main 0x00306dc0): each town's server, as Infection's
+/// `ccGame::ChangeScene` reads it ([`server_of_town`]).
+const INF_SERVER_OF_TOWN: [i32; 8] = [0, 1, 2, 3, 4, 0, 1, 2];
+
+/// `ccGame::ChangeScene`'s server for `town` on `volume`'s executable, or
+/// None where it leaves the server as it was. Infection looks a town of 0
+/// or more up in `@1489` (INF main 0x001673cc-0x001673ec); Mutation on set
+/// the server to the town, whatever it is (MUT 0x00167560-0x0016756c, OUT
+/// 0x001667b0, QUA 0x00166640): Quarantine's town 5 is server 5, and a
+/// town of -1 makes the server -1.
+pub fn server_of_town(volume: Volume, town: i32) -> Option<i32> {
+    match volume {
+        Volume::Inf => usize::try_from(town).ok().map(|t| INF_SERVER_OF_TOWN[t.min(7)]),
+        _ => Some(town),
+    }
+}
 
 /// The areas.
 pub mod kind {
@@ -75,9 +88,17 @@ pub mod kind {
     pub const DUNGEON: i32 = 2;
 }
 
-/// `ccGame`'s scene fields (+0x14..+0x48).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `ccGame::ChangeRequest`'s mode 5, `ccSetupNewGame` (log in).
+pub const NEW_GAME_MODE: i32 = 5;
+/// `ccGame::ChangeRequest`'s mode 6, `ccSetupGameCtrl` (The World's set-up).
+pub const GAME_CTRL_MODE: i32 = 6;
+
+/// `ccGame`'s scene fields (+0x14..+0x48), and the executable whose
+/// `ccGame` it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Scene {
+    /// The volume whose code runs `ChangeScene` ([`server_of_town`]).
+    pub exe: Volume,
     pub area: i32,
     pub area_prev: i32,
     pub server: i32,
@@ -104,11 +125,24 @@ pub struct Scene {
 pub const PLAY_TIME_MAX: i32 = 0x0cdf_e5c4;
 
 impl Scene {
-    /// `ccGame::InitScene` (0x00167320): every field and its previous -1,
-    /// area 0 (`ccGame::ChangeRequest(5)` for a new game).
-    pub fn init() -> Scene {
+    /// `ccGame::Init` (INF main 0x00167180)'s scene on `exe`'s code: the
+    /// clocks zeroed, then `InitScene` ([`Scene::init_scene`]); at power-on
+    /// and a soft reset.
+    pub fn init(exe: Volume) -> Scene {
+        Scene::scene_init(exe, [0; 4])
+    }
+
+    /// `ccGame::InitScene` (0x00167320): the area, every field and their
+    /// previous values -1 (+0x14 .. +0x48); the clocks stay.
+    pub fn init_scene(&mut self) {
+        *self = Scene::scene_init(self.exe, self.game_cnt);
+    }
+
+    /// `InitScene`'s scene with the clocks `game_cnt`.
+    fn scene_init(exe: Volume, game_cnt: [i32; 4]) -> Scene {
         Scene {
-            area: 0,
+            exe,
+            area: -1,
             area_prev: -1,
             server: -1,
             town: -1,
@@ -122,7 +156,26 @@ impl Scene {
             dungeon_prev: -1,
             floor_prev: -1,
             block_prev: -1,
-            game_cnt: [0; 4],
+            game_cnt,
+        }
+    }
+
+    /// `ccGame::ChangeRequest(mode, ..)` (INF main 0x001671e0), its part in
+    /// the scene: `InitScene` for any mode but mode 6's set-up (so every
+    /// way out of The World, log in's own request among them), then the
+    /// clocks: `gameCnt[0]` zeroed, [1] when the scene is replaced
+    /// (`CheckSceneReplace`), [2] when the area left was a town or none
+    /// (`areaPrev` 0 or -1).
+    pub fn change_request(&mut self, mode: i32) {
+        if mode != GAME_CTRL_MODE {
+            self.init_scene();
+        }
+        self.game_cnt[0] = 0;
+        if self.changed() {
+            self.game_cnt[1] = 0;
+        }
+        if matches!(self.area_prev, 0 | -1) {
+            self.game_cnt[2] = 0;
         }
     }
 
@@ -136,20 +189,26 @@ impl Scene {
         }
     }
 
-    /// What TOPPAGE's Log in leaves: `InitScene`, then
+    /// TOPPAGE's Log in (`ccThToppageCtrl::_Exit`, toppage.prg
+    /// 0x00401458): `ChangeRequest(5, 8)`, then
     /// `ChangeArea(0, saveData.lastTown)`.
-    pub fn log_in(save: &mut SaveData) -> Scene {
-        let mut s = Scene::init();
+    pub fn log_in(&mut self, save: &mut SaveData) {
+        self.change_request(NEW_GAME_MODE);
         let town = i32::from(save.u8(offset::LAST_TOWN) as i8);
-        s.change_area(kind::TOWN, town, save);
+        self.change_area(kind::TOWN, town, save);
+    }
+
+    /// The first Log in after power-on ([`Scene::init`], [`Scene::log_in`]).
+    pub fn first_log_in(exe: Volume, save: &mut SaveData) -> Scene {
+        let mut s = Scene::init(exe);
+        s.log_in(save);
         s
     }
 
-    /// `ccGame::ChangeScene(a, t, fd, d, f, b)` and its `ChangeRequest(6,
-    /// 7)`'s clocks (0x001671e0): `gameCnt[0]` zeroed, [1] when the scene
-    /// is replaced (`CheckSceneReplace`), [2] when the area left was a town
-    /// or none (`areaPrev` 0 or -1). The rest of `ChangeRequest` is the
-    /// caller's.
+    /// `ccGame::ChangeScene(a, t, fd, d, f, b)` (0x00167380): each field
+    /// moved to its previous and set when the argument is -1 or more (the
+    /// server by the town, [`server_of_town`]), then `ChangeRequest(6, 7)`
+    /// ([`Scene::change_request`]).
     #[allow(clippy::too_many_arguments)]
     pub fn change_scene(&mut self, a: i32, t: i32, fd: i32, d: i32, f: i32, b: i32, save: &mut SaveData) {
         self.town_prev = self.town;
@@ -158,8 +217,8 @@ impl Scene {
             save.set_u8(offset::LAST_TOWN, t as u8);
         }
         self.server_prev = self.server;
-        if self.town >= 0 {
-            self.server = SERVER_OF_TOWN[(self.town as usize).min(7)];
+        if let Some(server) = server_of_town(self.exe, self.town) {
+            self.server = server;
         }
         self.field_prev = self.field;
         if fd >= -1 {
@@ -181,13 +240,7 @@ impl Scene {
         if a >= -1 {
             self.area = a;
         }
-        self.game_cnt[0] = 0;
-        if self.changed() {
-            self.game_cnt[1] = 0;
-        }
-        if matches!(self.area_prev, 0 | -1) {
-            self.game_cnt[2] = 0;
-        }
+        self.change_request(GAME_CTRL_MODE);
     }
 
     /// `ccGame::ChangeArea(a, n)`.
@@ -240,6 +293,13 @@ impl Scene {
         if self.changed() { crate::Request::AllSoundOff } else { crate::Request::EvVoiceStop }
     }
 
+    /// `cameraInit`'s test (INF main 0x00160a18): a dungeon's set-up on the
+    /// floor of the same dungeon as before, where the field camera keeps
+    /// its heading, pitch and distance.
+    pub fn same_floor(&self) -> bool {
+        self.area == kind::DUNGEON && self.dungeon == self.dungeon_prev && self.floor == self.floor_prev
+    }
+
     pub fn changed(&self) -> bool {
         self.area != self.area_prev
             || self.town != self.town_prev
@@ -263,7 +323,7 @@ impl Scene {
 }
 
 /// A scene set-up's restock ([`Scene::restock`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Restock {
     Nothing,
     /// `SetTradeItemTown`.
@@ -289,14 +349,35 @@ impl Restock {
 mod tests {
     use super::*;
 
-    /// `ccSetupGameCtrl`'s restocks: Log in and each way out of a town the
-    /// trade lists, a town from a field or dungeon the kit too, nothing
-    /// between a field and its dungeon or from a floor to the next.
+    /// Log in's `WORLD_MAN::Init` makes a random area with `hackFlag` 2
+    /// and `eventAreaNumber` -1 (`game.field`), even in the crisis, and
+    /// keeps the last story map's `eventStartPos`.
+    #[test]
+    fn init_keeps_the_start_and_sets_the_hack_flag() {
+        use piney_data::store::Table;
+        if !piney_data::store::has_tables(piney_data::volume::Volume::Inf) {
+            eprintln!("skipped: no tables");
+            return;
+        }
+        let t = piney_data::area::AreaTables::of(piney_data::volume::Volume::Inf);
+        let (code, _) = piney_data::area::world_man_init(t, 1000, 0, false);
+        let code = code.expect("an area");
+        let before = WorldMan { event_start: [1, 2, 3, 4], hack: 3, event: 7, ..WorldMan::default() };
+        let wm = before.init(&code, t, true, false);
+        assert_eq!((wm.hack, wm.event, wm.event_start), (2, -1, [1, 2, 3, 4]));
+        assert_eq!(wm.words, [code.a, code.b, code.c]);
+    }
+
+    /// `ccSetupGameCtrl`'s restocks: each way out of a town the trade
+    /// lists, a town from a field or dungeon or from Log in (`areaPrev`
+    /// -1 after its `InitScene`) the kit too, nothing between a field and
+    /// its dungeon or from a floor to the next.
     #[test]
     fn restocks_by_the_scene_left() {
         let mut save = SaveData::default();
-        let mut s = Scene::log_in(&mut save);
-        assert_eq!(s.restock(), Restock::Trades);
+        let mut s = Scene::first_log_in(Volume::Inf, &mut save);
+        assert_eq!((s.area, s.area_prev), (kind::TOWN, -1));
+        assert_eq!(s.restock(), Restock::KitAndTrades);
         s.change_area(kind::FIELD, 14, &mut save);
         assert_eq!(s.restock(), Restock::Trades);
         s.change_area(kind::DUNGEON, 14, &mut save);
@@ -309,6 +390,12 @@ mod tests {
         assert_eq!(s.restock(), Restock::Trades);
         s.change_area(kind::DUNGEON, 3, &mut save);
         assert_eq!(s.restock(), Restock::Trades);
+        // Log out (ChangeRequest(4)) and in again from the dungeon.
+        s.game_cnt = [5, 6, 7, 8];
+        s.change_request(4);
+        s.log_in(&mut save);
+        assert_eq!((s.area_prev, s.restock()), (-1, Restock::KitAndTrades));
+        assert_eq!(s.game_cnt, [0, 0, 0, 8], "InitScene keeps the clocks; [3] runs on");
     }
 
     /// `gameCnt`: [2] runs from the town's gate through the field and
@@ -317,7 +404,7 @@ mod tests {
     #[test]
     fn the_clocks_run_from_the_gate() {
         let mut save = SaveData::default();
-        let mut s = Scene::log_in(&mut save);
+        let mut s = Scene::first_log_in(Volume::Inf, &mut save);
         for _ in 0..10 {
             s.add_play_time(1);
         }
@@ -339,7 +426,7 @@ mod tests {
     #[test]
     fn to_the_field_and_back() {
         let mut save = SaveData::default();
-        let mut s = Scene::log_in(&mut save);
+        let mut s = Scene::first_log_in(Volume::Inf, &mut save);
         assert_eq!((s.area, s.town, s.server, s.field), (0, 0, 0, -1));
         // Event 2's `scene area=1 town=0 field=14`.
         s.change_scene(1, 0, 14, -1, -1, -1, &mut save);
@@ -362,12 +449,12 @@ mod tests {
     fn the_gates_calls() {
         use piney_data::area::Go;
         let mut save = SaveData::default();
-        let mut s = Scene::log_in(&mut save);
+        let mut s = Scene::first_log_in(Volume::Inf, &mut save);
         // A story area's field from the Chaos Gate.
         s.go(Go::ChangeArea(1, 14), &mut save);
         assert_eq!((s.area, s.town, s.field, s.dungeon), (1, 0, 14, -1));
         // Field type 4: a story area's first dungeon at once.
-        let mut s = Scene::log_in(&mut save);
+        let mut s = Scene::first_log_in(Volume::Inf, &mut save);
         s.go(Go::ChangeScene([2, -2, 31, 0, 0, 0]), &mut save);
         assert_eq!((s.area, s.area_prev, s.town, s.field, s.dungeon, s.floor, s.block), (2, 0, 0, 31, 0, 0, 0));
         assert!(s.changed());
@@ -377,7 +464,7 @@ mod tests {
 /// What `WORLD_MAN` holds of the area three words make
 /// (`WORLD_MAN::SimGenerateCode` main 0x0019e5c0, `docs/engine/area-words.md`)
 /// and `GO` reads: the field's and dungeons' seeds and attributes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorldMan {
     /// +0x44 `fieldSeed`, +0x48 `dungeonSeed[3]`.
     pub field_seed: u32,
@@ -424,6 +511,15 @@ pub struct WorldMan {
     /// outlives the map: a map that sets none (Quarantine's field 126)
     /// stands the party where the last one did.
     pub event_start: [u32; 4],
+    /// +0x100 `lastRoom`: the lake's room whose stairs led down to the
+    /// second dungeon (`Enter`, main 0x0019e238), where `GO(2)` brings the
+    /// party back up.
+    pub last_room: i32,
+    /// +0x58 `entryFlag[1..4]`, one a dungeon: `EntryGimmick` (main
+    /// 0x001a1fe0) placed its boxes, portals and idols. A lake's stairs and
+    /// `GoField` clear the one left (0x0019e104, 0x0019e240, 0x0019e45c);
+    /// `GO(0)` and `GO(1)` clear all three (0x001a03b8, 0x001a0548).
+    pub entry_flag: [bool; 3],
 }
 
 /// The save flag the volume's `SetDungeonTypeFromField` reads: the crisis
@@ -470,15 +566,36 @@ impl WorldMan {
             circle_ofs: code.attrs.circle_ofs,
             item_ofs: code.attrs.item_ofs,
             ev_enemy: info.map_or(255, |i| i.enemy),
-            // SimGenerateCode leaves it; the caller carries it over.
+            // SimGenerateCode leaves these; the caller carries them over.
             event_start: [0; 4],
+            last_room: 0,
+            entry_flag: [false; 3],
         }
     }
 
-    /// `self` with `eventStartPos` as `before` held it (a new area's
-    /// words rewrite the code, not the start).
-    pub fn keeping_start(self, before: Option<&WorldMan>) -> WorldMan {
-        WorldMan { event_start: before.map_or(self.event_start, |b| b.event_start), ..self }
+    /// `self` with what `before` held that the words do not write
+    /// (`eventStartPos`, `lastRoom`, `entryFlag`): a new area's words
+    /// rewrite the code, not the rest of `WORLD_MAN`.
+    pub fn keeping_own(self, before: &WorldMan) -> WorldMan {
+        WorldMan { event_start: before.event_start, last_room: before.last_room, entry_flag: before.entry_flag, ..self }
+    }
+
+    /// `WORLD_MAN::Init` (INF main 0x0019ccb0, MUT 0x001b1720), log in's,
+    /// on `self`: `hackFlag` (+0xf0) 2 whatever the crisis, then the
+    /// random area `code` ([`piney_data::area::world_man_init`]) by
+    /// `SimGenerateCode` and `SetDungeonTypeFromField`; then
+    /// `eventAreaNumber` = `game.field` (0x0019ce68), -1 as log in's
+    /// `ChangeRequest` (`InitScene`) left it, for which `SetABC` makes
+    /// nothing. `eventStartPos` (+0x70) it does not touch.
+    pub fn init(
+        self,
+        code: &piney_data::area::AreaCode,
+        tables: &piney_data::area::AreaTables,
+        crisis: bool,
+        dungeon_flag: bool,
+    ) -> WorldMan {
+        let made = WorldMan::from_code(code, tables, crisis, dungeon_flag);
+        WorldMan { hack: 2, event: -1, ..made }.keeping_own(&self)
     }
 
     /// Instruction 118 `area n` for `n` 1-13 (`ccEvAreaCodeAdd`):

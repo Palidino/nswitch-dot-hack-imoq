@@ -38,6 +38,39 @@ fn entry(line: &str) -> Option<(&str, &str)> {
     Some((name.trim(), value.trim()))
 }
 
+/// The bundled rules' Settings rows: each row is its rule's switch.
+pub const RULE_ROWS: [(Key, &str); 2] = [
+    (Key::NoCheese, piney_rules::bundled::dungeons_remember::ID),
+    (Key::OldWorlds, piney_rules::bundled::old_worlds::ID),
+];
+
+/// The `rule.ID = on|off` and `rule.ID.SETTING = VALUE` lines of a
+/// settings file's text: the rules without a row of their own. A line for
+/// a rule or setting no rule has is left out.
+pub fn rule_lines(text: &str) -> piney_rules::Config {
+    let mut c = piney_rules::Config::default();
+    for (name, value) in text.lines().filter_map(entry) {
+        let Some(rest) = name.strip_prefix("rule.") else { continue };
+        let line = match rest.split_once('.') {
+            Some((id, setting)) => format!("rule {id} {setting} {value}"),
+            None => format!("rule {rest} {value}"),
+        };
+        if let Err(e) = c.apply_line(&line) {
+            tracing::warn!("settings: {name} = {value}: {e}");
+        }
+    }
+    c
+}
+
+/// The pad buttons the state hold button holds: with none, each acts alone.
+pub const ALONE: [Key; 5] = [
+    Key::SaveStateButton,
+    Key::LoadStateButton,
+    Key::StateSlotPreviousButton,
+    Key::StateSlotNextButton,
+    Key::RewindButton,
+];
+
 /// The settings given (by the file, a flag or a page); the rest take their
 /// defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,12 +103,22 @@ impl Settings {
     /// read (a line it cannot is left out, as are names it does not know).
     pub fn read(text: &str) -> Settings {
         let mut s = Settings::default();
+        let mut numbered_rewind = false;
         for (name, value) in text.lines().filter_map(entry) {
             if let Some(setting) = TABLE.iter().find(|s| s.name == name)
                 && let Some(v) = setting.parse(value)
             {
                 s.given[setting.key as usize] = Some(v);
+                if setting.key == Key::RewindButton {
+                    numbered_rewind = value.parse::<u32>().is_ok();
+                }
             }
+        }
+        // A rewind button written as a number is from before the buttons
+        // acted alone: it only ever worked with the hold button, so with
+        // none it is not the player's choice to take it from the game.
+        if numbered_rewind && s.given[Key::StateButton as usize] == Some(Value::Button(None)) {
+            s.clear(Key::RewindButton);
         }
         s
     }
@@ -100,15 +143,33 @@ impl Settings {
             Some(v) if deck => v,
             _ => s.default,
         };
-        // A key the player gave another row stays theirs: a default key
-        // row on the same key has none (the defaults moved under some
-        // players' own lines: Enter was Start's, Tab nobody's).
-        let taken = || {
-            TABLE
-                .iter()
-                .any(|o| o.key != key && matches!(o.kind, Kind::Key) && self.given[o.key as usize] == Some(default))
-        };
-        if matches!(s.kind, Kind::Key) && default != Value::Key(None) && taken() { Value::Key(None) } else { default }
+        // A key or button the player gave another row stays theirs: a
+        // default row of its kind on the same one has none (the defaults
+        // moved under some players' own lines: Enter was Start's, Tab
+        // nobody's).
+        let taken =
+            || TABLE.iter().any(|o| o.key != key && o.kind == s.kind && self.given[o.key as usize] == Some(default));
+        // With no hold button the state and rewind buttons act alone, taken
+        // from the game: only those the player gave, never a default.
+        let alone = || ALONE.contains(&key) && self.value(Key::StateButton, deck) == Value::Button(None);
+        match default {
+            Value::Key(Some(_)) if taken() => Value::Key(None),
+            Value::Button(Some(_)) if taken() || alone() => Value::Button(None),
+            _ => default,
+        }
+    }
+
+    /// Whether the pad row `key`'s button is taken from the game's pad:
+    /// fast-forward's and the hold button always, the state and rewind
+    /// buttons when they act alone (no hold button; the rewind's while on).
+    pub fn takes_from_game(&self, key: Key) -> bool {
+        let alone = self.get(Key::StateButton) == Value::Button(None);
+        self.get(key).as_button().is_some()
+            && match key {
+                Key::FastForwardButton | Key::StateButton => true,
+                Key::RewindButton => alone && self.get(Key::Rewind).as_bool(),
+                k => alone && ALONE.contains(&k),
+            }
     }
 
     pub fn is_given(&self, key: Key) -> bool {
@@ -178,6 +239,17 @@ impl Settings {
         Some(self.get(Key::DiscSpeed).as_float()).filter(|&v| v > 0.0)
     }
 
+    /// The rules' switches (docs/port/rules.md): the bundled rules' rows
+    /// ([`RULE_ROWS`]), then the `rule.ID` and `rule.ID.SETTING` lines of
+    /// `extra` (the file's, for rules without a row).
+    pub fn rules(&self, extra: &piney_rules::Config) -> piney_rules::Config {
+        let mut c = extra.clone();
+        for &(key, id) in &RULE_ROWS {
+            c.on.insert(id.to_string(), self.get(key).as_bool());
+        }
+        c
+    }
+
     pub fn display(&self) -> Display {
         let int = |k| self.get(k).as_int().max(0) as u32;
         Display {
@@ -203,6 +275,32 @@ impl Settings {
     }
 }
 
+/// A save state writes the settings given as the file's lines would name
+/// them, and reads them back as the file is read.
+impl serde::Serialize for Settings {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        // Collected first: postcard writes a sequence's length ahead of it,
+        // and a filtered iterator has none to give (every state refused).
+        let given: Vec<_> =
+            TABLE.iter().filter_map(|t| self.given[t.key as usize].map(|v| (t.name, t.write(v)))).collect();
+        s.collect_seq(given)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Settings {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Settings, D::Error> {
+        let lines: Vec<(String, String)> = serde::Deserialize::deserialize(d)?;
+        let mut s = Settings::default();
+        for (name, value) in lines {
+            let setting = TABLE.iter().find(|t| t.name == name);
+            let v = setting.and_then(|t| Some((t.key, t.parse(&value)?)));
+            let (key, v) = v.ok_or_else(|| serde::de::Error::custom(format!("the setting {name} = {value}")))?;
+            s.given[key as usize] = Some(v);
+        }
+        Ok(s)
+    }
+}
+
 /// The file's first lines.
 const HEADER: &str = "\
 # piney's settings, kept for all four parts. The launcher's Settings page,
@@ -215,12 +313,13 @@ const HEADER: &str = "\
 /// note after it too); a name piney does not know is kept at the end.
 fn text(old: &str, changes: &[(Key, Option<Value>)]) -> String {
     let mut lines: [Option<String>; Key::COUNT] = std::array::from_fn(|_| None);
-    let mut unknown = Vec::new();
+    let (mut unknown, mut rules) = (Vec::new(), Vec::new());
     for line in old.lines() {
         let Some((name, value)) = entry(line) else { continue };
         match TABLE.iter().find(|s| s.name == name) {
             Some(s) if s.parse(value).is_some() => lines[s.key as usize] = Some(line.trim().to_string()),
             Some(_) => {}
+            None if name.starts_with("rule.") => rules.push(line.trim().to_string()),
             None => unknown.push(line.trim().to_string()),
         }
     }
@@ -237,6 +336,13 @@ fn text(old: &str, changes: &[(Key, Option<Value>)]) -> String {
                 out.push_str(l);
                 out.push('\n');
             }
+        }
+    }
+    if !rules.is_empty() {
+        out.push_str("\n# Rules without a row of their own (docs/port/rules.md)\n");
+        for l in rules {
+            out.push_str(&l);
+            out.push('\n');
         }
     }
     if !unknown.is_empty() {
@@ -279,6 +385,7 @@ pub fn console_value(s: &Setting, arg: &str) -> Result<Value, String> {
         Kind::Int { .. } | Kind::Volume => arg.parse::<i32>().ok().map(Value::Int),
         Kind::Float { .. } => arg.parse::<f64>().ok().map(Value::Float),
         Kind::Key => Keycap::parse(arg).map(Value::Key),
+        Kind::Button => values::button(arg).map(Value::Button),
     };
     raw.filter(|&v| s.in_range(v)).map(|v| s.fit(v)).ok_or_else(|| format!("{} {}", s.name, cli::range(s)))
 }

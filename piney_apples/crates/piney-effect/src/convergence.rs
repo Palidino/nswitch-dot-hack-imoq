@@ -25,7 +25,7 @@ pub const PIECE_FIRST: i16 = 102;
 pub const PIECE_LAST: i16 = 112;
 
 /// The convergence's tables.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConvergenceTables {
     /// `ConvergenceSystem`'s three (gcmn 0x00651930, 0x00651940,
     /// 0x00651950): the burst's pieces, its smoke, and the pieces to wait
@@ -428,7 +428,7 @@ pub fn convergence_element_generate(cx: &mut Cx, k: usize, atr: i32, level: i32)
 }
 
 /// One of `ccConvergenceElement`'s `ELEMENT_T`s (64 bytes).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConvSlot {
     /// +0x00 the piece, +0x04 `interval`, +0x10 `cp[2]` and +0x30 `time`
     /// (never set), +0x34 `status`, +0x38 `life`.
@@ -442,7 +442,7 @@ pub struct ConvSlot {
 
 /// `ccConvergenceElement` (gcmn effect2.cpp, 0x5d0 bytes): levels 3 and 4,
 /// pieces that grow out round the target and fly in.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConvergenceElement {
     pub base: Base,
     /// +0x590 `m_elmNum`, +0x5a0 `m_elements`, +0x5a4 `m_skillPtr`, +0x5a8
@@ -473,9 +473,7 @@ impl ConvergenceElement {
                 attr::THUNDER => DrawElm::plasma_ball(cx),
                 attr::DARK => {
                     let mut e = DrawElm::dark_bat(cx);
-                    for k in 0..3 {
-                        e.base.anim.scale[k] = 0x4080_0000;
-                    }
+                    e.base.anim.scale[..3].fill(0x4080_0000);
                     e
                 }
                 // The game stores to address 0 for any other.
@@ -515,9 +513,7 @@ impl ConvergenceElement {
                 a.sp = sp;
                 a.ep = tp;
                 a.pos = sp;
-                for k in 0..3 {
-                    a.scale[k] = 0x3f33_3333;
-                }
+                a.scale[..3].fill(0x3f33_3333);
                 a.transparency = 0;
                 slot.interval = (i as i32 / 3) * 5;
                 slot.time = 0;

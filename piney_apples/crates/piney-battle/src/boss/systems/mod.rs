@@ -13,7 +13,7 @@ pub mod wave;
 use super::{Boss, BossBase, Cx, Output};
 
 /// One step of a boss's frame, in its def's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Step {
     /// The effect manager's count on the slots ([`super::Effects::tick`]).
     TickEffects,
@@ -34,13 +34,13 @@ pub enum Step {
     /// `ccBoss::Affect`.
     BaseAffect,
     /// These while `exit` is clear: `ccBoss::Main`'s return.
-    Live(&'static [Step]),
+    Live(#[serde(with = "piney_data::keyed::wired")] &'static [Step]),
     /// A system's step.
     Run(Kind, Hook),
 }
 
 /// Which of a system's steps a [`Step::Run`] runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Hook {
     /// `ccBossEffManager::Draw`'s pass before the blur and the task.
     Pass,
@@ -99,13 +99,13 @@ pub trait SystemKind: Sized {
 macro_rules! systems {
     ($($(#[$m:meta])* $v:ident($t:ty)),* $(,)?) => {
         /// One of a boss's systems.
-        #[derive(Clone, Debug, PartialEq, Eq)]
+        #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
         pub enum System {
             $($(#[$m])* $v(Box<$t>),)*
         }
 
         /// A system's kind, as a def names it.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
         pub enum Kind {
             $($v,)*
         }
@@ -229,7 +229,7 @@ systems! {
 }
 
 /// A boss's systems, in its def's order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Systems(Vec<System>);
 
 impl Systems {
@@ -377,8 +377,7 @@ impl Boss {
             s.draw(base, systems, cx, output);
         }
         let me = cx.me;
-        for k in 0..self.output.parts.len() {
-            let p = self.output.parts[k];
+        for &p in &self.output.parts {
             let Some(mut b) = cx.scene.chars.get_mut(p).and_then(|c| c.foe_state_mut()).and_then(|f| f.boss.take())
             else {
                 continue;
@@ -392,3 +391,5 @@ impl Boss {
         }
     }
 }
+
+piney_data::wired_plain!(Step);

@@ -33,7 +33,7 @@ const COL_TEXT: usize = 7;
 const TEXT_MAX: usize = 70;
 
 /// One of `ccChatMsg`'s four balloons.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChatSlot {
     /// `data[i]`, `cf[i]`, `cn[i]`.
     pub text: Vec<u8>,
@@ -46,7 +46,7 @@ pub struct ChatSlot {
 }
 
 /// Where a speaker is this frame, as the runtime answers for `Disp`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChatAt {
     pub who: u32,
     /// `ccCheckTarget(ch)`: on a command list.
@@ -56,7 +56,7 @@ pub struct ChatAt {
 }
 
 /// `ccChatMsg`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ChatMsg {
     pub slots: [ChatSlot; 4],
     /// +0x00 `window`: `SetPrim(48, 0)`, cells 14 x 16 from (0, 336) of
@@ -220,11 +220,15 @@ mod tests {
     use super::*;
 
     fn fonts() -> Fonts {
-        Fonts::of(piney_data::volume::Volume::Inf, Vec::new())
+        Fonts::bare(piney_data::volume::Volume::Inf)
     }
 
     #[test]
     fn a_balloon_lasts_two_seconds_and_fades() {
+        if !piney_data::volume::Volume::ALL.into_iter().all(piney_data::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         let mut c = ChatMsg::new();
         c.open(5, b"Hi!", &fonts(), &Names::default());
         assert_eq!(c.slots[0].cf, CHAT_FRAMES);
@@ -240,6 +244,10 @@ mod tests {
 
     #[test]
     fn overlapping_balloons_stack() {
+        if !piney_data::volume::Volume::ALL.into_iter().all(piney_data::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         let mut c = ChatMsg::new();
         c.open(1, b"one", &fonts(), &Names::default());
         c.open(2, b"two", &fonts(), &Names::default());

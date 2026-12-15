@@ -145,7 +145,7 @@ pub struct RoomInfo {
     pub models: &'static [&'static str],
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RoomTable {
     /// The table's symbol, e.g. `sroom_infoA`.
     pub name: &'static str,
@@ -324,8 +324,8 @@ pub struct GimmickData {
 }
 
 /// An `EditDungeon` entry: the story dungeon of one (event area, dungeon
-/// index).
-#[derive(Debug)]
+/// index). A state writes one as its place among its volume's.
+#[derive(Clone, Debug)]
 pub struct EditDungeon {
     pub event: i32,
     pub index: i32,
@@ -338,7 +338,7 @@ pub struct EditDungeon {
 /// One executable's dungeon tables ([`tables_of`]); the room tables,
 /// symroom, the CCS names and the dummy patterns are the same on all four
 /// volumes, while `edit`, the floor counts and `types.save_flag` differ.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Tables {
     /// The executable's `volumeNum`.
     pub volume: u32,
@@ -396,7 +396,7 @@ pub struct Doors {
 /// `DUNGEON::SetRoom` (0x005c1ca0) hands `ccDrawEnv::SetFog(near, far, 0,
 /// max, colour)` and `SetAmbient(ambient / 255)`; the constructor also
 /// makes the colour the frame's clear colour (`DUNGEON.fog`, `ccSys+0x18`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FogRow {
     /// Fog colour, 0-255 (the constructor packs `(int)` of each).
     pub colour: [f32; 3],
@@ -449,7 +449,7 @@ impl FogRow {
 
 /// A `dungeonFog*` table: one row per dungeon type 0-3 (plain), type - 4
 /// (hacked) or background number (forest).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FogTable {
     pub name: &'static str,
     /// Its address in Infection's `gcmn.prg`.
@@ -459,7 +459,7 @@ pub struct FogTable {
 
 /// One of the constructor's fog blocks: the tables it picks for one
 /// `WORLD_MAN` (clutType, texType).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FogBlock {
     pub clut_type: u8,
     pub tex_type: u8,
@@ -473,7 +473,7 @@ pub struct FogBlock {
 
 /// How `DUNGEON::DUNGEON` (0x005b7c00) sets `fogParam` (+0x144) and
 /// `fogIndex` (+0x148): `default` row 0, unless a block matches.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FogRule {
     pub default: &'static FogTable,
     pub blocks: &'static [FogBlock],
@@ -482,7 +482,7 @@ pub struct FogRule {
 /// `WORLD_MAN.clutType` (+0x140) and `texType` (+0x144): the palette set
 /// (2 plain, 3 and 4 the `CLT_` swaps `SetRoom` applies) and the texture
 /// set (1 loads `DungeonName2`, the "a" files).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TexClut {
     pub clut_type: u8,
     pub tex_type: u8,
@@ -906,7 +906,7 @@ impl DummySource for Dummies {
 }
 
 /// `MAP_INFO`: one map cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cell {
     /// A door cell: the side bit it faces out of its room; else 0.
     pub door: u8,
@@ -921,7 +921,7 @@ impl Cell {
 }
 
 /// `MAP_INFO realmap[80][80]`, one per floor.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RealMap {
     cells: Vec<Cell>,
 }
@@ -988,6 +988,36 @@ impl fmt::Display for GenerateError {
 
 impl std::error::Error for GenerateError {}
 
+/// A fog row is written as its place among the volume's fog tables' rows.
+impl crate::keyed::Static for FogRow {
+    fn all() -> Vec<&'static FogRow> {
+        let volume = crate::keyed::volume();
+        let tables = volume.map(<Tables as Table>::of).into_iter().chain([<Tables as Table>::shared()]);
+        let mut out: Vec<&'static FogRow> = Vec::new();
+        for t in tables {
+            let blocks = t.fog.blocks.iter().flat_map(|b| [b.plain, b.hacked, b.forest]);
+            for row in std::iter::once(t.fog.default).chain(blocks).flat_map(|f| &f.rows) {
+                if !out.iter().any(|r| std::ptr::eq(*r, row)) {
+                    out.push(row);
+                }
+            }
+        }
+        out
+    }
+}
+
+impl crate::keyed::Static for EditDungeon {
+    fn all() -> Vec<&'static EditDungeon> {
+        let volume = crate::keyed::volume();
+        volume
+            .map(<Tables as Table>::of)
+            .into_iter()
+            .chain([<Tables as Table>::shared()])
+            .flat_map(|t| t.edit)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -998,6 +1028,10 @@ mod tests {
 
     #[test]
     fn tables_hang_together() {
+        if !crate::volume::Volume::ALL.into_iter().all(crate::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         // Every row count and exit mask the generator relies on.
         for set in &inf().rooms {
             for t in set {
@@ -1018,6 +1052,10 @@ mod tests {
 
     #[test]
     fn dungeon_types() {
+        if !crate::volume::Volume::ALL.into_iter().all(crate::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         let t = &inf().types;
         assert_eq!(t.types(4, 0, 0, false), [8, 2]);
         assert_eq!(t.types(7, 0, 0, true), [0, 0]);

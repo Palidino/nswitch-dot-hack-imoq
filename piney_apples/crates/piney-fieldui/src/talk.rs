@@ -11,7 +11,7 @@ use piney_data::tables::types::EvMsgData;
 use piney_data::tables::{battle, fieldui, sjis};
 use piney_data::volume::Volume;
 
-use piney_desktop::staffroll::CcRand;
+use piney_data::rand::{Genrand, Rng};
 
 use crate::ctrl::{Cont, Ctx, MenuCtrl};
 use crate::{Request, menus};
@@ -22,7 +22,7 @@ pub const SPC_PARAM: usize = 0x7488;
 pub const SPC_PARAM_SIZE: usize = 0xdc;
 
 /// Who a target is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Speaker {
     /// `npcTbl[row]`: a merchant, a walking PC, an administrator, a
     /// Grunty breeder.
@@ -36,14 +36,14 @@ pub enum Speaker {
 /// [`crate::World`] (`cmndTarget`, later `cmndTargetPrev`), `who` its base
 /// parameters. (`game.server`, which picks a merchant's greeting and stock,
 /// is [`crate::Game::server`].)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TalkTarget {
     pub handle: u32,
     pub who: Speaker,
 }
 
 /// `ccCharBaseParam` (0x24 bytes) as the talk menus read it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Base {
     /// +0x00 `name`.
     pub name: Vec<u8>,
@@ -80,7 +80,7 @@ impl Base {
 /// `ccMessage::Open` / `Change` take it: `str`'s first three lines
 /// (`ccKanjiStrSeparate`). A null record, or one without text, is
 /// `errorData`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EvMsg {
     pub emode: i32,
     pub lines: [Vec<u8>; 3],
@@ -88,7 +88,7 @@ pub struct EvMsg {
 
 /// The talk menus' texts: the volume's talk records, and each page's
 /// words.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct TalkTexts {
     pub volume: Volume,
     pub merchant: menus::merchant::Texts,
@@ -216,6 +216,7 @@ pub fn separate(raw: &[u8], k: usize) -> Vec<u8> {
 }
 
 /// The state `ccMenuCtrl` keeps for these menus, and the seam's.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TalkState {
     /// +0xf6 `talkNum`: which line a PC says (PcMenu, TalkMenu).
     pub talk_num: i16,
@@ -243,13 +244,13 @@ pub struct TalkState {
 }
 
 /// `ccRand()` as the menus draw it.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub enum MenuCc {
-    /// The game's Mersenne Twister: [`crate::FieldUi`] loads it from
-    /// `SaveState::cc` (the town's or the area's, lent by the host) before
-    /// the task's frame and stores it back after.
-    Game(CcRand),
-    /// A harness's numbers in its place; `SaveState::cc` is left alone.
-    Fixed(Box<dyn FnMut() -> i32 + Send>),
+    /// The game's Mersenne Twister, `MainMemory`'s, drawn in place.
+    #[default]
+    Game,
+    /// A harness's numbers in its place; the game's is left alone.
+    Fixed(crate::ctrl::Numbers),
 }
 
 impl Default for TalkState {
@@ -263,37 +264,23 @@ impl Default for TalkState {
             target: None,
             chain: None,
             record: Default::default(),
-            cc: MenuCc::Game(CcRand::default()),
+            cc: MenuCc::Game,
         }
     }
 }
 
 impl TalkState {
-    /// `ccRand()`.
-    pub fn cc_rand(&mut self) -> i32 {
+    /// `ccRand()`, from `game` (main's) unless fixed.
+    pub fn cc_rand(&mut self, game: &mut Genrand) -> i32 {
         match &mut self.cc {
-            MenuCc::Game(c) => c.rand(),
-            MenuCc::Fixed(f) => f(),
+            MenuCc::Game => game.rand(),
+            MenuCc::Fixed(f) => f.draw(),
         }
     }
 
     /// A harness's numbers for `ccRand()`.
-    pub fn set_cc_rand(&mut self, f: Box<dyn FnMut() -> i32 + Send>) {
-        self.cc = MenuCc::Fixed(f);
-    }
-
-    /// The game's `ccRand` at `state` (a fixed source keeps its numbers).
-    pub fn load_cc(&mut self, state: &CcRand) {
-        if let MenuCc::Game(c) = &mut self.cc {
-            c.clone_from(state);
-        }
-    }
-
-    /// The game's `ccRand` as the menus left it, into `state`.
-    pub fn store_cc(&self, state: &mut CcRand) {
-        if let MenuCc::Game(c) = &self.cc {
-            state.clone_from(c);
-        }
+    pub fn set_cc_rand(&mut self, f: impl FnMut() -> i32 + Send + 'static) {
+        self.cc = MenuCc::Fixed(crate::ctrl::Numbers::new(f));
     }
 
     /// What outlives a `ccMenuCtrl` ([`crate::MenuCtrl::keep`]): `saveSys`
@@ -305,7 +292,7 @@ impl TalkState {
 }
 
 /// A `ccEvMsgData` in a table, as `ccMsg` holds it for chaining.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Chain {
     pub rec: u32,
     pub name: Vec<u8>,
@@ -411,7 +398,7 @@ pub fn prev_base(m: &MenuCtrl, x: &Ctx) -> Option<Base> {
 }
 
 /// What these menus ask of the rest of the game.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TalkReq {
     /// `changeCamera(n)` (INF main 0x001617f0): the player's camera back.
     Camera(piney_battle::camera::CamId),
@@ -506,7 +493,7 @@ pub fn breathed(t: Tail) -> crate::ctrl::Flow {
 }
 
 /// The rest of a page after a breath, by page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tail {
     /// After [`close`]'s breath: its tail, then the page's.
     Closed {
@@ -525,7 +512,7 @@ pub enum Tail {
 }
 
 /// What a page does after its close's tail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Then {
     Nothing,
     /// `ccMsg->Close()`.
@@ -590,18 +577,15 @@ mod tests {
 
     #[test]
     fn cc_rand_is_the_saves() {
-        // The menus draw on from the state the host lent, and hand it back.
-        let mut lent = CcRand::seeded(4352);
-        let mut want = lent.clone();
+        // The menus draw on from the game's in place; a fixed source leaves
+        // it alone.
+        let mut game = Genrand::seeded(4352);
+        let mut want = game.clone();
         let mut s = TalkState::default();
-        s.load_cc(&lent);
-        assert_eq!([s.cc_rand(), s.cc_rand()], [want.rand(), want.rand()]);
-        s.store_cc(&mut lent);
-        assert_eq!(lent, want);
-        s.set_cc_rand(Box::new(|| 7));
-        s.load_cc(&CcRand::default());
-        assert_eq!(s.cc_rand(), 7);
-        s.store_cc(&mut lent);
-        assert_eq!(lent, want);
+        assert_eq!([s.cc_rand(&mut game), s.cc_rand(&mut game)], [want.rand(), want.rand()]);
+        assert_eq!(game, want);
+        s.set_cc_rand(|| 7);
+        assert_eq!(s.cc_rand(&mut game), 7);
+        assert_eq!(game, want);
     }
 }

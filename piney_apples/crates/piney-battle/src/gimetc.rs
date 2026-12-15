@@ -26,7 +26,7 @@ pub const SPRING_MODEL: [(&str, &str); 2] = [("CMP_trall1", "ANM_xgwater1a"), ("
 pub const SAVE_FOUNTAIN_COUNT: usize = 0x676c;
 
 /// `ccGimEtc`'s members (+0x1e0 on).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Etc {
     /// +0x1e0 `effsw`: the row's particles run while it is not 0.
     pub effsw: i32,
@@ -384,8 +384,8 @@ fn ctrl_fountain(cx: &mut Cx, who: usize, o: &mut EntryObj, etc: &mut Etc) -> bo
             } else {
                 geom::set_dist(z, geom::k(1800.0), 0x3da3_d70a);
                 etc.bounce_cnt = 0;
-                for k in 0..3 {
-                    geom::set_dist(&mut etc.scale0[k], 0, 0x3df5_c28f);
+                for s in etc.scale0.iter_mut().take(3) {
+                    geom::set_dist(s, 0, 0x3df5_c28f);
                 }
             }
             let n = o.act_cnt;

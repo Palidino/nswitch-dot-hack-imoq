@@ -10,6 +10,7 @@
 use piney_data::classes::TownGameClass;
 use piney_data::statics::DrawPass;
 use piney_data::volume::Volume;
+use piney_desktop::ExeScroll;
 
 use crate::draw::OBJ_LAYER;
 use crate::ee::F;
@@ -17,7 +18,6 @@ use crate::systems::scrolls::ScrollsDef;
 use crate::systems::sky::{SkyClump, SkyDef};
 use crate::systems::statics::ModelsDef;
 use crate::systems::{DRAW_BG, Hook, Kind, PASSES, Step, SystemDef};
-use crate::town::scroll_statics as statics;
 use crate::town::{BASE_TOWN, FogParams, TownDef};
 
 /// The light animation and its one light (gp 0x00279038: type 0, a
@@ -43,7 +43,7 @@ pub const BG_COLOR: [u8; 3] = [0x80, 0xc0, 0xf0];
 pub const BG_STEP: [F; 3] = [0x3c23_d70a, 0x3ca3_d70a, 0x3a83_126f];
 
 static MODELS: ModelsDef = ModelsDef::on("RT_MODELTABLE06", OBJ_LAYER);
-static SCROLLS: ScrollsDef = ScrollsDef::statics(&BG_STEP, statics::TOWN06_BG, &[]);
+static SCROLLS: ScrollsDef = ScrollsDef::statics(&BG_STEP, ExeScroll::Town06Bg, &[]);
 static SKY_CLUMPS: SkyDef = SkyDef {
     clumps: &[
         SkyClump::on(BACK, -100),
@@ -108,7 +108,8 @@ mod tests {
     fn a_frame() {
         let Some(mut t) = town() else { return };
         let cams = crate::camera::CamList::default();
-        t.step(&MapView::new(&cams, &crate::systems::NO_SCREEN));
+        let mut state = piney_desktop::SaveState::fresh();
+        t.step(&MapView::new(&cams, &crate::systems::NO_SCREEN), &mut crate::systems::Carried::of(&mut state));
         let clump = |k: usize| Drawn::Piece(Kind::Sky, Piece::Clump(k));
         let model = |row: usize| Drawn::Piece(Kind::Models, Piece::Model(row));
         assert_eq!(t.frame(), [clump(0), clump(1), clump(2), clump(3), clump(4), model(2), model(1), model(0)]);

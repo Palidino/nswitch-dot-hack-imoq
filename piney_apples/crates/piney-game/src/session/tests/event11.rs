@@ -39,7 +39,7 @@ fn from_card(file: &str) -> Option<Session> {
     let (mut state, mut vm) = crate::world::new_game(&mut disc).unwrap();
     vm.trace = Some(Vec::new());
     state.save = piney_data::save::SaveData::from_bytes(&bytes).unwrap();
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let at = Resume::World(Box::new(InWorld { scene, world_man: None, spcs: None }));
     Some(Session::resume(iso, archive, None, state, vm, at).unwrap())
 }
@@ -390,7 +390,8 @@ fn event_11_church_ends_with_blackrose_out() {
         panic!("not back in Mac Anu: {}", Mode::title(&s))
     }
     assert!(!w.world().party().contains(&BLACKROSE), "in Mac Anu's party: {:?}", w.world().party());
-    let Some(sp) = &s.spcs else { panic!("the field left no party") };
+    // The town took the party the field left (the carry), bootParams 0.
+    let sp = w.world().spcs();
     assert!(!sp.party().contains(&BLACKROSE), "in the party the field left: {:?}", sp.party());
     // Her fellow task's delete at the change of scene (`ccThFellow15Delete`,
     // her own partyFlag not 1) freed her registry slot.

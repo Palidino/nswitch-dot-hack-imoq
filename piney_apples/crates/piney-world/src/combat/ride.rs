@@ -8,8 +8,6 @@
 //! ([`Riding::flag`]) turns the enemies home and the party's AI off. The
 //! sequence around it is piney-game's (docs/engine/grunty-ride.md).
 
-use std::rc::Rc;
-
 use glam::Mat4;
 use piney_battle::chara::spc_flag;
 use piney_battle::entry::{self, EntryCtrl, Obj};
@@ -39,7 +37,7 @@ const FIRST_MAINS: u32 = 31;
 pub const BODY_WHO: usize = 0xefff;
 
 /// `pgRideFlag`, `pgR`, `pgDIN`, the party's sleep and the object.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Riding {
     /// `pgRideFlag` (0x00378cdc): from `ccPuccigusoStart` to the end of
     /// `ccPuccigusoExit`.
@@ -65,16 +63,18 @@ pub struct Riding {
 
 /// `ccThPucciguso`'s parameter (tcb +0x14, the kind) and what the object
 /// is made of: the tables and the kind's body.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Pending {
     pub kind: i32,
-    pub tables: Rc<RideTables>,
-    pub body: Rc<crate::chara::body::Body>,
+    pub tables: piney_data::keyed::Keyed<RideTables>,
+    pub body: piney_data::keyed::Shared<crate::chara::body::Body>,
 }
 
 /// The object and its two clumps.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct RideObj {
     pub ride: Ride,
-    pub tables: Rc<RideTables>,
+    pub tables: piney_data::keyed::Keyed<RideTables>,
     /// Kite's riding clump (+0xd0/+0xd4 over `ctu1body`) and the Grunty's
     /// (+0x1c4/+0x1c8 over the kind's file), with what this frame drew.
     pub kite: Char,
@@ -90,7 +90,7 @@ pub struct RideObj {
 /// What the field search reads (from Mutation on, MUT gcmn 0x0052f790):
 /// `g_entCtrl`'s gimmicks and magic circles in list order,
 /// `WORLD_MAN.eventAreaNumber`, `dungeonPos[0]` and Kite's name.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct SeekView {
     pub gimmicks: Vec<SeekEntry>,
     pub circles: Vec<SeekEntry>,
@@ -137,10 +137,10 @@ impl RideObj {
         kind: i32,
         plw_pos: V4,
         plw_rot: V4,
-        tables: Rc<RideTables>,
-        kite_body: Rc<crate::chara::body::Body>,
+        tables: piney_data::keyed::Keyed<RideTables>,
+        kite_body: piney_data::keyed::Shared<crate::chara::body::Body>,
         swaps: Vec<(u32, u32)>,
-        pg_body: Rc<crate::chara::body::Body>,
+        pg_body: piney_data::keyed::Shared<crate::chara::body::Body>,
         stage: &mut Stage,
         rand: &mut Rand,
     ) -> Option<RideObj> {
@@ -334,7 +334,7 @@ impl RideWorld for RideStage<'_, '_, '_> {
 
 /// The pad as the ride reads it: the left stick, and the push bits and
 /// right stick the search reads.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RidePad {
     pub pad: Pad,
     pub push: u32,

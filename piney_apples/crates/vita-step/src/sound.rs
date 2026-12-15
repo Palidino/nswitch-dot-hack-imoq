@@ -101,6 +101,10 @@ pub fn load(disc: &'static str) -> std::thread::JoinHandle<Result<Audio, String>
             unsafe { sceKernelChangeThreadCpuAffinityMask(0, CORE_1) };
             let t = std::time::Instant::now();
             let a = Audio::headless(disc).map_err(|e| e.to_string());
+            // BGM.BIN tracks and movie sound read as they play, not whole.
+            if let Ok(a) = &a {
+                a.set_streamed(true);
+            }
             println!("vita-step: sound banks loaded in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
             a
         })

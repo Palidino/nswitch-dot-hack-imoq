@@ -19,6 +19,8 @@ mod console;
 mod desktop;
 mod dvd;
 mod ev_host;
+#[cfg(feature = "window")]
+mod fast;
 mod field_host;
 #[cfg(feature = "window")]
 mod fullscreen;
@@ -38,10 +40,14 @@ mod padlog;
 mod piros;
 #[cfg(feature = "window")]
 mod quit;
+#[cfg(feature = "window")]
+mod rewind;
 mod session;
 #[cfg(feature = "window")]
 pub mod settings;
 mod start;
+#[cfg(feature = "window")]
+mod states;
 mod story;
 mod stream;
 mod toppage;
@@ -126,14 +132,6 @@ pub(crate) fn check_image(disc: &str) -> PathBuf {
     iso
 }
 
-/// NTSC vertical blanks a second.
-#[cfg(feature = "window")]
-const VBLANK_HZ: f64 = 59.94;
-/// Game frames caught up at most per redraw, so a stall does not run the
-/// game fast afterwards.
-#[cfg(feature = "window")]
-const MAX_CATCH_UP: u32 = 4;
-
 #[cfg(feature = "window")]
 struct Display {
     window: Arc<Window>,
@@ -153,7 +151,13 @@ pads  every gamepad seen: its names, ids, mapping, and which is read (give it wi
 memory  what the game holds: the process, the GS's textures and files, the GPU's heap and adapter
 import_card PATH  copy .hack saves from PCSX2 (a .ps2 card, a folder card, one save folder or a dhdataNN slot file) onto this card
 pad_log [FILE|stop]  write this run since power-on (pads, console commands, the card it began with) for a bug report; --replay FILE plays it
-settings  every setting as this run has it (the file's, a flag's or the console's); the console's changes last for the run";
+settings  every setting as this run has it (the file's, a flag's or the console's); the console's changes last for the run
+state_save [N]  keep the whole running game in save state slot N (0-9; the slot chosen without N), written to the game's states folder
+state_load [N]  put the game back as slot N kept it, this run or an earlier one; play goes on exactly as it would have
+state_slot [N]  choose the save state slot (F6 and F7 step it)
+rewind_to F  put the game back as the rewind kept it after frame F (what letting go of the rewind does, kept in a pad log)
+rules  every rule that may change play: on or off, its settings, what it does
+rule ID [on|off]  a rule on or off for this run (a bundled one's Settings row); rule ID SETTING VALUE sets one of its own";
 
 /// The window's console commands with the settings' live ones.
 #[cfg(feature = "window")]
@@ -173,6 +177,11 @@ struct App {
     /// scale (handed to the GS once it exists), the HUD's size (to each
     /// mode), fullscreen.
     run: Settings,
+    /// The rules without a Settings row of their own: `settings.toml`'s
+    /// `rule.` lines and the console's for this run.
+    rule_lines: piney_rules::Config,
+    /// The rules as the pad log last wrote them (None before power-on's).
+    rules_logged: Option<piney_rules::Config>,
     screen: settings::Display,
     /// `settings.toml`, in a window: F11 and the window's size go there.
     settings_path: Option<PathBuf>,
@@ -199,8 +208,25 @@ struct App {
     pointer_held: bool,
     pad: Pad,
     last: Instant,
-    /// Vertical blanks not yet spent on a game frame.
-    vblanks: f64,
+    /// The game's clock against the window's: the frames each redraw runs.
+    pace: fast::Pace,
+    /// Fast-forward: on or off, its settings, and the sound's pace.
+    fast: fast::FastForward,
+    /// Save states: the run's slots, their controls, and the line a save
+    /// or a load leaves on the screen for a moment.
+    states: states::Slots,
+    state_controls: states::Controls,
+    notice: Option<(String, Instant)>,
+    /// Rewind: its settings, the states kept, the rewind while it is held
+    /// and the state it was let go on.
+    rewind: rewind::Config,
+    ring: rewind::Ring,
+    rewinding: Option<rewind::Holding>,
+    landing: Option<rewind::Back>,
+    /// The frame a redraw stepped and has not drawn yet, and the last one
+    /// drawn (a save state's picture).
+    undrawn: catch_up::CatchUp,
+    sound_pace: piney_audio::Pace,
     /// The game's sound, when there is an output device.
     audio: Option<Audio>,
     /// Every game frame's pad since power-on, and the card then; written
@@ -271,6 +297,9 @@ impl App {
             }
             return format!("{} {}", s.name, s.say(self.run.get(s.key)));
         }
+        if let Some(&("rule" | "rules")) = w.first() {
+            return self.rule_line(line);
+        }
         if w.first() == Some(&"import_card") {
             let Some(src) = line.split_once(' ').map(|(_, p)| p.trim()).filter(|p| !p.is_empty()) else {
                 return "import_card PATH: a PCSX2 card (.ps2), folder card, exported save directory or dhdataNN slot file".into();
@@ -284,6 +313,12 @@ impl App {
             return self.help();
         }
         self.record.console(line);
+        if let Some(&cmd @ ("state_save" | "state_load" | "state_slot")) = w.first() {
+            return self.state_line(cmd, w.get(1).copied());
+        }
+        if w.first() == Some(&"rewind_to") {
+            return self.rewind_line(w.get(1).copied());
+        }
         if w.first() == Some(&"story") {
             let Some(n) = w.get(1).and_then(|s| s.parse::<i32>().ok()) else {
                 return format!("story N, N one of {:?}", start::POINTS);
@@ -291,7 +326,9 @@ impl App {
             return match start::session(self.iso.clone(), self.archive.clone(), self.card.clone(), n) {
                 Ok(s) => {
                     self.mode = Box::new(s);
+                    self.ring.clear();
                     self.mode.set_hud_scale(self.screen.hud_scale);
+                    self.apply_rules();
                     self.listen();
                     format!("story {n}")
                 }
@@ -299,6 +336,44 @@ impl App {
             };
         }
         self.mode.console(line)
+    }
+
+    /// The rules into the game, and into the pad log where they differ from
+    /// what it last wrote (power-on writes them all), so a `--replay`
+    /// plays under the same rules.
+    fn apply_rules(&mut self) {
+        let config = self.run.rules(&self.rule_lines);
+        self.mode.set_rules(&config);
+        for l in config.lines_since(self.rules_logged.as_ref()) {
+            self.record.console(&l);
+        }
+        self.rules_logged = Some(config);
+    }
+
+    /// The console's `rules` (every rule, on or off) and `rule ID on|off`
+    /// or `rule ID SETTING VALUE`: a bundled rule's switch is its Settings
+    /// row's, for this run; the rest are kept beside the settings.
+    fn rule_line(&mut self, line: &str) -> String {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if w.len() == 1 {
+            return self.run.rules(&self.rule_lines).describe();
+        }
+        let row = settings::RULE_ROWS.iter().find(|&&(_, id)| w.get(1) == Some(&id)).map(|&(k, _)| k);
+        let switch = w.get(2).and_then(|v| piney_rules::Value::parse(v)).filter(|_| w.len() == 3);
+        match (row, switch) {
+            (Some(key), Some(piney_rules::Value::Bool(on))) => {
+                self.set_live(key, Value::Bool(on));
+                piney_rules::Config::line(w[1], on)
+            }
+            _ if w.len() == 2 => self.run.rules(&self.rule_lines).apply_line(line).unwrap_or_else(|e| e),
+            _ => match self.rule_lines.apply_line(line) {
+                Ok(said) => {
+                    self.apply_rules();
+                    said
+                }
+                Err(e) => e,
+            },
+        }
     }
 
     /// A setting changed for this run (the console, F11), and put into
@@ -320,6 +395,31 @@ impl App {
                 }
             }
             Key::HudScale => self.mode.set_hud_scale(self.screen.hud_scale),
+            Key::NoCheese | Key::OldWorlds => self.apply_rules(),
+            Key::FastForwardMode | Key::FastForwardSpeed | Key::FastForwardKey | Key::FastForwardButton => {
+                self.fast.set_config(fast::Config::of(&self.run));
+            }
+            Key::SaveStateKey
+            | Key::LoadStateKey
+            | Key::StateSlotPreviousKey
+            | Key::StateSlotNextKey
+            | Key::SaveStateButton
+            | Key::LoadStateButton
+            | Key::StateSlotPreviousButton
+            | Key::StateSlotNextButton => self.state_controls.config = states::Config::of(&self.run),
+            // The hold button decides whether the rewind's button acts alone.
+            Key::StateButton => {
+                self.state_controls.config = states::Config::of(&self.run);
+                self.rewind = rewind::Config::of(&self.run);
+            }
+            Key::Rewind | Key::RewindSeconds | Key::RewindBudget | Key::RewindKey | Key::RewindButton => {
+                self.rewind = rewind::Config::of(&self.run);
+                if self.rewind.on {
+                    self.ring.trim(&self.rewind);
+                } else {
+                    self.ring.clear();
+                }
+            }
             // Read as each picture is shown.
             _ => {}
         }
@@ -394,6 +494,16 @@ impl App {
     /// here), the GPU adapter, and what the GS holds ([`Gs::memory`]).
     fn memory(&self) -> String {
         let mut lines = vec![process_memory().unwrap_or_else(|| "process: see the system's monitor".into())];
+        lines.push(match self.ring.span() {
+            Some((first, last)) => format!(
+                "rewind: {} states of frames {first} to {last}, {:.1} MiB of {} (naming {} disc values)",
+                self.ring.len(),
+                self.ring.bytes() as f64 / f64::from(1 << 20),
+                self.rewind.budget >> 20,
+                self.ring.pooled()
+            ),
+            None => "rewind: nothing kept".into(),
+        });
         lines.extend(self.adapter.clone());
         if let Some(gs) = &self.gs {
             lines.push(gs.memory().to_string());
@@ -478,11 +588,17 @@ impl App {
         self.volume = booted.volume;
         self.mode = booted.mode;
         self.mode.set_hud_scale(self.screen.hud_scale);
+        self.apply_rules();
         self.listen();
         self.iso = path;
         self.options = options;
         self.launching = false;
-        self.vblanks = 0.0;
+        // Another disc: its volume's states, and nothing to rewind to.
+        self.states = states::Slots::of(self.volume);
+        self.ring.clear();
+        self.pace.clear();
+        // The new disc's sound starts at its own pace; the next redraw sets it.
+        self.sound_pace = piney_audio::Pace::Normal;
     }
 
     /// Escape: the quit prompt opens over the game, or closes if open.
@@ -532,6 +648,7 @@ impl App {
             if let Some(a) = &self.audio {
                 a.frame();
             }
+            self.keep_rewind_state(Some(&f));
             let mut picture = None;
             if let Some(gs) = &mut self.gs {
                 gs.set_overlay(self.mode.archive());
@@ -539,7 +656,9 @@ impl App {
                 let (w, h) = gs.target_size();
                 picture = Some((w as u16, h as u16, gs.read_back()));
             }
-            q.hold(picture, self.audio.as_ref());
+            if let Some(q) = &mut self.quit {
+                q.hold(picture, self.audio.as_ref());
+            }
             return;
         };
         if let Some(gs) = &mut self.gs {
@@ -547,16 +666,206 @@ impl App {
         }
     }
 
-    /// Run the game frames that are due, and draw the newest.
+    /// A save state control pressed: a slot chosen, or a save or a load
+    /// as the console's `state_save` and `state_load` (so the pad log
+    /// keeps it, and a replay does it at the same frame).
+    fn state_action(&mut self, a: states::Action) {
+        let said = match a {
+            states::Action::Slot(on) => {
+                let n = self.states.step(on);
+                format!("State slot {n}{}", if self.states.is_empty(n) { " (empty)" } else { "" })
+            }
+            states::Action::Save => self.console_line(&format!("state_save {}", self.states.chosen)),
+            states::Action::Load => self.console_line(&format!("state_load {}", self.states.chosen)),
+        };
+        tracing::info!("{said}");
+        self.notice = Some((said, Instant::now()));
+    }
+
+    /// The console's `state_save`, `state_load` and `state_slot`, with a
+    /// slot or the one chosen: the game kept into it, put back from it,
+    /// or the slot chosen.
+    fn state_line(&mut self, cmd: &str, arg: Option<&str>) -> String {
+        let slot = match states::console_slot(arg, self.states.chosen) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let mut live = states::Live {
+            mode: self.mode.as_mut(),
+            pad: &mut self.pad,
+            actuator: &mut self.actuator,
+            frame_no: &mut self.frame_no,
+            display_offset: &mut self.display_offset,
+            audio: self.audio.as_ref(),
+        };
+        self.states.chosen = slot;
+        match cmd {
+            "state_save" => match live.snapshot(self.undrawn.latest()) {
+                Some(s) => match self.states.put(slot, s, &self.iso) {
+                    None => format!("State {slot} saved"),
+                    Some(why) => format!("State {slot} saved until the game closes: {why}"),
+                },
+                None => "No game is running: no state saved".into(),
+            },
+            "state_load" => {
+                let into =
+                    states::file::Loading { archive: self.archive.clone(), disc: &self.iso, card: self.card.clone() };
+                let s = match self.states.get(slot, into) {
+                    Ok(s) => s,
+                    Err(_) if self.states.is_empty(slot) => return format!("State {slot} is empty"),
+                    Err(e) => return format!("State {slot} not loaded: {e}"),
+                };
+                match live.restore(s) {
+                    Ok(picture) => {
+                        // The picture the state was taken on, drawn, so a
+                        // frame that samples the one before reads it.
+                        if let (Some(gs), Some(p)) = (&mut self.gs, &picture) {
+                            gs.set_overlay(self.mode.archive());
+                            gs.render(p);
+                        }
+                        self.undrawn.replaced(picture);
+                        // Another time line: the rewind begins again.
+                        self.ring.clear();
+                        format!("State {slot} loaded")
+                    }
+                    Err(e) => format!("State {slot} not loaded: {e}"),
+                }
+            }
+            _ => format!("State slot {slot}{}", if self.states.is_empty(slot) { " (empty)" } else { "" }),
+        }
+    }
+
+    /// What a state is read against: this game's archive, volume, disc and
+    /// memory card.
+    fn against(&self) -> piney_data::keyed::Against {
+        piney_data::keyed::Against {
+            archive: self.archive.clone(),
+            volume: self.volume,
+            disc: Some(self.iso.clone()),
+            card: self.card.clone(),
+        }
+    }
+
+    /// After a frame of the game: a state kept for the rewind on every
+    /// [`rewind::EVERY`]th, `picture` the frame's.
+    fn keep_rewind_state(&mut self, picture: Option<&piney_draw::Frame>) {
+        if !self.rewind.on || !self.frame_no.is_multiple_of(rewind::EVERY) {
+            return;
+        }
+        let mut live = states::Live {
+            mode: self.mode.as_mut(),
+            pad: &mut self.pad,
+            actuator: &mut self.actuator,
+            frame_no: &mut self.frame_no,
+            display_offset: &mut self.display_offset,
+            audio: self.audio.as_ref(),
+        };
+        let rate = live.mode.frame_rate().max(1);
+        let Some(view) = live.view(picture) else { return };
+        if let Err(e) = self.ring.take(&view, self.volume, rate, &self.rewind) {
+            tracing::warn!("rewind: frame {}'s state not kept: {e}", self.frame_no);
+        }
+    }
+
+    /// A frame with the rewind held: the game not run and its sound held
+    /// still, the states kept stepped back through, the one reached shown.
+    fn rewind_frame(&mut self) {
+        let rate = self.mode.frame_rate().max(1);
+        if self.rewinding.is_none() {
+            // The frame the game stepped last, drawn before what the
+            // rewind shows over it.
+            self.draw();
+        }
+        let against = self.against();
+        let audio = self.audio.as_ref();
+        let holding = self.rewinding.get_or_insert_with(|| rewind::Holding::new(audio.map(Audio::hold)));
+        let moved = match holding.step(&mut self.ring, self.frame_no, rate) {
+            Ok(moved) => moved,
+            Err(e) => {
+                tracing::warn!("rewind: {e}");
+                false
+            }
+        };
+        let Some(back) = holding.back.as_ref().filter(|_| moved) else { return };
+        match self.ring.picture(back, against) {
+            Ok(Some(p)) => {
+                if let Some(gs) = &mut self.gs {
+                    gs.set_overlay(self.mode.archive());
+                    gs.render(&p);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("rewind: frame {}'s picture: {e}", back.frame),
+        }
+    }
+
+    /// The rewind let go: the state it reached put back, as the console's
+    /// `rewind_to` (so the pad log keeps it), and then the sound let go.
+    fn rewind_release(&mut self) {
+        let Some(holding) = self.rewinding.take() else { return };
+        let (back, sound) = holding.finish();
+        if let Some(back) = back {
+            let frame = back.frame;
+            self.landing = Some(back);
+            let said = self.console_line(&format!("rewind_to {frame}"));
+            tracing::info!("{said}");
+        }
+        drop(sound);
+    }
+
+    /// The console's `rewind_to F`: the game put back as the rewind kept it
+    /// after frame F, the states after it let go.
+    fn rewind_line(&mut self, arg: Option<&str>) -> String {
+        let Some(frame) = arg.and_then(|a| a.parse::<u64>().ok()) else {
+            return "rewind_to F: F the frame of a state the rewind keeps".into();
+        };
+        let against = self.against();
+        let landed = match self.landing.take().filter(|b| b.frame == frame) {
+            Some(back) => self.ring.land(back, against),
+            None => self.ring.land_at(frame, against),
+        };
+        let s = match landed {
+            Ok(s) => s,
+            Err(e) => return format!("Not rewound: {e}"),
+        };
+        let mut live = states::Live {
+            mode: self.mode.as_mut(),
+            pad: &mut self.pad,
+            actuator: &mut self.actuator,
+            frame_no: &mut self.frame_no,
+            display_offset: &mut self.display_offset,
+            audio: self.audio.as_ref(),
+        };
+        match live.restore(s) {
+            Ok(picture) => {
+                if let (Some(gs), Some(p)) = (&mut self.gs, &picture) {
+                    gs.set_overlay(self.mode.archive());
+                    gs.render(p);
+                }
+                self.undrawn.replaced(picture);
+                format!("Rewound to frame {frame}")
+            }
+            Err(e) => format!("Not rewound: {e}"),
+        }
+    }
+
+    /// Whether fast-forward runs now: not under the console or the quit
+    /// prompt, which hold the game's pad and picture.
+    fn fast_speed(&self) -> Option<fast::Speed> {
+        self.fast.speed().filter(|_| !self.console.open && self.quit.is_none())
+    }
+
+    /// Run the game frames that are due (more of them while fast-forward
+    /// is on), and draw the newest.
     fn tick(&mut self) {
         let now = Instant::now();
-        self.vblanks += (now - self.last).as_secs_f64() * VBLANK_HZ;
+        let elapsed = now - self.last;
         self.last = now;
         let rate = f64::from(self.mode.frame_rate().max(1));
+        let speed = self.fast_speed();
+        let due = self.pace.due(elapsed, rate, speed, now);
         let mut steps = 0;
-        let mut undrawn = catch_up::CatchUp::default();
-        while self.vblanks >= rate && steps < MAX_CATCH_UP {
-            self.vblanks -= rate;
+        while due.another(steps) {
             steps += 1;
             let mut line = String::new();
             let logging = self.record.writing().is_some();
@@ -577,11 +886,35 @@ impl App {
             if self.console.open {
                 live = Raw::default();
             }
+            // Fast-forward's key and button: the port's, taken out of the
+            // game's pad before it or the pad log sees them.
+            let key_down = self.fast.config.key.is_some_and(|k| self.keyboard.holds(k));
+            self.fast.see(key_down, &mut live);
+            // The save states' keys and button: the same, and between two
+            // frames, so a state is the game as the last frame left it.
+            let keys = self.state_controls.config.keys().map(|k| k.is_some_and(|k| self.keyboard.holds(k)));
+            // The rewind's key, or its button with the hold button (alone
+            // with none), read before the hold button lets the pad go.
+            let hold = self.state_controls.config.hold;
+            let rewind_key = self.rewind.key.is_some_and(|k| self.keyboard.holds(k));
+            let rewind_held = self.rewind.held(rewind_key, &live, hold);
+            live.buttons = live.buttons & !self.rewind.taken(hold);
+            let action = self.state_controls.see(keys, &mut live);
             // The quit prompt stops the game under it.
             if self.quit.is_some() {
-                self.draw(&mut undrawn);
+                self.draw();
                 self.quit_frame(&live);
                 continue;
+            }
+            // Held, the rewind runs instead of the game; let go, the state
+            // it reached is put back before the next frame.
+            if rewind_held && !self.launching && !self.console.open && self.replay.is_empty() {
+                self.rewind_frame();
+                continue;
+            }
+            self.rewind_release();
+            if let Some(a) = action.filter(|_| !self.launching && !self.console.open) {
+                self.state_action(a);
             }
             let mut replayed = None;
             while let Some(step) = self.replay.pop_front() {
@@ -653,15 +986,22 @@ impl App {
             // Drawn when presented, or when the next frame samples it (a
             // stream's feedback).
             if let Some(gs) = &mut self.gs {
-                undrawn.stepped(frame, self.mode.archive(), |f, overlay| {
+                self.undrawn.stepped(frame, self.mode.archive(), |f, overlay| {
                     gs.set_overlay(overlay);
                     gs.render(f);
                 });
             }
+            let picture = self.undrawn.latest().cloned();
+            self.keep_rewind_state(picture.as_ref());
         }
-        self.draw(&mut undrawn);
-        if steps == MAX_CATCH_UP {
-            self.vblanks = self.vblanks.min(rate);
+        self.draw();
+        // The sound kept in step with the frames run.
+        let pace = self.fast.sound(speed, f64::from(steps) * rate, elapsed.as_secs_f64() * fast::VBLANK_HZ);
+        if pace != self.sound_pace
+            && let Some(a) = &self.audio
+        {
+            a.set_pace(pace);
+            self.sound_pace = pace;
         }
         if steps > 0
             && let Some(w) = &self.win
@@ -673,9 +1013,9 @@ impl App {
     }
 
     /// The frame a redraw held back, drawn.
-    fn draw(&mut self, undrawn: &mut catch_up::CatchUp) {
+    fn draw(&mut self) {
         if let Some(gs) = &mut self.gs {
-            undrawn.draw(|f, overlay| {
+            self.undrawn.draw(|f, overlay| {
                 gs.set_overlay(overlay);
                 gs.render(f);
             });
@@ -754,6 +1094,7 @@ impl App {
     }
 
     fn present(&mut self) {
+        let speed = self.fast_speed();
         let (Some(gs), Some(w)) = (&self.gs, &mut self.win) else { return };
         let frame = match w.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -769,6 +1110,22 @@ impl App {
         // (MAGH 4), and a line of the interlaced frame a row of the 448.
         let (dx, dy) = self.display_offset;
         let crtc = Pcrtc { offset: [dx as f32 / 5.0, dy as f32], deflicker: self.screen.deflicker };
+        // The rewind's or fast-forward's corner mark, when the console is
+        // not over it.
+        let rate = self.mode.frame_rate();
+        let back = self.rewinding.as_ref().map(|h| h.speed(rate));
+        let overlay = overlay.or_else(|| match back {
+            Some(b) => rewind::mark(self.console.fonts()?, w.config.width, w.config.height, b),
+            None => fast::mark(self.console.fonts()?, w.config.width, w.config.height, speed?),
+        });
+        // A save state's line, for two seconds.
+        let notice = self.notice.as_ref().filter(|(_, at)| at.elapsed() < states::NOTICE_FOR);
+        let overlay = match notice {
+            Some((line, _)) => {
+                self.console.fonts().and_then(|f| states::notice(f, w.config.width, w.config.height, line)).or(overlay)
+            }
+            None => overlay,
+        };
         let commands = w.presenter.present(gs, &view, w.config.width, w.config.height, crtc, overlay.as_ref());
         gs.queue().submit([commands]);
         w.window.pre_present_notify();
@@ -1091,17 +1448,18 @@ pub fn handle(events: Vec<Event>, audio: Option<&piney_audio::Audio>) {
 
 /// One `--press` item: frames `from..=to` hold `buttons`, or push a stick
 /// fully (x, y; 128 centred), or on frame `from` call a mode's test hook.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg(feature = "window")]
 struct Press {
     from: u32,
     to: u32,
     buttons: Buttons,
     stick: Option<(Stick, u8, u8)>,
-    hook: Option<&'static str>,
+    #[serde(with = "piney_data::keyed::name_opt")]
+    hook: Option<piney_data::keyed::Name>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg(feature = "window")]
 enum Stick {
     Left,
@@ -1178,7 +1536,7 @@ fn parse_presses(s: &str) -> Result<Vec<Press>, String> {
 }
 
 /// How the game runs, from the command line.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[cfg(feature = "window")]
 struct Options {
     iso: PathBuf,
@@ -1307,7 +1665,8 @@ fn make_mode(name: &str, assets: &mut Assets, o: &Options) -> Result<Box<dyn Mod
                 }
                 state.save.set_u8(piney_data::save::offset::LAST_TOWN, t as u8);
             }
-            let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+            let volume = disc.volume().map_err(|e| e.to_string())?;
+            let mut scene = piney_world::area::Scene::first_log_in(volume, &mut state.save);
             let mut world_man = None;
             if kind != "world" {
                 let (arg, look) = arg.split_once('/').map_or((arg, None), |(a, l)| (a, Some(l)));
@@ -1411,6 +1770,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
     let mut pad_log: Option<String> = None;
     let mut import_card: Option<PathBuf> = None;
     let mut replay: Option<String> = None;
+    let mut states_dir: Option<PathBuf> = None;
     let mut every: Option<u32> = None;
     let mut console_lines: Option<String> = None;
     let mut quit_at: Option<u32> = None;
@@ -1419,6 +1779,8 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
     let mut webp_from = 0u32;
     let mut webp_quality = 80.0f32;
     let mut frames_given = false;
+    // `--fast N`: a picture every N game frames, as fast-forward shows them.
+    let mut fast_every = 1u32;
     let mut name_entry = true;
     let mut card = Some(PathBuf::from("work/memcard/slot1"));
     let mut args = args.into_iter().peekable();
@@ -1464,7 +1826,9 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
                 frames_given = true;
             }
             "--replay" => replay = args.next(),
+            "--states" => states_dir = args.next().map(PathBuf::from),
             "--every" => every = args.next().and_then(|n| n.parse().ok()),
+            "--fast" => fast_every = args.next().and_then(|n| n.parse().ok()).unwrap_or(1).max(1),
             "--quit" => quit_at = args.next().and_then(|n| n.parse().ok()),
             "--webp" => webp_out = args.next(),
             "--webp-every" => webp_every = args.next().and_then(|n| n.parse().ok()).unwrap_or(1).max(1),
@@ -1498,12 +1862,18 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
                     piney_data::home::build().map_or_else(|| "none".into(), |d| d.display().to_string())
                 );
                 println!(
-                    "piney-game [--iso PATH] [--mode MODE] --shot OUT.png [--frames N] [--press F[-G]:BUTTON,... | --replay FILE] [--every N]"
+                    "piney-game [--iso PATH] [--mode MODE] --shot OUT.png [--frames N] [--press F[-G]:BUTTON,... | --replay FILE] [--every N] [--fast N]"
                 );
                 println!(
                     "--pad-log FILE: every frame's pad into FILE, the card as it was into FILE.card; --replay FILE: those pads again from a copy of that card (FILE.card-replay), then the live pad"
                 );
                 println!("--every N: with --shot, a picture every N frames too (OUT-FRAME.png)");
+                println!(
+                    "--states DIR: with --replay, the pad log's state_save and state_load lines keep the slots as files in DIR (as the window keeps them in the home's states folder); without it, for the run"
+                );
+                println!(
+                    "--fast N: with --shot, the game drawn only every N frames, as fast-forward shows it (the frames are the same; the pictures asked for are drawn)"
+                );
                 println!("--quit N: with --shot, Escape's quit prompt opened at frame N (the game stops under it)");
                 println!(
                     "--webp OUT.webp [--webp-from F] [--webp-every N] [--webp-quality Q]: the frames from F on (every Nth, lossy at Q, 80) as one animated WebP; runs headless like --shot (--shot OUT.webp does the same); a loose stream with no --frames records once through"
@@ -1694,6 +2064,11 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
     let settings_path = windowed.then(settings::path).flatten();
     let file = settings_path.as_deref().and_then(settings::Settings::load);
     let run = file.unwrap_or_default().with(&over);
+    let rule_lines = settings_path
+        .as_deref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| settings::rule_lines(&t))
+        .unwrap_or_default();
     let display = run.display();
     // The disc's time between areas (issue #81), and the voices' language.
     if let Some(speed) = run.disc_speed() {
@@ -1756,6 +2131,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
         };
         gs.set_scale(display.render_scale);
         mode.set_hud_scale(display.hud_scale);
+        mode.set_rules(&run.rules(&rule_lines));
         let mut pad = Pad::default();
         let mut replay = replay;
         if !frames_given && !replay.is_empty() {
@@ -1805,6 +2181,15 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             *since = 0;
         };
         let mut ran = 0u32;
+        // Under `--fast`, the frames not shown, drawn only when a later
+        // one reads them (as the window's fast-forward).
+        let mut undrawn = catch_up::CatchUp::default();
+        let mut headless_states = states::Headless::new(states::Slots::new(states_dir));
+        // A pad log with `rewind_to` lines: the states the window kept for
+        // its rewind, kept again at the same frames.
+        let rewinds = replay.iter().any(|s| matches!(s, padlog::Step::Console(l) if l.starts_with("rewind_to")));
+        let rewind_config = rewind::Config { on: rewinds, ..rewind::Config::of(&run) };
+        let mut ring = rewind::Ring::default();
         for f in 0..frames {
             // The console's commands once the mode has run a frame.
             if f == 1
@@ -1821,6 +2206,52 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             let mut raw = Raw { analog, lx: 128, ly: 128, rx: 128, ry: 128, ..Raw::default() };
             while let Some(step) = replay.pop_front() {
                 match step {
+                    // A save state's line, as the window does it.
+                    padlog::Step::Console(l) if l.starts_with("state_") => {
+                        let picture = undrawn.latest().cloned();
+                        let answer = headless_states.line(
+                            mode.as_mut(),
+                            &mut pad,
+                            &l,
+                            picture.as_ref(),
+                            (&archive, &iso, card.as_deref()),
+                        );
+                        if let Ok(Some(p)) = &answer {
+                            gs.set_overlay(mode.archive());
+                            gs.render(p);
+                        }
+                        if let Ok(p) = &answer
+                            && l.starts_with("state_load")
+                        {
+                            undrawn.replaced(p.clone());
+                            ring.clear();
+                        }
+                        println!("frame {f}: replay console> {l}\n{}", answer.map_or_else(|e| e, |_| "done".into()));
+                    }
+                    // The rewind let go, as the window does it.
+                    padlog::Step::Console(l) if l.starts_with("rewind_to") => {
+                        let against = piney_data::keyed::Against {
+                            archive: archive.clone(),
+                            volume,
+                            disc: Some(iso.clone()),
+                            card: card.clone(),
+                        };
+                        let answer = l
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|n| n.parse::<u64>().ok())
+                            .ok_or_else(|| format!("{l}: want a frame"))
+                            .and_then(|at| ring.land_at(at, against))
+                            .and_then(|s| headless_states.live(mode.as_mut(), &mut pad).restore(s));
+                        if let Ok(p) = &answer {
+                            if let Some(p) = p {
+                                gs.set_overlay(mode.archive());
+                                gs.render(p);
+                            }
+                            undrawn.replaced(p.clone());
+                        }
+                        println!("frame {f}: replay console> {l}\n{}", answer.map_or_else(|e| e, |_| "done".into()));
+                    }
                     padlog::Step::Console(l) => {
                         let answer = mode.console(&l);
                         println!("replay console> {l}\n{answer}");
@@ -1874,6 +2305,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             }
             pad.read(&raw);
             let mut frame = mode.step(&pad);
+            headless_states.stepped();
             if to_end && mode.finished() {
                 break;
             }
@@ -1883,9 +2315,31 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             let events = mode.take_events();
             let boot_path = boot_request(&events);
             handle(events, None);
-            // Every frame, as the window draws them.
-            gs.set_overlay(mode.archive());
-            gs.render(&frame);
+            // Every frame, as the window draws them; under `--fast` the
+            // shown ones and those a picture is asked of.
+            let asked = every.is_some_and(|n| n > 0 && (f + 1) % n == 0)
+                || webp_out.is_some() && f >= webp_from && (f - webp_from).is_multiple_of(webp_every);
+            let shown = (f + 1).is_multiple_of(fast_every) || f + 1 == frames;
+            undrawn.stepped(frame, mode.archive(), |fr, overlay| {
+                gs.set_overlay(overlay);
+                gs.render(fr);
+            });
+            if rewind_config.on && headless_states.frame_no().is_multiple_of(rewind::EVERY) {
+                let rate = mode.frame_rate().max(1);
+                let mut live = headless_states.live(mode.as_mut(), &mut pad);
+                let frame_no = *live.frame_no;
+                if let Some(view) = live.view(undrawn.latest())
+                    && let Err(e) = ring.take(&view, volume, rate, &rewind_config)
+                {
+                    tracing::warn!("rewind: frame {frame_no}'s state not kept: {e}");
+                }
+            }
+            if shown || asked || prompt.is_some() || boot_path.is_some() {
+                undrawn.draw(|fr, overlay| {
+                    gs.set_overlay(overlay);
+                    gs.render(fr);
+                });
+            }
             // The prompt opened this frame: this picture held under it.
             if let Some(q) = prompt.as_mut() {
                 let (w, h) = gs.target_size();
@@ -1919,6 +2373,10 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
                 }
             }
         }
+        undrawn.draw(|fr, overlay| {
+            gs.set_overlay(overlay);
+            gs.render(fr);
+        });
         let full = |p: &str| std::fs::canonicalize(p).map_or_else(|_| p.to_string(), |a| a.display().to_string());
         if !out.is_empty() {
             let (w, h) = gs.target_size();
@@ -1958,10 +2416,14 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
     let audio = if mute { None } else { open_audio(&iso) };
     let bindings = settings::keys::bindings(&run);
     let (tuning, mouse_camera) = (settings::tuning::tuning(&run), settings::tuning::mouse(&run));
+    let fast = fast::FastForward::new(fast::Config::of(&run));
+    let state_controls = states::Controls::new(states::Config::of(&run));
     let mut app = App {
         mode,
         display_offset: (0, 0),
         run,
+        rule_lines,
+        rules_logged: None,
         screen: display,
         settings_path,
         window_size: display.window,
@@ -1980,7 +2442,17 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
         pointer_held: false,
         pad: Pad::default(),
         last: Instant::now(),
-        vblanks: 0.0,
+        pace: fast::Pace::default(),
+        fast,
+        states: states::Slots::of(volume),
+        state_controls,
+        notice: None,
+        rewind: rewind::Config::of(&run),
+        ring: rewind::Ring::default(),
+        rewinding: None,
+        landing: None,
+        undrawn: catch_up::CatchUp::default(),
+        sound_pace: piney_audio::Pace::Normal,
         audio,
         record,
         replay,
@@ -2002,6 +2474,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
         launching,
     };
     app.mode.set_hud_scale(app.screen.hud_scale);
+    app.apply_rules();
     app.listen();
     // The console's lines typed, kept between runs in the build's folder.
     if let Some(places) = piney_data::home::places().filter(|p| p.root.is_dir()) {

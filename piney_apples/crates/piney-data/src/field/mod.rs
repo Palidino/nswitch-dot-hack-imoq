@@ -131,7 +131,7 @@ pub struct ObjectInfo {
 
 /// A `FOBJECT_TABLE[11]`: the rows one kind of object picks from, by field
 /// type.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ObjectTable {
     /// The table's symbol, e.g. `KeyObjTABLE`.
     pub name: &'static str,
@@ -140,7 +140,7 @@ pub struct ObjectTable {
 
 /// What `Generate` places, with the numbers the setters give
 /// `FOBJECT(2).type` (and `field.py` uses; 7 is the lake's).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[repr(u32)]
 pub enum Kind {
     Entrance = 0,
@@ -210,7 +210,7 @@ impl Sqrt {
 /// One executable's field tables ([`tables_of`]); the object
 /// tables, `SmallMeshName` and every constant are the same on all four
 /// volumes, the square root is not (`docs/engine/field.md`).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Tables {
     /// The executable's `volumeNum`.
     pub volume: u32,
@@ -269,7 +269,7 @@ pub type MeshCell = (u8, i8, i8);
 /// both in the EE interpreter (`piney-gen`'s `placement::field`); for every
 /// field type the template's own vertex x and y lie on the cell they list
 /// (`tests/field.rs`).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MeshTables {
     /// The ground tile of chip (x, y): cells (2x + dx, 2y + dy).
     pub tile: &'static [MeshCell],
@@ -310,7 +310,7 @@ pub struct BgRow {
 
 /// What `WORLD::Init` loads and `WORLD::DrawBG` draws behind a field, by
 /// field type then weather (`WORLD.bgNum`, the area's weather).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Backgrounds {
     /// `backccs`: the CCS file, its `?` standing for `1` + weather.
     pub ccs: [&'static str; FIELD_TYPES],
@@ -619,7 +619,7 @@ pub fn skies(ty: u32) -> Skies {
 }
 
 /// What `WORLD::Generate` reads (`tools/field.py`'s `Field` arguments).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Params {
     /// `fieldSeed`, which `WORLD_MAN::GO` seeds the RNG with.
     pub seed: u32,
@@ -795,5 +795,38 @@ impl Field {
     /// `FIELD.check2`.
     pub fn check2(&self) -> &[u8] {
         &self.check[CHIPS * CHIPS..]
+    }
+}
+
+/// What a field's [`Scene`] is made from: its field, its file and its
+/// background file (by stem), and whether the hacked background is used.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SceneKey {
+    pub volume: Volume,
+    pub params: Params,
+    pub file: String,
+    pub background: String,
+    pub hacked: bool,
+}
+
+impl crate::keyed::Disc for Scene {
+    type Key = SceneKey;
+
+    fn build(key: &SceneKey, from: &crate::keyed::Source<'_>) -> crate::Result<Scene> {
+        let t = tables_of(key.volume);
+        let field = generate(t, &key.params).map_err(|e| crate::Error::Format(e.to_string()))?;
+        let ccs = crate::ccs::Ccs::parse(from.archive.inflate_named(&key.file)?)?;
+        let background = crate::ccs::Ccs::parse(from.archive.inflate_named(&key.background)?)?;
+        field.scene_of(t, &ccs, &background, key.hacked)
+    }
+}
+
+/// A generated field is disc data: a function of its volume's tables and
+/// its parameters, made again on a load.
+impl crate::keyed::Disc for Field {
+    type Key = (Volume, Params);
+
+    fn build(key: &(Volume, Params), _: &crate::keyed::Source<'_>) -> crate::Result<Field> {
+        generate(tables_of(key.0), &key.1).map_err(|e| crate::Error::Format(e.to_string()))
     }
 }

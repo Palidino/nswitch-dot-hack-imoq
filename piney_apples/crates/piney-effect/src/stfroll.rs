@@ -32,7 +32,7 @@ const HALF_PI: F = 0x3fc9_0fdb;
 const NEG_PI: F = 0xc049_0fdb;
 
 /// The two animations (+0x48, `new ccAnm[2]`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Anim {
     Ring,
     Book,
@@ -49,7 +49,7 @@ impl Anim {
 
 /// A `ccAnm` as the roll uses one: its clip's time and step, whether
 /// `SetAnm` found the clip (+0xac), and its +0x88 transparency.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Anm {
     /// `frameNow * 256 + frameCnt`.
     pub time: u32,
@@ -74,7 +74,7 @@ impl Clips for piney_desktop::assets::SceneFile {
 
 /// A comet (0x80 bytes): four path points, the place along them, its
 /// generators and where it is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Comet {
     /// The anchor its position is published under.
     pub key: u32,
@@ -131,28 +131,38 @@ impl Comet {
 
 /// One line of text the roll keeps: its table (the credits, or the last
 /// page's) and row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LineRef {
     pub end: bool,
     pub row: usize,
 }
 
 /// What a frame of the roll draws, in its order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Draw {
     /// `ccKanji::Disp(text, -1, 1, 1)` of kanji `k` at (x, y) on
     /// [`TEXT_LAYER`].
-    Line { k: usize, x: F, y: F, text: &'static str },
+    Line {
+        k: usize,
+        x: F,
+        y: F,
+        #[serde(with = "line_text")]
+        text: piney_data::keyed::Name,
+    },
     /// The `ccMask` (`TEX_hackrogo`, `TEX_hackrogo_2` or `TEX_hack_url`)
     /// over the screen on sysLayer: 512 x 384 of its 512 x 512 cell.
-    Logo { tex: &'static str, transp: F },
+    Logo {
+        #[serde(with = "piney_data::keyed::name")]
+        tex: piney_data::keyed::Name,
+        transp: F,
+    },
     /// `ccAnm::Draw` of an animation at its time, its matrix as the
     /// `SetMatrix_*` left it.
     Anm { anim: Anim, time: u32, matrix: vu0::M4, transparency: F },
 }
 
 /// What the roll asks of the game.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ask {
     /// `ccBgmPlay(n)`.
     Bgm(i32),
@@ -163,10 +173,11 @@ pub enum Ask {
 }
 
 /// The roll's object.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StfRoll {
     /// The rows as the roll rewrites their `y` (the game writes into its
     /// tables): the credits and the last page.
+    #[serde(with = "rows")]
     pub rows: [Vec<StfRollLine>; 2],
     /// +0x00 the lines kept, first on top.
     pub lines: Vec<LineRef>,
@@ -187,7 +198,8 @@ pub struct StfRoll {
     pub book_wait: i32,
     pub book_drawn: i32,
     /// +0x38's texture.
-    pub logo: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub logo: piney_data::keyed::Name,
     /// +0x48 the ring and the book.
     pub anms: [Anm; 2],
     /// +0x50 the camera's view, +0x60 its eye, +0x70 the ring's place,
@@ -259,6 +271,52 @@ const FF_6: usize = 6;
 const FF_8: usize = 8;
 const FF_9: usize = 9;
 const FF_10: usize = 10;
+
+/// A line's text as a state writes it: its place among the volume's rows
+/// (the credits', then the last page's), never the text.
+mod line_text {
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    fn texts() -> Option<impl Iterator<Item = &'static str>> {
+        let t = piney_data::tables::stfroll::of(piney_data::keyed::volume()?);
+        Some(t.lines.iter().chain(t.end_lines).filter_map(|l| l.text))
+    }
+
+    pub fn serialize<S: Serializer>(text: &&'static str, s: S) -> Result<S::Ok, S::Error> {
+        let at = texts().and_then(|mut t| t.position(|x| x == *text));
+        at.ok_or_else(|| serde::ser::Error::custom("a staff roll line not in the table"))?.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+        let at = usize::deserialize(d)?;
+        texts().and_then(|mut t| t.nth(at)).ok_or_else(|| D::Error::custom("a staff roll line not in the table"))
+    }
+}
+
+/// The rows as a state writes them: only the `y`s the roll rewrote; their
+/// `x` and text are the volume's table's again on a load.
+mod rows {
+    use super::StfRollLine;
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(rows: &[Vec<StfRollLine>; 2], s: S) -> Result<S::Ok, S::Error> {
+        let ys: [Vec<f32>; 2] = rows.each_ref().map(|r| r.iter().map(|l| l.y).collect());
+        ys.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[Vec<StfRollLine>; 2], D::Error> {
+        let ys = <[Vec<f32>; 2]>::deserialize(d)?;
+        let volume = piney_data::keyed::volume().ok_or_else(|| D::Error::custom("the staff roll outside a load"))?;
+        let t = piney_data::tables::stfroll::of(volume);
+        let lines = [t.lines, t.end_lines];
+        if lines.iter().zip(&ys).any(|(l, y)| l.len() != y.len()) {
+            return Err(D::Error::custom("the staff roll's rows are not the table's"));
+        }
+        Ok([0, 1].map(|k| lines[k].iter().zip(&ys[k]).map(|(&l, &y)| StfRollLine { y, ..l }).collect()))
+    }
+}
 
 impl StfRoll {
     /// The thread's `new` (0x150 bytes, the first nine words cleared), the

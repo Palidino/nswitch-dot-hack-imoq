@@ -11,7 +11,7 @@ use crate::ctrl::{After, Cont, Ctx, Flow, MenuCtrl, SE_BACK, SE_OK};
 use crate::menus::system::push_msg_requests;
 
 /// The frames after a handler's own breath.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tail {
     /// Key Items, a Ryu Book (0x005300a0 on): after `WakeAll` the tasks
     /// run a frame; then the flips back on for one more.
@@ -132,7 +132,7 @@ pub fn check_fade(m: &MenuCtrl, n: i32) -> bool {
 
 /// The texts PERSONAL's pages read (pointers in main's .sdata, read from
 /// the disc at run time).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct PersTexts {
     /// `impItemMenuTag`: Key Items' four tabs.
     pub imp_tags: Vec<Vec<u8>>,
@@ -159,6 +159,7 @@ pub struct PersTexts {
     /// The battle tables (equipment, skills, characters) the Equipment
     /// page's stats come from: `piney_battle::Tables` (set by
     /// [`crate::FieldUi::new`]).
+    #[serde(with = "piney_data::keyed::of_volume")]
     pub battle: piney_battle::Tables,
     /// Equipment's: the equipment tables as `ccGetEquipParam` reads them,
     /// `equipChangeStr` (each page's labels), `equipMenuWarn` (three lines

@@ -7,7 +7,6 @@
 //! checking, so a card put in ends it. The question draws on layer 130; see
 //! docs/engine/title.md ("The memory-card check").
 
-use piney_data::save::SaveData;
 use piney_desktop::card::{MemoryCard, PortState};
 use piney_desktop::savesys::SaveSys;
 
@@ -49,7 +48,7 @@ pub fn boot_check_req(sys: &mut SaveSys) {
 /// The `ccThSaveSys` task, one frame (taken to run before the title's):
 /// `BootCheckProccess` while proccess is 16, else `MainProccess`
 /// ([`SaveSys::main_proccess_load`], which may load a slot into `save`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SaveSysTask {
     /// Frames until `BootCheckProccess`'s next answer; None before its
     /// first.
@@ -57,11 +56,11 @@ pub struct SaveSysTask {
 }
 
 impl SaveSysTask {
-    pub fn frame(&mut self, sys: &mut SaveSys, card: &mut dyn MemoryCard, save: &mut SaveData) {
+    pub fn frame(&mut self, sys: &mut SaveSys, card: &mut dyn MemoryCard, state: &mut piney_desktop::SaveState) {
         if sys.proccess != PROCCESS_BOOT_CHECK {
             self.wait = None;
             if sys.running {
-                sys.main_proccess_load(card, save);
+                sys.main_proccess_load(card, state);
             }
             return;
         }
@@ -88,7 +87,7 @@ impl SaveSysTask {
 }
 
 /// `BootMem_Control` (0x94 bytes).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BootMem {
     pub data: DataControl,
     /// +0x8c.

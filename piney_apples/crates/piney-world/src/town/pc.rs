@@ -7,7 +7,7 @@
 //! routes by [`RtownPc::route_move`]); what it asks of the game comes out as
 //! [`PcEvent`]s (docs/engine/field-game.md, "The walking PCs").
 
-use std::rc::Rc;
+use piney_data::keyed::Keyed;
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
@@ -55,7 +55,8 @@ const MAX_SHOWN: i32 = 10;
 /// The gate's landmark in Mac Anu: act 7.
 const GATE_LANDMARK: i8 = 44;
 
-/// `rtownnpc.cpp`'s tables, the volume's (`tables::world`).
+/// `rtownnpc.cpp`'s tables, the volume's (`tables::world`): a state writes
+/// none of it and builds it again for its volume.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tables {
     /// `rtpcCcsName`: the files by `ccsType` (49; 50 from Mutation on).
@@ -79,9 +80,9 @@ pub struct Tables {
     /// `rtpcChatTbl[4]`: what a PC says passing Kite.
     pub chat: [&'static str; 4],
     /// `rtpcChatMesShop[6][4]`: leaving a shop, by shop.
-    pub chat_shop: [[&'static str; 4]; 6],
+    pub chat_shop: [[piney_data::keyed::Name; 4]; 6],
     /// `rtpcChatMes[4][13]`: a chat group's conversations.
-    pub chat_mes: [[&'static str; 13]; 4],
+    pub chat_mes: [[piney_data::keyed::Name; 13]; 4],
     /// `markPosTbl[16]` -> `markerTbl[5 towns][4]`: start, first target,
     /// chat group, place in it.
     pub mark_pos: [[[i8; 4]; 5]; 16],
@@ -89,6 +90,12 @@ pub struct Tables {
     pub merchan_num: [[i8; 5]; 5],
     /// Mutation's class and on (MUT gcmn 0x00522040), not Infection's.
     pub later: bool,
+}
+
+impl piney_data::keyed::OfVolume for Tables {
+    fn of_volume(v: Volume) -> Tables {
+        Tables::of(v)
+    }
 }
 
 impl Tables {
@@ -152,7 +159,7 @@ impl Tables {
 /// walking PCs, or from Mutation on (MUT main 0x001ccdf0) those and the
 /// rows past them, each open once its event is done, and fewer PCs on
 /// the later servers.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pool {
     /// The rows past the fifty, each with whether it may be drawn.
     pub extra: Vec<(i16, bool)>,
@@ -219,10 +226,10 @@ pub fn get_dist3d(volume: Volume, a: V4, b: V4) -> F {
 }
 
 /// What a PC's frame asks of the rest of the game.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PcEvent {
     /// `ccChatMsg::OpenChat(ccChat, pc, text)`: a chat bubble over it.
-    Chat(&'static str),
+    Chat(#[serde(with = "piney_data::keyed::name")] piney_data::keyed::Name),
     /// `effTransfer(pc)`: the gate's transfer effect.
     Transfer,
     /// `rtpcCheckNote` (gcmn 0x00509160) on a step note (1 or 2):
@@ -246,8 +253,9 @@ pub const DRAIN_ROW: i32 = 139;
 
 /// The town's walking PCs' shared state: the globals of `rtownnpc.cpp` and
 /// what they read of the rest of the game.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TownPcs {
+    #[serde(with = "piney_data::keyed::of_volume")]
     pub tables: Tables,
     pub map: NaviMap,
     /// `game->area` (0) and `game->town` (0 Mac Anu).
@@ -332,7 +340,7 @@ impl TownPcs {
 /// ([`Core`]: base, model, `bodyHit` +0x160, entry state, `actNum` +0x2a4,
 /// `actProcess` +0x2a6, `actCnt` +0x2ac, `bodyHitFlag` +0x2b0 and
 /// `bodyHitCnt` +0x2b2) and its own.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct RtownPc {
     pub core: Core,
     /// The disc's volume (its collision's): its code's square root.
@@ -400,7 +408,7 @@ pub struct RtownPc {
 /// from `markPosTbl`), an event (at the origin, for `ccEntryEventMng` to
 /// set at its marker), or from Mutation on a SEARCH event (`entry 3 row
 /// marker -1`), at its stage's place.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Origin {
     Slot(i32),
     Event,
@@ -409,7 +417,7 @@ pub enum Origin {
 
 /// A SEARCH PC as its set-up (MUT gcmn 0x00521e50) makes it: its stage
 /// (`eventStatus[row - 117]`), its `markPos`, and where it starts.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Search {
     pub stage: i16,
     pub mark_pos: [i8; 4],
@@ -441,17 +449,18 @@ impl Search {
 
 /// A PC's model as `ccRtownPC::ccRtownPC` builds it: the file's `CMP_trall`,
 /// the weapons on its hands, the texture swap (`changeTEX`).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PcModel {
-    pub body: Rc<Body>,
+    pub body: piney_data::keyed::Shared<Body>,
     pub ccs_type: i32,
     pub weapons: Vec<(String, String)>,
     pub tex_swap: Option<String>,
 }
 
 /// Files read so far, by stem.
-pub type Files = std::collections::HashMap<String, Rc<SceneFile>>;
+pub type Files = std::collections::HashMap<String, Keyed<SceneFile>>;
 
-fn file(archive: &Arc<Archive>, files: &mut Files, stem: &str) -> Result<Rc<SceneFile>> {
+fn file(archive: &Arc<Archive>, files: &mut Files, stem: &str) -> Result<Keyed<SceneFile>> {
     if let Some(f) = files.get(stem) {
         return Ok(f.clone());
     }
@@ -486,7 +495,7 @@ pub fn load_model(archive: &Arc<Archive>, files: &mut Files, tables: &Tables, ro
             body.tex_swaps.push((mat, tex));
         }
     }
-    Ok(PcModel { body: Rc::new(body), ccs_type, weapons, tex_swap })
+    Ok(PcModel { body: piney_data::keyed::Shared::new(body), ccs_type, weapons, tex_swap })
 }
 
 impl RtownPc {
@@ -1612,6 +1621,10 @@ mod tests {
     /// fifty only once their events are done.
     #[test]
     fn mutations_pool() {
+        if !Volume::ALL.into_iter().all(piney_data::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         let t = Tables::of(Volume::Mut);
         assert_eq!(t.walk_extra_rows, [180, 181, 183, 182, 120, 121]);
         let none = Pool::with(&t, 4, |_| false);
@@ -1636,6 +1649,10 @@ mod tests {
     /// stage 5.
     #[test]
     fn search_marks() {
+        if !Volume::ALL.into_iter().all(piney_data::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         let t = Tables::of(Volume::Mut);
         assert_eq!(t.search_marks.len(), 12);
         assert_eq!(t.search_marks[165 - 159].as_ref().map(|m| m[0]), Some([9, 8, 9, 8]));
@@ -1646,9 +1663,10 @@ mod tests {
 
     const ISO: &str = "../../work/infection/infection.iso";
 
+    #[derive(Clone)]
     struct Mac {
         archive: Arc<Archive>,
-        town: SceneFile,
+        town: piney_data::keyed::Keyed<SceneFile>,
         hits: Hits,
     }
 
@@ -1660,7 +1678,7 @@ mod tests {
         let mut iso = piney_data::iso::Iso::open(ISO).unwrap();
         let archive = Arc::new(Archive::new(iso.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let town = SceneFile::read(&archive, "town01").unwrap();
-        let hits = Hits::new(Volume::Inf, crate::hit::HitModel::read(Volume::Inf, &town.ccs).unwrap());
+        let hits = Hits::new(Volume::Inf, crate::hit::HitModel::read(Volume::Inf, &town).unwrap());
         Some(Mac { archive, town, hits })
     }
 

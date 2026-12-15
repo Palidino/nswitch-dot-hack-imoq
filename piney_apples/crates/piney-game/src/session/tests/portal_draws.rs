@@ -21,7 +21,7 @@ fn in_giants_dungeon(before: u32) -> Option<Session> {
     let (iso, archive) = disc()?;
     let mut d = Iso::open(&iso).unwrap();
     let mut state = crate::world::new_game_state(&mut d).unwrap();
-    let mut scene = Scene::log_in(&mut state.save);
+    let mut scene = Scene::first_log_in(volume_of(&iso), &mut state.save);
     let wm = crate::area::story_world_man(&mut d, 16, false).unwrap();
     scene.change_scene(2, scene.town, 16, 0, 0, 0, &mut state.save);
     let mut s = Session::bare(iso, archive, false, None, false);
@@ -181,11 +181,11 @@ fn each_set_up_seeds_ccrand_from_the_frames_at_its_step() {
     assert_eq!(a.world().rand_count(), at, "the first arrival");
     let mut rnds = 0;
     piney_battle::rand::init_rand(at, &mut rnds);
-    assert_eq!(a.world().state_out().rand_s, rnds);
+    assert_eq!(a.world().state().main.gens.rand_s, rnds);
     // The next mode (the desktop's staff roll) draws on from the same ccRand.
-    let (mut out, mut cc) = (a.world().state_out().cc, a.world().combat().cc.clone());
+    let (mut out, mut cc) = (a.world().state().main.gens.cc.clone(), a.world().state().main.gens.cc.clone());
     for _ in 0..700 {
-        assert_eq!(out.rand(), piney_battle::rand::Rng::rand(&mut cc));
+        assert_eq!(piney_battle::rand::Rng::rand(&mut out), piney_battle::rand::Rng::rand(&mut cc));
     }
     assert!(a.world_mut().room_select(ROOM.0, ROOM.1));
     let at = step_to_init_rand(&mut s);

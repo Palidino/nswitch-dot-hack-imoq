@@ -3,7 +3,6 @@
 //! board's threads and words, the idle animation; `tables::game`: the
 //! server of each town the hand-off uses; the bitmap fonts).
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use piney_data::Result;
@@ -23,9 +22,11 @@ use crate::content;
 pub const TOP_FILE: &str = "xdttopen0";
 
 /// Everything the top page reads from the disc.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Assets {
     /// The disc's volume, whose tables the top page reads.
     pub disc: piney_data::volume::Volume,
+    #[serde(with = "piney_data::keyed::archive")]
     pub archive: Arc<Archive>,
     pub fonts: Fonts,
     /// `volumeNum`.
@@ -41,7 +42,7 @@ pub struct Assets {
 
 impl Assets {
     pub fn read(iso: &mut Iso, archive: Arc<Archive>) -> Result<Self> {
-        let file = Rc::new(SceneFile::read(&archive, TOP_FILE)?);
+        let file = SceneFile::read(&archive, TOP_FILE)?;
         let fonts = read_fonts(iso.volume()?, &archive)?;
         // `volumeNum` is the disc's volume's number.
         let disc = iso.volume()?;

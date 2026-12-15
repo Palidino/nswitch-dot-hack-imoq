@@ -7,7 +7,7 @@
 //! items (four with Parody), volumes 2-4 four (five) with the previous
 //! volume's save. See docs/engine/title.md ("ccOpening_Control").
 
-use std::rc::Rc;
+use piney_data::keyed::Keyed;
 
 use glam::Vec3;
 use piney_data::vu0;
@@ -149,8 +149,9 @@ pub struct Env<'a> {
 }
 
 /// `ccOpening_Control`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Opening {
-    pub file: Rc<SceneFile>,
+    pub file: Keyed<SceneFile>,
     /// +0x004 `m_Mask`: bit 0 skips `AllAnimate`, bit 1 `AllTransparency`,
     /// for one frame.
     pub mask: i32,
@@ -173,16 +174,25 @@ pub struct Opening {
     pub transp_ico: f32,
     pub transp_win: f32,
     /// +0x02c .. +0x0a4: the name arrays.
+    #[serde(with = "piney_data::keyed::names_opt")]
     pub ico_d: [Option<&'static str>; 5],
+    #[serde(with = "piney_data::keyed::names_opt")]
     pub ico: [Option<&'static str>; 5],
+    #[serde(with = "piney_data::keyed::names_opt")]
     pub menu_d: [Option<&'static str>; 5],
+    #[serde(with = "piney_data::keyed::names_opt")]
     pub menu: [Option<&'static str>; 5],
+    #[serde(with = "piney_data::keyed::names_opt")]
     pub menu_sel: [Option<&'static str>; 5],
+    #[serde(with = "piney_data::keyed::names")]
     pub back: [&'static str; 4],
-    pub window: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub window: piney_data::keyed::Name,
     /// +0x0b8 `m_coord`, +0x0cc `m_APP_coord`: the dummy objects (names)
     /// `GetSubstAdrsF` found in `m_A_ICO_D[i]` and `m_A_APP_D[i]`.
+    #[serde(with = "piney_data::keyed::names_opt")]
     pub coord: [Option<&'static str>; 5],
+    #[serde(with = "piney_data::keyed::names_opt")]
     pub app_coord: [Option<&'static str>; 5],
     /// +0x0e0 `m_ico_Dvec`, +0x130 `m_app_Dvec`: their positions.
     pub ico_dvec: [Vec3; 5],
@@ -261,7 +271,7 @@ fn fwd(a: &mut Anm) -> i32 {
 }
 
 /// `ccAnm::SetAnm(ccsc, name, 0)`; a null name finds nothing.
-fn set(a: &mut Anm, file: &Rc<SceneFile>, name: Option<&str>) {
+fn set(a: &mut Anm, file: &Keyed<SceneFile>, name: Option<&str>) {
     a.set(file, name.unwrap_or(""));
 }
 
@@ -313,7 +323,7 @@ impl Opening {
     /// `SetVolCcs` (0x00405e80) and `SetStream` (0x00407670): the camera
     /// set and stepped once. The caller gives its camera to the layer's
     /// view (`SetView(active->view, m_Camera->cam)`).
-    pub fn new(file: Rc<SceneFile>) -> Opening {
+    pub fn new(file: Keyed<SceneFile>) -> Opening {
         let mut o = Opening {
             mask: 0,
             now_vol: 1,
@@ -1050,15 +1060,15 @@ impl Opening {
 
     /// `AllAnimate` (0x004047e0).
     pub fn all_animate(&mut self) {
-        for i in 0..3 {
-            fwd(&mut self.a_back[i]);
+        for a in self.a_back.iter_mut().take(3) {
+            fwd(a);
         }
         for i in 0..3 {
             fwd(&mut self.a_app[i]);
             fwd(&mut self.a_label[i]);
         }
-        for i in 0..3 {
-            fwd(&mut self.a_ico[i]);
+        for a in self.a_ico.iter_mut().take(3) {
+            fwd(a);
         }
         let n = self.items();
         // Items 3 and 4 as the volume has them (volume 1's item 3 is
@@ -1204,15 +1214,15 @@ impl Opening {
     /// and the window for the actions that show them.
     pub fn all_draw(&self, ctx: &mut Ctx) {
         let f = &self.file;
-        for i in 0..3 {
-            draw_anm(ctx, f, &self.a_back[i]);
+        for a in self.a_back.iter().take(3) {
+            draw_anm(ctx, f, a);
         }
         for i in 0..3 {
             draw_anm(ctx, f, &self.a_label[i]);
             draw_anm(ctx, f, &self.a_app[i]);
         }
-        for i in 0..3 {
-            draw_anm(ctx, f, &self.a_ico[i]);
+        for a in self.a_ico.iter().take(3) {
+            draw_anm(ctx, f, a);
         }
         for i in 3..self.items() {
             draw_anm(ctx, f, &self.a_ico[i]);

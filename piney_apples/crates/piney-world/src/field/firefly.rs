@@ -16,7 +16,7 @@ use crate::sprite::{EffSprite, EffState};
 
 /// One key of an `NSPLINE` (28 bytes): its value, the cubic's
 /// coefficients, the key's span as a float and its frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Key {
     pub val: F,
     pub a: F,
@@ -29,7 +29,7 @@ pub struct Key {
 
 /// An `NSPLINE` (24 bytes): the keys, the frame, the key the frame is in,
 /// the period and whether it wrapped this frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Spline {
     pub keys: Vec<Key>,
     pub frame: i32,
@@ -123,16 +123,18 @@ impl Spline {
 }
 
 /// The trail's sixteen sprites and the firefly's own: name, scale.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Looks {
-    pub name: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub name: piney_data::keyed::Name,
     pub scale: F,
-    pub trail: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub trail: piney_data::keyed::Name,
     pub trail_scale: [F; 16],
 }
 
 /// One `FIREFLY`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FieldFirefly {
     pub looks: Looks,
     /// +0x74: the hacked kind (its trail's patterns random).

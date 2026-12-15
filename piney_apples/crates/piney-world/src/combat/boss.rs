@@ -7,9 +7,9 @@
 //! Once `CheckExit()` the task sets its parameter's +0x14, which
 //! `absent 7` reads.
 
+use piney_data::keyed::Keyed;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use piney_battle::affect::AffectCtx;
 use piney_battle::boss::defs::{self, BodyPick, BossDef, PartBody, Spawn};
@@ -62,6 +62,7 @@ pub const ANM_WAVE: &str = "ANM_xx11wave";
 pub type Clips = HashMap<String, (u32, bool)>;
 
 /// What the field keeps of the boss's tasks.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct BossRun {
     /// `bossFunc`'s code (`eventMng.bossEntry`).
     pub code: i32,
@@ -71,11 +72,11 @@ pub struct BossRun {
     pub center: V4,
     /// The task's parameter +0x14: the boss has exited.
     pub exit: bool,
-    pub clips: Rc<Clips>,
+    pub clips: piney_data::keyed::Shared<Clips>,
     /// `bodyHit` (`ccCharHit`): radius `base->width`, height
     /// `base->height`, its kind `base->type`.
     pub hit: CharHit,
-    pub look: Rc<BossLook>,
+    pub look: piney_data::keyed::Shared<BossLook>,
     /// `m_aiMngr`'s after-images being drawn.
     pub afterimages: Vec<AfterImage>,
     /// The waves' `DrawParts` this frame: each animation's pose time, at
@@ -125,6 +126,7 @@ pub struct BossRun {
     pub arena_clump: Vec<bool>,
     pub disc_next: bool,
     /// The body's objects its after-images hide this frame.
+    #[serde(with = "piney_data::keyed::wired")]
     pub dropped: Vec<&'static str>,
     /// Each part's `ccAnm` transparency (+0x88) as its last `ccBoss::Draw`
     /// copied it (the constructor's 1 before).
@@ -137,7 +139,7 @@ pub struct BossRun {
 /// before drawing at the new values. The boss's (`m_eai`), a blinking
 /// leaf's of Magus's (its own model) or one of a `ccAnm` of the boss's
 /// file (Kyvia's arm).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AfterImage {
     pub clip: String,
     pub time: u32,
@@ -153,7 +155,7 @@ pub struct AfterImage {
 }
 
 /// What an after-image poses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Image {
     /// The boss's body.
     Boss,
@@ -168,11 +170,12 @@ pub enum Image {
 /// matrix (lit, in its fog, on charLayer), a clip posed at `time` under
 /// `root` on `layer`, a part's clip drawn once more, or a clump of
 /// [`BossLook::shards`] (objLayer); each at its transparency.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Picture {
     Obj {
         eff: bool,
-        name: &'static str,
+        #[serde(with = "piney_data::keyed::name")]
+        name: piney_data::keyed::Name,
         world: glam::Mat4,
         alpha: f32,
         fog: Option<piney_draw::Fog>,
@@ -299,13 +302,15 @@ impl AfterImage {
 /// What the boss's look needs from the disc: the body, every clip of
 /// its files, the effects' file (the wave), the cinema's skill names and
 /// Innis's images.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct BossLook {
     pub code: i32,
     /// The row it looks like (Skeith's for a code the port lacks).
+    #[serde(with = "piney_data::keyed::fixed")]
     pub def: &'static BossDef,
-    pub body: Rc<Body>,
-    pub clips: Rc<Clips>,
-    pub eff: Rc<piney_desktop::assets::SceneFile>,
+    pub body: piney_data::keyed::Shared<Body>,
+    pub clips: piney_data::keyed::Shared<Clips>,
+    pub eff: Keyed<piney_desktop::assets::SceneFile>,
     /// `_g_cinemaSkillName[n]` of this boss's file (`OnCinemaMode(n)`'s
     /// name), by `n`: on Infection Skeith's 2 (x11's `TEX_ske_skl`, row
     /// 0); on Mutation Innis's 5-8 and 70 (`TEX_ini_skl`, rows 0-4).
@@ -317,11 +322,11 @@ pub struct BossLook {
     /// The clumps of its file [`BossDef::images`] names: Innis's images by
     /// `MonsterID`, Kyvia's core and gomora, Magus's leaf, the Epitaphs'
     /// bodies, Gorre's brothers, Corbenik's pieces.
-    pub images: Vec<Rc<Body>>,
+    pub images: Vec<piney_data::keyed::Shared<Body>>,
     /// Innis's mirrors' shards (`BreakMirror::SetStream(x21, ID)`:
     /// `CMP_ex21ef{ID}1`-`5`), the file and each clump's models, by
     /// `ID * 5 + k`.
-    pub shards: Option<(Rc<piney_desktop::assets::SceneFile>, Vec<Vec<u32>>)>,
+    pub shards: Option<(Keyed<piney_desktop::assets::SceneFile>, Vec<Vec<u32>>)>,
     /// `DMY_dummy1` of the boss's file (Corbenik's third form's eyes ride
     /// it), 0 without one.
     pub dummy: V4,
@@ -338,7 +343,7 @@ impl BossLook {
     ) -> piney_data::Result<BossLook> {
         let def = BossDef::of(code).unwrap_or(&piney_battle::boss::defs::SKEITH);
         let (file, clump) = (def.file, def.clump);
-        let body = Rc::new(Body::read(archive, file, clump)?);
+        let body = piney_data::keyed::Shared::new(Body::read(archive, file, clump)?);
         let dummy = body
             .file
             .scene
@@ -356,7 +361,7 @@ impl BossLook {
                 }
             }
         }
-        let eff = Rc::new(piney_desktop::assets::SceneFile::read(archive, EFF_FILE)?);
+        let eff = piney_desktop::assets::SceneFile::read(archive, EFF_FILE)?;
         // SetupSkillName (MUT gcmn 0x00480540, OUT 0x0047bed0): in fields
         // 9-12 the file is "x01" to "x04" whatever the row says (Kyvia's
         // rows name none).
@@ -390,7 +395,7 @@ impl BossLook {
                 skill_names.insert(row.sid, CinemaName { tex: w.tex.clone(), tex_h: w.tex_h, row: row.row });
             }
         }
-        let of_file = |c: &&str| Body::of(body.file.clone(), c).ok().map(Rc::new);
+        let of_file = |c: &&str| Body::of(body.file.clone(), c).ok().map(piney_data::keyed::Shared::new);
         let images = def.images.iter().filter_map(of_file).collect();
         let shards = def.shards.then(|| {
             let clumps = (0..3)
@@ -399,7 +404,18 @@ impl BossLook {
                 .collect();
             (body.file.clone(), clumps)
         });
-        Ok(BossLook { code, def, body, clips: Rc::new(clips), eff, names, skill_names, images, shards, dummy })
+        Ok(BossLook {
+            code,
+            def,
+            body,
+            clips: piney_data::keyed::Shared::new(clips),
+            eff,
+            names,
+            skill_names,
+            images,
+            shards,
+            dummy,
+        })
     }
 }
 
@@ -409,9 +425,11 @@ impl Combat {
     /// actor. Nothing for a code the port lacks, without the tables or
     /// without Kite. `third` is Corbenik's: `saveData` +0x652f
     /// (`eventStatus[55]`) 1, which `ccThBoss08` reads for its third form.
+    #[allow(clippy::too_many_arguments)]
     pub fn start_boss(
         &mut self,
-        look: &Rc<BossLook>,
+        g: &mut piney_data::rand::Gens,
+        look: &piney_data::keyed::Shared<BossLook>,
         center: V4,
         disc: boss::DiscView,
         env: &Env,
@@ -447,8 +465,8 @@ impl Combat {
             world: World { player: Some(kite), ..World::default() },
             env,
             actx: &actx,
-            rand: &mut self.rand,
-            cc: &mut self.cc,
+            rand: &mut g.rand,
+            cc: &mut g.cc,
             clips: &clip,
             collide: &mut none,
             field: &mut boss::NoField,
@@ -536,7 +554,7 @@ impl Combat {
     /// The end of `ccBossEffManager::Draw` (INF gcmn 0x00461750): the
     /// blur's `Main`, after the writes the boss's and its parts' affects
     /// asked since their frame. The manager's task outlives the boss's.
-    pub(super) fn blur_pass(&mut self) {
+    pub(super) fn blur_pass(&mut self, statics: &mut piney_battle::boss::blur::Statics) {
         let Some(run) = self.boss.as_mut() else { return };
         for c in std::iter::once(run.me).chain(run.parts.iter().copied()) {
             if let Some(b) = self.scene.chars[c].foe_state_mut().and_then(|f| f.boss.as_mut()) {
@@ -545,26 +563,29 @@ impl Combat {
                 }
             }
         }
-        run.reflex = run.blur.main(&mut self.blur_statics);
+        run.reflex = run.blur.main(statics);
     }
 
     /// `ccThBossEffect` and the boss task's frame: the queued affects,
     /// the boss's `Main`, its actors set from what it shows; what it asks
     /// goes to the shows ([`Show::Boss`]). The events its affects cause
     /// come back.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn boss_frame(
         &mut self,
+        g: &mut piney_data::rand::Gens,
         env: &Env,
         world: World,
         check: &dyn Fn(usize) -> i32,
         hits: &mut crate::hit::Hits,
         camera: &mut Camera,
+        blur: &mut piney_battle::boss::blur::Statics,
     ) -> Events {
         let mut ev = Events::new();
         let Some(run) = self.boss.as_mut() else { return ev };
         if run.exit {
             // The manager's task outlives the boss's: the blur goes on.
-            self.blur_pass();
+            self.blur_pass(blur);
             return ev;
         }
         // ccThBossEffect's pass, before the boss's task: the cinema's Draw.
@@ -581,13 +602,13 @@ impl Combat {
         let actx =
             AffectCtx { party: &party, menu: true, skill_check: check, boss: Some(&benv), volume: self.data.volume };
         // The frame's hits on the boss, with the fight's ccRand.
-        let cc = std::cell::RefCell::new(std::mem::take(&mut self.cc));
+        let cc = std::cell::RefCell::new(std::mem::take(&mut g.cc));
         {
             let benv = BossEnv { cc: Some(&cc), ..benv };
             let actx = AffectCtx { boss: Some(&benv), ..actx };
-            boss::apply_queued(&mut self.scene, &actx, me, &mut self.rand, &mut ev);
+            boss::apply_queued(&mut self.scene, &actx, me, &mut g.rand, &mut ev);
         }
-        self.cc = cc.into_inner();
+        g.cc = cc.into_inner();
         // The parts: their affects of the frame so far, and what they
         // asked (their hits' marks and numbers).
         let parts = run.parts.clone();
@@ -599,7 +620,7 @@ impl Combat {
         disc.blur_exit = run.blur.exit;
         let mut part_out = Vec::new();
         for &p in &parts {
-            boss::apply_queued(&mut self.scene, &actx, p, &mut self.rand, &mut ev);
+            boss::apply_queued(&mut self.scene, &actx, p, &mut g.rand, &mut ev);
             if let Some(pb) = self.scene.chars[p].foe_state_mut().and_then(|f| f.boss.as_mut()) {
                 part_out.extend(pb.base.take_pending().into_iter().map(|o| (p, o)));
             }
@@ -639,8 +660,8 @@ impl Combat {
             world,
             env,
             actx: &actx,
-            rand: &mut self.rand,
-            cc: &mut self.cc,
+            rand: &mut g.rand,
+            cc: &mut g.cc,
             clips: &clip,
             collide: &mut collide,
             field: &mut field,
@@ -669,7 +690,7 @@ impl Combat {
             for s in b.base.take_blur().into_iter().chain(pending).chain(fx_sets) {
                 r.blur.set(s);
             }
-            r.reflex = r.blur.main(&mut self.blur_statics);
+            r.reflex = r.blur.main(blur);
             cx.disc.blur_abgr = r.blur.abgr;
             cx.disc.blur_scale = r.blur.scale;
             cx.disc.blur_exit = r.blur.exit;
@@ -751,7 +772,7 @@ impl Combat {
             for o in &out {
                 match o {
                     Out::Blur(s) => r.blur.set(*s),
-                    Out::BlurSinRot(v) => self.blur_statics.sin_rot = *v,
+                    Out::BlurSinRot(v) => blur.sin_rot = *v,
                     // OnCinemaMode's other checks (the party wiped out, a
                     // forced game over) end the fight first here.
                     Out::Cinema(Some(n)) => {
@@ -987,7 +1008,7 @@ impl Combat {
         let pos = self.scene.chars[me].pos;
         let (h, w) = (self.scene.chars[me].base().height, self.scene.chars[me].base().width);
         if let Some(a) = self.cast.actors.get_mut(&me)
-            && !Rc::ptr_eq(&a.ch.body, &body)
+            && !piney_data::keyed::Shared::ptr_eq(&a.ch.body, &body)
             && let Some(n) = Actor::new(body, &clip, Look::Boss, pos, b.base.dirc, h, w)
         {
             *a = n;
@@ -1016,9 +1037,9 @@ impl Combat {
                     v.insert(a)
                 }
             };
-            if !Rc::ptr_eq(&a.ch.body, &body) {
+            if !piney_data::keyed::Shared::ptr_eq(&a.ch.body, &body) {
                 let clip = f.anm.clip.clone().unwrap_or_default();
-                if let Some(n) = Actor::new(body.clone(), &clip, Look::Boss, pos, f.dirc, 0, 0) {
+                if let Some(n) = Actor::new(body, &clip, Look::Boss, pos, f.dirc, 0, 0) {
                     *a = n;
                 }
             }
@@ -1053,7 +1074,7 @@ impl Combat {
                 }
             }
             if let Some(a) = self.cast.actors.get_mut(&p)
-                && !Rc::ptr_eq(&a.ch.body, &body)
+                && !piney_data::keyed::Shared::ptr_eq(&a.ch.body, &body)
                 && let Some(n) = Actor::new(body.clone(), clip, Look::Boss, pos, dirc, 0, 0)
             {
                 *a = n;
@@ -1103,6 +1124,7 @@ impl Combat {
 /// What a boss reaches of the field in its frame ([`boss::Field`]): the
 /// collision list as its parts reach it, the land, its bodies as last
 /// drawn (the cast's actors) and the characters' headings (the spcs').
+#[derive(Clone)]
 struct FieldView<'h, 'w, 'c> {
     hits: &'h RefCell<&'w mut crate::hit::Hits>,
     kite: Option<usize>,
@@ -1174,7 +1196,7 @@ impl boss::Field for FieldView<'_, '_, '_> {
 
 /// Of `bodies`, the clump whose nodes `clip` poses: `ccAnm::SetAnm` takes
 /// the clip's own objects, and its first track's is one of that clump's.
-fn clip_image(bodies: &[Rc<Body>], clip: &str) -> Option<usize> {
+fn clip_image(bodies: &[piney_data::keyed::Shared<Body>], clip: &str) -> Option<usize> {
     let poses = |b: &Body| {
         let first = b.anim(clip).and_then(|k| b.file.anims[k].tracks.first());
         first.is_some_and(|t| b.nodes.contains(&t.target))

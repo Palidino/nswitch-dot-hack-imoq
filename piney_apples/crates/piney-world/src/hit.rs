@@ -7,11 +7,10 @@
 //! the EE's arithmetic ([`crate::ee`]); `tools/test_world_rs.py` runs the
 //! game's own functions beside it (docs/engine/field-game.md).
 
-use std::rc::Rc;
-
-use piney_data::ccs::Ccs;
+use piney_data::keyed::{Disc, Keyed, Source};
 use piney_data::volume::Volume;
 use piney_data::{Error, Result};
+use piney_desktop::assets::SceneFile;
 
 use crate::ee::{
     self, F, ONE, V4, add, atan2f, cross, div, dot, le, lt, mul, normalize, sqrtf_on, sub, vadd, vscale, vsub,
@@ -40,7 +39,7 @@ const NEG_EPS: F = 0xba83_126f;
 pub const RESULTS: usize = 32;
 
 /// A `HIT_POLYGON` (0xa0 bytes).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Polygon {
     pub min: [F; 3],
     /// The group's attribute with the class in bits 29-31.
@@ -63,14 +62,14 @@ pub struct Polygon {
 /// points into the model's space by `rm`'s translation, and for `type` not 0
 /// by `im`'s rotation too (`prepareHitLine` 0x00153a30, `prepareHitSphere`
 /// 0x00153be0); results come back through all of `rm`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HitModel {
     /// The HIT_ object and the model it belongs to.
     pub object: u32,
     pub parent: u32,
     pub min: [F; 3],
     pub max: [F; 3],
-    pub polys: Rc<[Polygon]>,
+    pub polys: Keyed<HitPolys>,
     /// `ccModelHit.rm`, `im` (`ccClump::SetHitMatrix` 0x0013d150: the
     /// coordinate's world matrix and `sceVu0InversMatrix` of it) and
     /// `type` (`ccModelHit::HitEnable(t)`).
@@ -149,11 +148,43 @@ pub fn set_hit_data(volume: Volume, v: [[F; 3]; 3], attr: u32) -> Polygon {
     Polygon { min, att: (attr & 0x1fff_ffff) | class, max, d, vp, nv, dv, dvs }
 }
 
+/// A Hit chunk's triangles: disc data, held by its file and object.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HitPolys(Vec<Polygon>);
+
+impl std::ops::Deref for HitPolys {
+    type Target = [Polygon];
+
+    fn deref(&self) -> &[Polygon] {
+        &self.0
+    }
+}
+
+/// Which Hit chunk: its scene file, its object, the volume's arithmetic.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HitKey {
+    pub volume: Volume,
+    pub file: piney_data::archive::FileKey,
+    pub object: u32,
+}
+
+impl Disc for HitPolys {
+    type Key = HitKey;
+
+    fn build(key: &HitKey, from: &Source<'_>) -> Result<HitPolys> {
+        let file = from.with_archive(&key.file.from, |a| SceneFile::read(a, &key.file.stem))?;
+        let model = HitModel::read(key.volume, &file)?.into_iter().find(|h| h.object == key.object);
+        let model = model.ok_or_else(|| Error::NotFound(format!("{}'s Hit {:#x}", key.file.stem, key.object)))?;
+        Ok(HitPolys(model.polys.to_vec()))
+    }
+}
+
 impl HitModel {
     /// Every Hit chunk of a scene file (towns have one), decoded as
     /// `Decode_Hit` does: the groups' triangles in order, their stored
     /// vertex normals ignored.
-    pub fn read(volume: Volume, c: &Ccs) -> Result<Vec<HitModel>> {
+    pub fn read(volume: Volume, file: &SceneFile) -> Result<Vec<HitModel>> {
+        let c = &file.ccs;
         let mut out = Vec::new();
         let d = &c.data;
         let word = |q: usize| -> Result<u32> {
@@ -203,12 +234,13 @@ impl HitModel {
                 }
                 q += 36 * n as usize;
             }
+            let key = HitKey { volume, file: file.file_key(), object };
             out.push(HitModel {
                 object,
                 parent,
                 min,
                 max,
-                polys: polys.into(),
+                polys: Keyed::made_by(key, |_| Ok(HitPolys(polys)))?,
                 rm: piney_data::vu0::UNIT,
                 im: piney_data::vu0::UNIT,
                 kind: 0,
@@ -220,7 +252,7 @@ impl HitModel {
 }
 
 /// One `HIT_RESULT`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HitResult {
     /// The contact point and the world normal.
     pub cp: V4,
@@ -254,8 +286,21 @@ fn world_normal(rm: &[V4; 4], nv: V4) -> V4 {
 /// What `WORLD_MAN::GetHeight` (main 0x001a10c0) answers for a field or a
 /// dungeon: the ground's height under a map point, which `ccLandHitCheck`
 /// falls back on in a field and the camera's `avoidObstacle` asks.
-pub trait Heights: std::fmt::Debug {
-    fn height(&self, x: F, y: F) -> F;
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Heights {
+    /// `DUNGEON::GetHeight` (gcmn 0x005cf030): 0 everywhere.
+    Flat,
+    /// `WORLD::GetHeight` over a generated field.
+    Field(Keyed<piney_data::field::Field>),
+}
+
+impl Heights {
+    pub fn height(&self, x: F, y: F) -> F {
+        match self {
+            Heights::Flat => 0,
+            Heights::Field(f) => f.get_height(x, y),
+        }
+    }
 }
 
 fn is_zero3(v: &V4) -> bool {
@@ -264,7 +309,7 @@ fn is_zero3(v: &V4) -> bool {
 
 /// The collision world: the registered hit models (a town has one, at the
 /// identity) and libhit's result globals.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Hits {
     /// The disc's volume: its code's square root ([`sqrtf_on`]).
     pub volume: Volume,
@@ -277,7 +322,7 @@ pub struct Hits {
     /// +-24000.
     pub bounds: Option<[F; 4]>,
     /// The field's or dungeon's ground (`WORLD_MAN::GetHeight`).
-    pub heights: Option<Rc<dyn Heights>>,
+    pub heights: Option<Heights>,
     /// `WORLD_MAN.defSE` (+0x15c): the attribute `ccLandHitCheck` gives the
     /// height map's ground (its footsteps' type bits).
     pub def_se: u32,
@@ -305,6 +350,7 @@ pub struct Hits {
 }
 
 /// A prepared `HIT_LINE`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Line {
     mask: u32,
     min: [F; 3],
@@ -315,6 +361,7 @@ struct Line {
 }
 
 /// A prepared `HIT_SPHERE`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Sphere {
     mask: u32,
     min: [F; 3],
@@ -604,8 +651,7 @@ impl Hits {
                 if ev == 0 {
                     step = 3;
                     let mut stop = false;
-                    for e in 0..3 {
-                        let vp = p.vp[e];
+                    for (e, &vp) in p.vp.iter().enumerate() {
                         let tv = vsub(vp, q.cp);
                         let d2 = dot(tv, tv);
                         if e < 2 {
@@ -721,8 +767,7 @@ impl Hits {
         };
         if d.is_some() {
             self.grouping();
-            for i in 0..(self.num as usize).min(RESULTS) {
-                let h = self.results[i];
+            for &h in self.results.iter().take((self.num as usize).min(RESULTS)) {
                 if h.temp == -1 {
                     continue;
                 }
@@ -779,7 +824,7 @@ pub const PLAYER_ID: u32 = 0;
 /// town's polygons)  +0x0c type (its own kind)  +0x10 next  +0x14 radius
 /// +0x18 height  +0x20 pos  +0x30 offset  +0x40 attribute
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Body {
     pub pos: V4,
     pub radius: F,

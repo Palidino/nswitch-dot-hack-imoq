@@ -20,7 +20,7 @@ use super::{Bridge, HostState, Target, boot_with};
 type Runs = Vec<(usize, Vec<u8>)>;
 
 /// What the player does after a frame of play.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 enum Action {
     /// `ccEvent::CheckOperate(num, 0)`, as the desktop asks it.
     Operate(i32),
@@ -31,7 +31,7 @@ enum Action {
 }
 
 /// One opening as the game ran it.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Opening {
     actions: Vec<(u32, Action)>,
     extra: u32,
@@ -133,6 +133,9 @@ impl Host for Logged<'_> {
     fn save(&mut self) -> &mut SaveData {
         self.b.save()
     }
+    fn rules(&mut self) -> Option<(&mut piney_rules::Book, &mut SaveData)> {
+        self.b.rules()
+    }
     fn game(&self) -> Game {
         self.b.game()
     }
@@ -202,9 +205,11 @@ fn check(iso: &Path, want: &Opening, what: &str) {
     let volume = disc.volume().unwrap();
     let text = piney_desktop::InitText::from_disc(&mut disc).unwrap();
     let mut state = SaveState::fresh_with(&text);
+    // Against the game: none of the port's rules (no Helba's mail).
+    state.rules.configure(&piney_rules::Config::none_on());
     let events = piney_event::official::events(&mut disc).unwrap().to_vec();
-    let story = std::sync::Arc::new(crate::story::Announcements::from_disc(&mut disc).unwrap());
-    let mut vm = boot_with(volume, events, story, &mut state);
+    let story = crate::story::Announcements::from_disc(&mut disc).unwrap();
+    let mut vm = boot_with(piney_event::vm::Library::new(volume, events), story, &mut state);
     let tables = NewGameTables::of(volume);
     match &want.loaded {
         None => {

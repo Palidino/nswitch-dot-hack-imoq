@@ -17,7 +17,7 @@ use super::*;
 /// What the fight showed: the body's acts, the disc's stages, the boss
 /// effects' draws by frames, the frames the ball's plasmas were followed,
 /// and whether event 308 ended (its done or closed bit).
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Played {
     acts: BTreeSet<i16>,
     stages: BTreeSet<i16>,
@@ -135,7 +135,7 @@ fn play(s: &mut Session, frames: u32, mut each: impl FnMut(&Session, &Frame, u32
             }
         }
         p.music += u32::from(music);
-        let mut names = census.boss_draws.clone();
+        let mut names = census.boss_draws;
         names.dedup();
         for d in names {
             *p.drawn.entry(d).or_default() += 1;

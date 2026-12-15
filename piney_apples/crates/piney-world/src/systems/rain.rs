@@ -8,9 +8,9 @@
 use piney_data::Result;
 use piney_data::dungeon::Rng;
 
-use super::{BuildCx, Carried, CarriedMut, DrawCx, Hook, Kind, MapEvent, MapSystem, Others, Piece, Request, StepCx};
+use super::{BuildCx, DrawCx, Hook, Kind, MapEvent, MapSystem, Others, Piece, Request, StepCx};
 use crate::ee::{self, F, V4};
-use crate::field::ambient::{Eff, Env, Weather, statics, uint_float};
+use crate::field::ambient::{Eff, Env, Weather, uint_float};
 use crate::sprite::EffSprite;
 
 const K10: F = 0x4120_0000;
@@ -18,7 +18,7 @@ const K100: F = 0x42c8_0000;
 const MINUS_ONE: F = 0xbf80_0000;
 
 /// One of the fifty rain drops (`WORLD` +0x5400, 64 bytes each).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Drop {
     /// +0 the drop, +4 its splash (`EFF_sfp8rai6`).
     pub drop: Eff,
@@ -58,16 +58,13 @@ fn set_rain(weather: u32, rng: &mut Rng) -> Vec<Drop> {
         .collect()
 }
 
-/// The drops (none unless it rains), `DrawRain`'s statics (`tcnt`, None
-/// until the first `DrawRain` draws it, `tcnt2`, `secnt`, `seflag`; gcmn
-/// 0x00378d24-40), and this frame's sprites.
-#[derive(Clone, Debug)]
+/// The drops (none unless it rains) and this frame's sprites. `DrawRain`'s
+/// statics (`tcnt`, None until the first `DrawRain` draws it, `tcnt2`,
+/// `secnt`, `seflag`; main 0x00378d24-40) are the carry's
+/// (`AmbientStatics::rain`).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Rain {
     pub drops: Vec<Drop>,
-    pub tcnt: Option<i32>,
-    pub tcnt2: i32,
-    pub secnt: i32,
-    pub seflag: bool,
     drawn: Vec<EffSprite>,
 }
 
@@ -75,8 +72,8 @@ impl Rain {
     /// `Generate`'s `SetRainEffect`, in rain or a storm.
     pub fn new(_: &'static (), cx: &mut BuildCx) -> Result<Rain> {
         let w = cx.field.expect("a field's rain").weather;
-        let drops = if w.rains() { set_rain(w.weather(), &mut cx.rng) } else { Vec::new() };
-        Ok(Rain { drops, tcnt: None, tcnt2: 750, secnt: 0, seflag: false, drawn: Vec::new() })
+        let drops = if w.rains() { set_rain(w.weather(), &mut *cx.rng) } else { Vec::new() };
+        Ok(Rain { drops, drawn: Vec::new() })
     }
 }
 
@@ -87,12 +84,13 @@ impl MapSystem for Rain {
         if hook != Hook::Draw || self.drops.is_empty() {
             return;
         }
-        let Some(mut rng) = cx.core.field_rand else { return };
+        let rng = &mut *cx.carried.field_rand;
         self.drawn.clear();
         {
-            let env = Env::of(cx);
-            if self.tcnt.is_none() {
-                self.tcnt = Some(rng.below(60) as i32 + 60);
+            let env = Env::of(cx.core, cx.view);
+            let tcnt = &mut cx.carried.ambient.rain.tcnt;
+            if tcnt.is_none() {
+                *tcnt = Some(rng.below(60) as i32 + 60);
             }
             let eye = env.eye1;
             for d in &mut self.drops {
@@ -123,7 +121,6 @@ impl MapSystem for Rain {
                 }
             }
         }
-        cx.core.field_rand = Some(rng);
         (0..self.drawn.len()).for_each(|k| cx.put(Kind::Rain, Piece::Item(k)));
     }
 
@@ -131,32 +128,11 @@ impl MapSystem for Rain {
         let Piece::Item(k) = piece else { return None };
         self.drawn.get(k).map(|s| Request::Sprite(*s))
     }
-
-    fn take(&mut self, c: &Carried) {
-        let Some(w) = c.field else { return };
-        let w = &w[statics::RAIN..];
-        self.tcnt = (w[0] != 0).then_some(w[1] as i32);
-        self.tcnt2 = w[2] as i32;
-        self.secnt = w[3] as i32;
-        self.seflag = w[4] != 0;
-    }
-
-    fn put(&self, c: &mut CarriedMut) {
-        let Some(w) = c.field.as_deref_mut() else { return };
-        let words = [
-            u32::from(self.tcnt.is_some()),
-            self.tcnt.unwrap_or(0) as u32,
-            self.tcnt2 as u32,
-            self.secnt as u32,
-            u32::from(self.seflag),
-        ];
-        w[statics::RAIN..statics::RAIN + 5].copy_from_slice(&words);
-    }
 }
 
 /// The storm's lightning (none outside a storm): `EFF_sfp8thu1-4`
 /// (+0x6080..), the one struck (+0x6094) and the frames it shows (+0x6090).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Thunder {
     pub effs: Option<[Eff; 4]>,
     pub index: usize,
@@ -190,12 +166,14 @@ impl MapSystem for Thunder {
         if hook != Hook::Draw {
             return;
         }
-        let (Some(effs), Some(rain)) = (&mut self.effs, others.get_mut::<Rain>()) else { return };
-        let Some(mut rng) = cx.core.field_rand else { return };
+        // Within `DrawRain`: the field's rain draws it.
+        let (Some(effs), true) = (&mut self.effs, others.get::<Rain>().is_some()) else { return };
+        let rng = &mut *cx.carried.field_rand;
+        let rain = &mut cx.carried.ambient.rain;
         self.drawn = None;
         let mut out = Vec::new();
         {
-            let env = Env::of(cx);
+            let env = Env::of(cx.core, cx.view);
             let tcnt = rain.tcnt.get_or_insert(0);
             *tcnt -= 1;
             rain.tcnt2 -= 1;
@@ -247,7 +225,6 @@ impl MapSystem for Thunder {
                 self.frames -= 1;
             }
         }
-        cx.core.field_rand = Some(rng);
         cx.events.extend(out);
         if self.drawn.is_some() {
             cx.put(Kind::Thunder, Piece::Item(0));

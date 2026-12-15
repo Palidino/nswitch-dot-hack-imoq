@@ -28,7 +28,7 @@ pub const TIME_IDOL_RANKS: usize = 0x6775;
 pub const COLON: &[u8] = b":";
 
 /// The objects' texts.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ObjTexts {
     /// "Received effects of #Y".
     pub get_skill: Vec<u8>,
@@ -140,7 +140,7 @@ pub fn item_obj_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
     if m.proccess < 4 {
         if break_open(m, x, false) {
             count_up(x, BREAK_COUNT);
-            if m.rng.rand() % 3 == 0 {
+            if m.rng.rand(&mut x.save.main.gens.rand) % 3 == 0 {
                 m.wait_count = 0;
                 m.proccess += 1;
             } else {

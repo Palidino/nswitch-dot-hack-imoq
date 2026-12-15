@@ -7,8 +7,7 @@
 //! 0x182c), note on (0x65bc), pitch and volume are in docs/engine/sound.md
 //! ("The synthesizer").
 
-use std::sync::Arc;
-
+use piney_data::keyed::KeyedSync;
 use piney_data::sound::hd::{Program, Sample, Split, Vag};
 use piney_data::sound::{Bank, Hd};
 
@@ -126,8 +125,9 @@ const ADSR2_CUT: u16 = 0xc021;
 const KON_ENVX: u16 = 1000;
 
 /// A bank as sceHSyn_Load (0x47c) sees it, with the tables' highest slots.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct HsynBank {
-    pub bank: Arc<Bank>,
+    pub bank: KeyedSync<Bank>,
     pub spu_addr: u32,
     prog_max: i64,
     sset_max: i64,
@@ -136,7 +136,7 @@ pub struct HsynBank {
 }
 
 impl HsynBank {
-    fn new(bank: Arc<Bank>, spu_addr: u32) -> HsynBank {
+    fn new(bank: KeyedSync<Bank>, spu_addr: u32) -> HsynBank {
         let hd: &Hd = &bank.hd;
         let top = |n: usize| n as i64 - 1;
         HsynBank {
@@ -155,7 +155,7 @@ impl HsynBank {
 }
 
 /// The 56-byte channel (system+4 + 56 * ch).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Channel {
     program: Option<usize>,
     bank: u8,
@@ -512,6 +512,7 @@ pub fn pitch_register(prog: &Program, sp: &Split, smp: &Sample, vag: &Vag, note:
 }
 
 /// 0x9b00, the LFOs' random numbers.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Rng(u32);
 
 impl Rng {
@@ -523,7 +524,7 @@ impl Rng {
 
 /// The 40-byte LFO (init 0x93b4, tick 0x91ac, key off 0x96f8). State: 0
 /// off, 1 delay, 2 fade in, 3 run, 4 release delay, 5 fade out, 6 done.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Lfo {
     state: u8,
     keyoff: bool,
@@ -721,9 +722,9 @@ impl Lfo {
 }
 
 /// A sounding note's parameters (0x3b94).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Params {
-    bank: Arc<Bank>,
+    bank: KeyedSync<Bank>,
     prog: usize,
     split: Split,
     sample: Sample,
@@ -834,7 +835,7 @@ fn tick_params(v: &mut Params, port_volume: i64, rng: &mut Rng) -> (Option<u16>,
 }
 
 /// One of the 48 voice records (.bss 0xb910 + 296 * index).
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct HwVoice {
     p: Option<Box<Params>>,
     /// 0x200 held, 0x100 sustained, 8 pending, 2 / 4 portamento, 1 one-shot.
@@ -854,6 +855,7 @@ fn spec(v: usize) -> u16 {
     ((v / 24) | (v % 24) << 1) as u16
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Port {
     priority: i64,
     max_polyphony: i64,
@@ -882,6 +884,7 @@ impl Port {
 }
 
 /// The synthesizer: four ports of 16 channels over 48 voices.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Synth {
     voices: Vec<HwVoice>,
     /// Per core, head first: free, pending, active.
@@ -932,7 +935,7 @@ impl Synth {
 
     /// `sceHSyn_Load(ctx, port, spuAddr, hd)`, as SNDBASE's ccSetHdSynth
     /// (0x257c) calls it: it clears the port's priority first.
-    pub fn load(&mut self, port: usize, bank: Arc<Bank>, spu_addr: u32) {
+    pub fn load(&mut self, port: usize, bank: KeyedSync<Bank>, spu_addr: u32) {
         let p = &mut self.ports[port];
         p.priority = 0;
         p.bank = Some(HsynBank::new(bank, spu_addr));
@@ -1448,7 +1451,7 @@ impl Synth {
     #[allow(clippy::too_many_arguments)]
     fn setup_voice(
         &mut self,
-        bank: &Arc<Bank>,
+        bank: &KeyedSync<Bank>,
         prog_i: usize,
         prog: &Program,
         sp: Split,
@@ -1780,10 +1783,10 @@ impl Synth {
                 self.midi(port, &input, regs);
             }
         }
-        for core in 0..2 {
-            if self.koff[core] != 0 {
-                regs.set_switch(S_KOFF | core as u16, self.koff[core]);
-                self.koff[core] = 0;
+        for (core, koff) in self.koff.iter_mut().enumerate() {
+            if *koff != 0 {
+                regs.set_switch(S_KOFF | core as u16, *koff);
+                *koff = 0;
             }
         }
         for core in 0..2 {

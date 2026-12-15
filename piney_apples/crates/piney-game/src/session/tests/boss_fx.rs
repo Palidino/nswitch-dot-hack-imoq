@@ -19,7 +19,7 @@ const RETURN: std::ops::RangeInclusive<i16> = 22..=24;
 /// What one frame of the fight left: the boss's act and gauge count, the
 /// live effects, the boss effects' draws and the generators following
 /// them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Seen {
     act: i16,
     pp_count: i16,
@@ -182,7 +182,7 @@ pub(super) fn event_218_arena() -> Option<Session> {
     let f = state.save.event_flag(218);
     state.save.set_event_flag(218, f | ((1 << 10) - 1));
     state.save.set_u8(offset::EVENT_STATUS, 2);
-    let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let wm = crate::area::story_world_man(&mut d, 71, false).unwrap();
     let wm = crate::area::ev_area_number(&iso, 5, &wm, &state.save).unwrap();
     scene.change_scene(1, 3, 5, -1, -1, -1, &mut state.save);
@@ -390,6 +390,7 @@ fn innis_magic_shows_its_missiles() {
 
 /// One of Innis's magics as the player meets it, unforced: its frame, the
 /// cinema's name row and the element of the missiles flying then.
+#[derive(Clone)]
 struct Cast {
     frame: u32,
     row: i32,
@@ -773,6 +774,7 @@ fn event_218_save_bytes() {
 /// brother's `ccBoss::Main` draws it (`drawSW`, not out) and whether its
 /// actor is drawn; the frame's `x51` models by name; whether the frame is
 /// the field's (models drawn, no stream nor menu movie playing).
+#[derive(Clone)]
 struct BrotherSeen {
     due: [bool; 2],
     /// Seen: on the boss camera (2) and above `ccObj::Draw`'s 1/128.
@@ -942,7 +944,7 @@ fn gorre_brothers_model_shots() {
     }
     let arena = arena.expect("the fight");
     let white = piney_world::town::TownLights { ambient: [f32::to_bits(1.0); 4], ..Default::default() };
-    let file = std::rc::Rc::new(piney_desktop::assets::SceneFile::read(&s.archive, "x51").unwrap());
+    let file = piney_desktop::assets::SceneFile::read(&s.archive, "x51").unwrap();
     let mut gs = piney_gs::Gs::headless(piney_gs::Assets::new(s.archive.clone())).unwrap();
     let f = |x: f32| x.to_bits();
     for (clump, clip) in [("CMP_trall", "ANM_ex51nut"), ("CMP_trall2", "ANM_ex52nut"), ("CMP_trallx", "ANM_ex5xnut")] {

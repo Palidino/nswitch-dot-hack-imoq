@@ -17,23 +17,23 @@ use crate::sky::firefly::{Firefly, FireflyDraw};
 use crate::sprite::{EffSprite, EffState};
 
 /// Who makes the `FIREFLY2`s, and so how they fly.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Firefly2Made {
     /// The arena's constructor, the k-th over marker `k % markers`; each
     /// frame drawn, then moved.
-    Markers(&'static [&'static str]),
+    Markers(#[serde(with = "piney_data::keyed::wired")] &'static [piney_data::keyed::Name]),
     /// Field type 9's `Generate` about the start, roaming about the camera;
     /// each frame moved, then drawn, not in the rain.
     Roam,
 }
 
 /// The sprite the `FIREFLY2`s draw.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Firefly2Eff {
     /// The area's own file's `bossFireFlyEff`, by `game.field`.
-    ByField(&'static [&'static str]),
+    ByField(#[serde(with = "piney_data::keyed::wired")] &'static [piney_data::keyed::Name]),
     /// `field_eff`'s.
-    Field(&'static str),
+    Field(#[serde(with = "piney_data::keyed::name")] piney_data::keyed::Name),
 }
 
 /// How many are made, by whom, and their sprite.
@@ -46,12 +46,15 @@ pub struct Firefly2Def {
 
 /// The `FIREFLY2`s (+0x1c4), their sprite, and for roamers whether it
 /// rains.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Fireflies2 {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static Firefly2Def,
     pub fireflies: Vec<Firefly>,
-    file: &'static str,
-    eff: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    file: piney_data::keyed::Name,
+    #[serde(with = "piney_data::keyed::name")]
+    eff: piney_data::keyed::Name,
     rains: bool,
 }
 
@@ -69,7 +72,7 @@ impl Fireflies2 {
                         return Err(Error::NotFound(format!("{}: {marker}", file.stem)));
                     }
                     let (at, _) = Position::Dummy(marker).bits(c, sc);
-                    fireflies.push(Firefly::arena(&mut cx.rng, at));
+                    fireflies.push(Firefly::arena(&mut *cx.rng, at));
                 }
             }
             // WORLD::Generate's: SetDirc of three (fieldrand(2000) - 1000)
@@ -80,7 +83,7 @@ impl Fireflies2 {
                 rains = f.weather.rains();
                 let ground = Ground::Field(&area.field);
                 let start = area.start_pos();
-                let rng = &mut cx.rng;
+                let rng = &mut *cx.rng;
                 let d = |rng: &mut piney_data::dungeon::Rng| {
                     ee::div(ee::from_int(rng.below(2000) as i32 - 1000), 0x447a_0000)
                 };
@@ -107,25 +110,24 @@ impl MapSystem for Fireflies2 {
         if hook != Hook::Draw || self.rains {
             return;
         }
-        let Some(mut rng) = cx.core.field_rand else { return };
+        let rng = &mut *cx.carried.field_rand;
         let mut drawn: Vec<FireflyDraw> = Vec::new();
         {
-            let env = Env::of(cx);
+            let env = Env::of(cx.core, cx.view);
             let fly = env.fly();
             for f in &mut self.fireflies {
                 match self.def.made {
                     Firefly2Made::Markers(_) => {
                         f.draw_in(&fly, &mut drawn);
-                        f.step_in(&fly, &mut rng);
+                        f.step_in(&fly, rng);
                     }
                     Firefly2Made::Roam => {
-                        f.step_in(&fly, &mut rng);
+                        f.step_in(&fly, rng);
                         f.draw_in(&fly, &mut drawn);
                     }
                 }
             }
         }
-        cx.core.field_rand = Some(rng);
         drawn.into_iter().for_each(|d| cx.put(Kind::Firefly2, Piece::Fly(d)));
     }
 
@@ -142,7 +144,7 @@ impl MapSystem for Fireflies2 {
 /// Who makes the `FIREFLY`s: a field's `Generate` (each at a random place
 /// of the field), or a lake's `SetRoom` (0x005c38c0, by the room's centre,
 /// anew for each room).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Made {
     Generate,
     Room,
@@ -158,14 +160,16 @@ pub struct FirefliesDef {
 /// The `FIREFLY`s, whether they are made (by night or hacked) and hacked,
 /// whether the area has a field (their new bases stand on it), their
 /// sparks' sprite, and this frame's sprites.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Fireflies {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static FirefliesDef,
     pub fireflies: Vec<FieldFirefly>,
     night: bool,
     hacked: bool,
     field: bool,
-    spark: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    spark: piney_data::keyed::Name,
     drawn: Vec<EffSprite>,
 }
 
@@ -180,7 +184,7 @@ impl Fireflies {
         if let (Made::Generate, Some(area), true) = (def.made, f.field, night) {
             let bounds = [0x473b_8000, 0x473b_8000];
             for _ in 0..def.count {
-                fireflies.push(FieldFirefly::new(w.hacked(), bounds, Ground::Field(&area.field), &mut cx.rng));
+                fireflies.push(FieldFirefly::new(w.hacked(), bounds, Ground::Field(&area.field), &mut *cx.rng));
             }
         }
         let (field, spark) = (f.def.field, f.def.spark);
@@ -200,18 +204,17 @@ impl MapSystem for Fireflies {
         if self.fireflies.is_empty() {
             return;
         }
-        let Some(mut rng) = cx.core.field_rand else { return };
+        let rng = &mut *cx.carried.field_rand;
         self.drawn.clear();
         {
-            let env = Env::of(cx);
+            let env = Env::of(cx.core, cx.view);
             for f in &mut self.fireflies {
                 if step {
-                    f.step(&env, self.field, &mut rng);
+                    f.step(&env, self.field, rng);
                 }
-                f.draw(&env, self.spark, &mut rng, &mut self.drawn);
+                f.draw(&env, self.spark, rng, &mut self.drawn);
             }
         }
-        cx.core.field_rand = Some(rng);
         (0..self.drawn.len()).for_each(|k| cx.put(Kind::Fireflies, Piece::Item(k)));
     }
 

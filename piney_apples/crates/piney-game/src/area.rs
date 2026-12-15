@@ -20,10 +20,9 @@ use piney_draw::Frame;
 use piney_event::vm::Vm;
 use piney_fieldui::FieldUi;
 use piney_input::Pad;
-use piney_world::area::{Scene, WorldMan};
-use piney_world::chara::party::Spcs;
+use piney_world::area::WorldMan;
+use piney_world::carry::Carry;
 use piney_world::event::talk::{self, TalkRequest};
-use piney_world::story_map::Kept;
 use piney_world::story_map::StoryRequest;
 use piney_world::world::CharId;
 use piney_world::world::cast::Ask;
@@ -37,7 +36,31 @@ use crate::world::Setup;
 
 mod ride;
 
+/// The world as a state holds it, with its effects beside it: [`World`]
+/// leaves its `FieldFx` out (they are this crate's [`crate::fx::AreaFx`]),
+/// and a load gives them back to it.
+mod with_fx {
+    use piney_world::world::World;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::fx::AreaFx;
+
+    pub fn serialize<S: Serializer>(w: &World, s: S) -> Result<S::Ok, S::Error> {
+        (w, w.fx().as_any().downcast_ref::<AreaFx>()).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Box<World>, D::Error> {
+        let (mut w, fx) = <(World, Option<AreaFx>)>::deserialize(d)?;
+        if let Some(fx) = fx {
+            w.set_fx(Box::new(fx));
+        }
+        Ok(Box::new(w))
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct AreaMode {
+    #[serde(with = "with_fx")]
     world: Box<World>,
     ui: Box<FieldUi>,
     /// The event task.
@@ -202,6 +225,7 @@ fn cast_info(w: &World, id: CharId) -> Option<piney_fieldui::CharInfo> {
 
 /// A member's item use (its AI's `ccUseItemRequest`) being played: the
 /// steps its rules left, and the frames left of a wait.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct MemberItem {
     user: usize,
     target: usize,
@@ -210,11 +234,20 @@ struct MemberItem {
 }
 
 impl AreaMode {
-    /// The members' item uses: the ones their AI made this frame, and each
-    /// one's steps played on as the menu plays Kite's - the world's through
-    /// `item_step`, the sounds, a menu it opens (the ocarina's gate-out,
-    /// 86), a wait's frames. The rest is the menu's presentation of a use
-    /// made from it, which a member's use does not have.
+    /// [`Mode::by_value`]'s: the message window's lines.
+    #[cfg(test)]
+    pub(crate) fn by_value(&self) -> Vec<Vec<u8>> {
+        self.ui.ctrl.msg.lines().iter().flatten().cloned().collect()
+    }
+}
+
+impl AreaMode {
+    /// The members' item uses: what the battle left of the ones their AI
+    /// made last frame, and each one's steps played on as the menu plays
+    /// Kite's - the world's through `item_step`, the sounds, a menu it opens
+    /// (the ocarina's gate-out, 86), a wait's frames. The rest is the menu's
+    /// presentation of a use made from it, which a member's use does not
+    /// have.
     fn member_item_steps(&mut self) {
         use piney_battle::item::Step;
         for (user, target, steps) in self.world.take_member_items() {
@@ -336,15 +369,11 @@ impl AreaMode {
         self.ui.set_card_position(port, file);
     }
 
-    /// Leave: the save, the event task, the scene, `WORLD_MAN`'s area, the
-    /// dungeon (which lives on for its next room or floor) or area 15's
-    /// map (for its next block), and the party.
-    pub fn leave(mut self) -> (SaveState, Option<Vm>, Scene, WorldMan, Option<Kept>, Spcs) {
-        // ccSetupGameCtrl's ccStoreSpcCondition, for the next scene's party.
-        self.world.store_conditions();
-        let (state, scene, wm) = (self.world.state_out(), self.world.scene(), self.world.world_man_out());
-        let spcs = self.world.spcs().clone();
-        (state, self.vm, scene, wm, self.world.into_kept(), spcs)
+    /// Leave ([`World::leave`]): the event task and the carry (the save,
+    /// the scene, `WORLD_MAN` with the dungeon it keeps for its next room
+    /// or floor or area 15's map for its next block, the party, ..).
+    pub fn leave(self) -> (Option<Vm>, Carry) {
+        (self.vm, self.world.leave())
     }
 
     /// The area the scripts sent the player to, once they did.
@@ -488,10 +517,10 @@ impl AreaMode {
     /// the field's files take to read.
     fn gate_stream(&mut self, pad: &Pad) {
         if let Some(g) = self.world.take_gate_stream() {
-            let save = self.world.state_out();
             let game = piney_audio::stream::StreamGame { status: crate::field_host::STATUS_WORLD, field: g.field };
             let iso = self.stream.iso.clone().unwrap_or_default();
-            match crate::stream::StreamPlayer::gate_hack(&iso, g.town, g.field, g.crisis, &save, game, &mut self.events)
+            let state = self.world.state_mut();
+            match crate::stream::StreamPlayer::gate_hack(&iso, g.town, g.field, g.crisis, state, game, &mut self.events)
             {
                 Ok(p) => {
                     self.st.log(format!("gate hack stream {} {}", g.town, g.field));
@@ -518,10 +547,9 @@ impl AreaMode {
         {
             p.reset_pause();
         }
-        match p.step(pad, &mut self.events) {
+        match p.step(pad, &mut self.world.state_mut().main.gens.rand, &mut self.events) {
             Some(f) => self.stream.frame = Some(f),
             None => {
-                self.world.set_rand(p.rand());
                 self.stream.player = None;
                 self.world.gate_stream_done();
                 self.st.log("gate hack stream done".into());
@@ -710,8 +738,9 @@ impl AreaMode {
                     // ccRegisterEventMng(0) from every area's file list
                     // (INF main 0x00169690, 0x001697a0, 0x001698b0), between
                     // the passes: the count the walking PCs' draw reserves.
-                    self.world.set_regist_npc_num(vm.mng.register_npcs());
-                    self.world.set_registry_entries((vm.mng.entries, vm.mng.entries_mc));
+                    vm.mng.register_npcs();
+                    let entries = (vm.mng.entries, vm.mng.entries_mc);
+                    self.world.set_registry_entries(entries, &mut vm.mng.regist_npc_num);
                     vm.enable(2);
                     self.setup = Setup::Pass(2);
                 } else {
@@ -1117,13 +1146,12 @@ impl AreaMode {
     /// ([`Self::movie_done`]).
     fn start_movie(&mut self, num: i32) {
         self.str_party = None;
-        let save = self.world.state_out();
         let started = match (usize::try_from(num), self.stream.data.as_deref()) {
             (Ok(n), Some(data)) => crate::stream::StreamPlayer::drain(
                 self.stream.iso.as_deref().unwrap_or(Path::new("")),
                 data,
                 n,
-                &save,
+                self.world.state_mut(),
                 crate::stream::FileList::Field,
                 &mut self.events,
             ),
@@ -1173,10 +1201,9 @@ impl AreaMode {
                 e.at_frame(scene.frame_now);
                 e.draw(&mut ctx.layers, scene.default_layer, to_screen, &lights);
             };
-            match p.step_with(pad, &mut self.events, &mut extra) {
+            match p.step_with(pad, &mut self.world.state_mut().main.gens.rand, &mut self.events, &mut extra) {
                 Some(f) => self.stream.frame = Some(f),
                 None => {
-                    self.world.set_rand(p.rand());
                     self.drain_movie = None;
                     self.drain_enemy = None;
                     self.str_party = None;
@@ -1189,10 +1216,9 @@ impl AreaMode {
         if self.book_stream
             && let Some(p) = &mut self.stream.player
         {
-            match p.step(&self.st.pad, &mut self.events) {
+            match p.step(&self.st.pad, &mut self.world.state_mut().main.gens.rand, &mut self.events) {
                 Some(f) => self.stream.frame = Some(f),
                 None => {
-                    self.world.set_rand(p.rand());
                     self.stream.player = None;
                     self.book_stream = false;
                     self.ui.book_stream_done();
@@ -1213,7 +1239,7 @@ impl AreaMode {
         }
         // The menus draw from the game's one rand(), as the world left it.
         let (ui, count) = (&mut self.ui, self.world.count());
-        self.world.with_live_state(|s| ui.step_into(pad, &w, s, count, ctx));
+        ui.step_into(pad, &w, self.world.state_mut(), count, ctx);
         // The menu task stops in ccUseItemRequest: the use's rules, and
         // its steps back to the task, which goes on this frame.
         loop {
@@ -1232,7 +1258,7 @@ impl AreaMode {
             let Some((target, code, arg)) = asked else { break };
             let steps = self.use_item(target, code, arg);
             let (ui, count) = (&mut self.ui, self.world.count());
-            self.world.with_live_state(|s| ui.answer_item(steps, pad, s, count, Some(ctx)));
+            ui.answer_item(steps, pad, self.world.state_mut(), count, Some(ctx));
         }
         if self.world.targeting().in_menu && self.ui.menu_type() == -1 {
             self.world.close_menu();
@@ -1516,10 +1542,8 @@ impl AreaMode {
             // a stream that cannot start counts as played.
             R::BookStream(Some(cover)) => self.book_start(cover),
             R::BookStream(None) => {
-                if std::mem::take(&mut self.book_stream)
-                    && let Some(p) = self.stream.player.take()
-                {
-                    self.world.set_rand(p.rand());
+                if std::mem::take(&mut self.book_stream) {
+                    self.stream.player = None;
                 }
             }
             R::DrainMovie(movie) => {
@@ -1701,12 +1725,12 @@ impl AreaMode {
     /// ccThBook's cover stream over the area, on the palette the town's
     /// `str8800e` last took; one that cannot start counts as played.
     fn book_start(&mut self, cover: piney_fieldui::book::Cover) {
-        let save = self.world.state_out();
         self.cover_palette = cover.palette.or(self.cover_palette);
         let num = cover.stream;
         let started = match (self.stream.iso.clone(), self.stream.data.clone()) {
             (Some(iso), Some(data)) => usize::try_from(num).map_err(|_| format!("stream {num}")).and_then(|n| {
-                crate::stream::StreamPlayer::cover(&iso, &data, n, &save, self.cover_palette, &mut self.events)
+                let state = self.world.state_mut();
+                crate::stream::StreamPlayer::cover(&iso, &data, n, state, self.cover_palette, &mut self.events)
             }),
             _ => Err("no disc for the book's stream".into()),
         };
@@ -1820,8 +1844,12 @@ impl Mode for AreaMode {
             let scene = self.world.scene();
             let server = (scene.area == piney_world::area::kind::TOWN).then_some(scene.server);
             let (ui, party) = (&mut self.ui, self.world.party());
-            self.world.with_live_state(|s| ui.menu_task_started(s, party, server));
+            ui.menu_task_started(self.world.state_mut(), party, server);
         }
+        // What is left of the members' item uses the last frame's AI made,
+        // played on before this frame's tasks as the menu's are, so what
+        // they start reaches the effect task.
+        self.member_item_steps();
         // ccThMenu (34), before the area's other tasks: what it asks for is
         // acted on, and heard, this frame (worklog 336). It sleeps from a
         // change of scene's ChangeRequest (ccSleepNoSleepThread(1, 1)): a
@@ -1889,7 +1917,6 @@ impl Mode for AreaMode {
         }
         self.ending_asks();
         self.gate_stream(pad);
-        self.member_item_steps();
         // What the tasks showed this frame, in their order: sounds and
         // lines as each comes (the cast's own characters' as Show::Cast),
         // then the effects', the boss's calls and the menus' rules.
@@ -2254,10 +2281,6 @@ impl HostWorld for World {
         World::state_mut(self)
     }
 
-    fn state_out(&self) -> SaveState {
-        World::state_out(self)
-    }
-
     /// `ccGame` as the area's scene holds it, `cntStop` the scripts'.
     fn game(&self, st: &FieldState) -> piney_event::host::Game {
         let mut g = crate::field_host::game_of(&self.scene()).view();
@@ -2289,12 +2312,8 @@ impl HostWorld for World {
         (game, list)
     }
 
-    fn set_rand(&mut self, rand: u64) {
-        World::set_rand(self, rand);
-    }
-
-    fn reload_file_list(&mut self, entries: piney_world::world::EventEntries) {
-        World::reload_file_list(self, entries);
+    fn reload_file_list(&mut self, entries: piney_world::world::EventEntries, regist: &mut i32) {
+        World::reload_file_list(self, entries, regist);
     }
 
     fn server(&self) -> i32 {
@@ -2626,7 +2645,7 @@ pub fn sim_field_rand(iso: &Path, words: Option<[i32; 3]>, n: i32, server: i32, 
         },
     };
     if let Some(code) = code {
-        state.field_rand = code.field_rand(state.field_rand);
+        state.main.field_rand = code.field_rand(state.main.field_rand);
     }
 }
 

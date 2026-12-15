@@ -18,7 +18,7 @@ use crate::combat::lights::{GimmickLights, WalkLights};
 use crate::town::TownLights;
 
 /// Everything that moves in the group, as one moment of the frame had it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LightSources {
     gimmicks: GimmickLights,
     /// The enemies' weapons' flashes, by (enemy, weapon).
@@ -70,6 +70,7 @@ impl LightSources {
 
 /// One frame's draws' lights: the group before its tasks ran and as they
 /// left it, and the order the entry control's walk lit its own by.
+#[derive(Clone)]
 pub(crate) struct FrameLights<'a> {
     map: &'a TownLights,
     before: &'a LightSources,
@@ -120,6 +121,7 @@ impl<'a> FrameLights<'a> {
 }
 
 /// The group a cast's draws on the NPC list see.
+#[derive(Clone)]
 pub struct CastLights<'a> {
     map: &'a TownLights,
     sources: LightSources,

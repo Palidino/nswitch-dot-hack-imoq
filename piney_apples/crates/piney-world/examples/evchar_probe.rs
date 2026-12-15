@@ -11,8 +11,8 @@ use std::io::BufRead;
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
-use piney_data::ccs::Ccs;
 use piney_data::iso::Iso;
+use piney_data::rand::Gens;
 use piney_data::save::{SaveData, offset};
 use piney_world::Rand;
 use piney_world::camera::{CamPad, Camera, Scheme};
@@ -48,12 +48,18 @@ struct Run {
     hits: Hits,
     combat: Combat,
     spcs: Spcs,
+    /// The boss blur callbacks' statics (main's memory: power-on's).
+    blur: piney_battle::boss::blur::Statics,
+    spc: piney_battle::frame::SpcThread,
     save: SaveData,
     camera: Camera,
-    rand: Rand,
+    /// The game's generators (main's memory).
+    gens: Gens,
     mode: i8,
     /// `eventMng.menuBan` (+0x78c): `cameraMain`'s L2 waits while it is set.
     banned: bool,
+    /// `eventMng.spcMode` (+0x79c): what `MenuBan` found.
+    spc_mode: [bool; party::SLOTS],
 }
 
 fn ai_json(ai: Option<&piney_world::chara::ai::Ai>) -> String {
@@ -198,10 +204,10 @@ fn main() {
     let archive = Arc::new(Archive::new(iso.read_path("DATA/DATA.BIN").unwrap()).unwrap());
     let volume = iso.volume().unwrap();
     let char_tbl = piney_world::load_char_tbl(&mut iso).unwrap();
-    let kite = std::rc::Rc::new(
+    let kite = piney_data::keyed::Shared::new(
         piney_world::chara::body::Body::read(&archive, "ctu1body", piney_world::chara::body::TRALL).unwrap(),
     );
-    let town = HitModel::read(volume, &Ccs::parse(archive.inflate_named("town01").unwrap()).unwrap()).unwrap();
+    let town = HitModel::read(volume, &piney_desktop::assets::SceneFile::read(&archive, "town01").unwrap()).unwrap();
     let dummies = piney_desktop::assets::SceneFile::read(&archive, "town01").unwrap();
     let mut run: Option<Run> = None;
     let stdin = std::io::stdin();
@@ -224,22 +230,43 @@ fn main() {
                 let mut spcs = Spcs::new_game();
                 spcs.registry[0].boot_param = boot;
                 spcs.set_party();
-                let data = std::rc::Rc::new(piney_world::combat::BattleData::read(&mut iso).unwrap());
-                let mut combat = Combat::new(data, 1);
+                let data =
+                    piney_data::keyed::Keyed::made_by(volume, |_| piney_world::combat::BattleData::read(&mut iso))
+                        .unwrap();
+                let mut combat = Combat::new(data);
                 combat.town_nav =
                     Some(piney_world::combat::stage::TownNavData::read(volume, 0, &dummies, &mut combat.keep).unwrap());
                 // ccSPC::Reboot's Kite, arriving in the town (area 0).
-                combat.add_kite(&save, pos, dirc[2], true, boot, 1, kite.clone(), Vec::new(), &mut hits, 0);
+                // Kite built on rand() from 1, then the case's seed.
+                let mut gens = Gens::default();
+                combat.add_kite(
+                    &mut gens,
+                    0,
+                    &save,
+                    pos,
+                    dirc[2],
+                    true,
+                    boot,
+                    1,
+                    kite.clone(),
+                    Vec::new(),
+                    &mut hits,
+                    0,
+                );
+                gens.rand = Rand(u64::from(n(7)));
                 combat.set_party(spcs.party());
                 run = Some(Run {
                     hits,
                     combat,
                     spcs,
+                    blur: Default::default(),
+                    spc: Default::default(),
                     save,
                     camera: Camera::new(volume, pos, dirc, mode, Scheme::new(n(5) as i32)),
-                    rand: Rand(u64::from(n(7))),
+                    gens,
                     mode,
                     banned: false,
+                    spc_mode: [false; party::SLOTS],
                 });
                 println!("{{}}");
             }
@@ -266,10 +293,25 @@ fn main() {
                 let file = &char_tbl[code as usize].1;
                 // ccSPC::Reboot's build, at StartPos (the origin: not in
                 // the party); the draws as the test scripts them.
-                let keep = r.combat.rand.0;
-                let who =
-                    r.combat.build_member(&archive, &r.save, code, file, ee::VF0, 0, boot, pf, i, &mut r.hits).unwrap();
-                r.combat.rand.0 = keep;
+                let keep = r.gens.rand;
+                let who = r
+                    .combat
+                    .build_member(
+                        &mut r.gens,
+                        r.spc.party_strategy,
+                        &archive,
+                        &r.save,
+                        code,
+                        file,
+                        ee::VF0,
+                        0,
+                        boot,
+                        pf,
+                        i,
+                        &mut r.hits,
+                    )
+                    .unwrap();
+                r.gens.rand = keep;
                 if let Some(s) = r.combat.crew.spc.get_mut(&who) {
                     s.cycle = 0;
                     s.atk_dellay = 0;
@@ -327,14 +369,17 @@ fn main() {
                 }
                 let heading = r.combat.kite_ref().map_or(0, |k| k.spc.dirc[2]);
                 r.camera.main(&pad, heading, !r.banned, false, &mut r.mode);
-                r.combat.rand = r.rand;
                 {
+                    let exe = r.hits.volume;
                     let mut x = Tasks {
                         hits: &mut r.hits,
                         camera: &mut r.camera,
                         pad,
                         save: &mut r.save,
-                        scene: piney_world::area::Scene::init(),
+                        scene: piney_world::area::Scene {
+                            area: piney_world::area::kind::TOWN,
+                            ..piney_world::area::Scene::init(exe)
+                        },
                         wm: piney_world::area::WorldMan::default(),
                         menu_type: -1,
                         menu_forbid: false,
@@ -348,12 +393,14 @@ fn main() {
                         path_map: false,
                         effect_sw: true,
                         spcs: Some(&mut r.spcs),
+                        blur: &mut r.blur,
+                        spc: &mut r.spc,
+                        gens: &mut r.gens,
                         own: None,
                     };
                     r.combat.frame(&mut x, &mut NoFx);
                 }
                 r.combat.shows.clear();
-                r.rand = r.combat.rand;
                 let fellows: Vec<String> =
                     r.combat.party_members().map(|(id, w)| fellow_json(&r.combat, id, w)).collect();
                 // The character list's bodies: Kite 0, a member 0x40 + its
@@ -388,6 +435,7 @@ fn main() {
             Some(op) => {
                 let r = run.as_mut().unwrap();
                 let mut ban = None;
+                let mut spc_mode = r.spc_mode;
                 let ok = with_chars(r, |spcs, chars, hits| match op {
                     "act" => party::pc_act(spcs, chars, hits, i32::from(s16(1)), i32::from(s16(2))),
                     "mode" => {
@@ -397,9 +445,9 @@ fn main() {
                     "ban" => {
                         ban = Some(n(1) != 0);
                         if n(1) != 0 {
-                            party::menu_ban(spcs, chars, hits);
+                            party::menu_ban(spcs, &mut spc_mode, chars, hits);
                         } else {
-                            party::menu_clr(spcs, chars, hits, 0);
+                            party::menu_clr(spcs, &spc_mode, chars, hits, 0);
                         }
                         true
                     }
@@ -418,6 +466,7 @@ fn main() {
                     }
                     _ => panic!("unknown request {line}"),
                 });
+                r.spc_mode = spc_mode;
                 if let Some(on) = ban {
                     r.banned = on;
                 }

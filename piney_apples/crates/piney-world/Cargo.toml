@@ -7,8 +7,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
 piney-data.workspace = true
 piney-events.workspace = true
+piney-rules.workspace = true
 piney-draw.workspace = true
 piney-input.workspace = true
 piney-desktop.workspace = true

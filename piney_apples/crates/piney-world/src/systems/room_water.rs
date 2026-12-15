@@ -9,19 +9,16 @@
 //! 0x00378d88) is the executable's: it carries from dungeon to dungeon.
 
 use std::borrow::Cow;
-use std::rc::Rc;
 
 use piney_data::Result;
 
-use super::{
-    BuildCx, Carried, CarriedMut, DrawCx, Hook, Kind, MapSystem, Others, Piece, Request, RoomCx, RoomPart, StepCx,
-};
+use super::{BuildCx, DrawCx, Hook, Kind, MapSystem, Others, Piece, Request, RoomCx, RoomPart, StepCx};
 use crate::chara::pose::Play;
 use crate::draw::{Fogging, OBJ_LAYER};
 use crate::dungeon::Rooms;
 use crate::ee::{self, F, ONE, V4};
 use crate::field::area::REF_LAYER;
-use crate::town::{WaterZero, scroll_statics, water_rows};
+use crate::town::{WaterZero, water_rows};
 
 /// `SetWater`'s dummy (an exact name).
 const DUMMY: &str = "OBJ_0paf0_";
@@ -32,35 +29,37 @@ const K4096: F = 0x4580_0000;
 /// The type's water animation (`waterAnmName[type]`).
 #[derive(Clone, Copy, Debug)]
 pub struct RoomWaterDef {
-    pub anim: &'static str,
+    pub anim: piney_data::keyed::Name,
 }
 
 /// The water standing in the room built: the three anms, their root, water
 /// 0's model and the texture coordinates `waterUVModifi` last wrote (None:
 /// the file has no `OBJ_f_8s40_`), and what the last `DrawWater` passed
 /// `ccAnm::SetUV`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Water {
-    pub name: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub name: piney_data::keyed::Name,
     pub plays: [Play; 3],
     pub root: [V4; 4],
     pub water0: Option<WaterZero>,
     pub uv: u16,
 }
 
-/// The room's water (none in a room without the dummy) and the scroll.
-#[derive(Clone)]
+/// The room's water (none in a room without the dummy); the scroll is the
+/// executable's (`ExeStatics::dungeon_water`).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct RoomWater {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static RoomWaterDef,
-    rooms: Rc<Rooms>,
+    rooms: piney_data::keyed::Keyed<Rooms>,
     pub water: Option<Water>,
-    pub u: F,
 }
 
 impl RoomWater {
     pub fn new(def: &'static RoomWaterDef, cx: &mut BuildCx) -> Result<RoomWater> {
         let rooms = cx.rooms.expect("a dungeon's water").clone();
-        Ok(RoomWater { def, rooms, water: None, u: 0 })
+        Ok(RoomWater { def, rooms, water: None })
     }
 
     /// `waterUVModifi` of water 0's model through the picture.
@@ -91,10 +90,11 @@ impl MapSystem for RoomWater {
                     w.plays.iter_mut().for_each(|p| {
                         p.forward(&file);
                     });
-                    w.uv = (ee::to_int(ee::mul(self.u, K4096)) & 0xffff) as u16;
-                    self.u = ee::add(self.u, STEP);
-                    if !ee::lt(self.u, ONE) {
-                        self.u = 0;
+                    let u = &mut cx.carried.statics.dungeon_water;
+                    w.uv = (ee::to_int(ee::mul(*u, K4096)) & 0xffff) as u16;
+                    *u = ee::add(*u, STEP);
+                    if !ee::lt(*u, ONE) {
+                        *u = 0;
                     }
                 }
             }
@@ -146,20 +146,11 @@ impl MapSystem for RoomWater {
                 let Some(mut play) = Play::new(file, self.def.anim) else { return };
                 play.forward(file);
                 let root = crate::dungeon::placed(&d.local, slot, false);
-                let water0 =
-                    self.rooms.water_model.clone().map(|model| WaterZero { model, st: None, reach: 0x7f7f_ffff });
+                let water0 = self.rooms.water_model.clone().map(WaterZero::sampled);
                 self.water =
                     Some(Water { name: self.def.anim, plays: [play.clone(), play.clone(), play], root, water0, uv: 0 });
             }
             _ => {}
         }
-    }
-
-    fn take(&mut self, c: &Carried) {
-        self.u = c.statics[scroll_statics::DUNGEON_WATER];
-    }
-
-    fn put(&self, c: &mut CarriedMut) {
-        c.statics[scroll_statics::DUNGEON_WATER] = self.u;
     }
 }

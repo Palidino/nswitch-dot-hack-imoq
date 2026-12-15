@@ -114,6 +114,7 @@ impl Chunk {
 }
 
 /// The result of walking a file's chunks.
+#[derive(Clone)]
 pub struct Walk {
     pub chunks: Vec<Chunk>,
     /// Where the walk met something that is not a chunk header, if it did.
@@ -126,6 +127,7 @@ impl Walk {
     }
 }
 
+#[derive(Clone)]
 pub struct Ccs {
     /// Shared: the game's and the drawing's copy of a file can be one
     /// ([`crate::archive::Archive::inflate_shared`]).

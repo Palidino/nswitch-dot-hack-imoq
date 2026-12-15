@@ -4,20 +4,20 @@
 //! gives them, which steps by its [`WaterSpec`] and carries in the statics
 //! (docs/engine/town02.md).
 
-use std::rc::Rc;
+use piney_data::keyed::Keyed;
 
 use piney_data::{Error, Result};
 use piney_desktop::assets::SceneFile;
 
 use super::scrolls::Wrap;
-use super::{BuildCx, Carried, CarriedMut, DrawCx, Hook, Kind, MapSystem, Others, Piece, Request, StepCx};
+use super::{BuildCx, DrawCx, Hook, Kind, MapSystem, Others, Piece, Request, StepCx};
 use crate::chara::pose::Play;
 use crate::draw::{self, OBJ_LAYER};
 use crate::ee::{self, F, ONE, V4};
 use crate::town::{WaterZero, water_rows};
 
 /// A town's water scroll: its step a frame and how it wraps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WaterSpec {
     pub step: F,
     pub wrap: Wrap,
@@ -30,12 +30,12 @@ impl WaterSpec {
 }
 
 /// The scene file the water's animation is in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WaterFile {
     /// The town's own.
     Area,
     /// A file of its own (Mac Anu's `wat1`).
-    Own(&'static str),
+    Own(#[serde(with = "piney_data::keyed::name")] piney_data::keyed::Name),
 }
 
 /// What a town's water is made of and how its `Draw` steps it.
@@ -43,15 +43,15 @@ pub enum WaterFile {
 pub struct WaterDef {
     pub file: WaterFile,
     /// `wateranmname[0]` and the model water 0 draws.
-    pub anim: &'static str,
-    pub model: &'static str,
+    pub anim: piney_data::keyed::Name,
+    pub model: piney_data::keyed::Name,
     /// `waterUVModifi2`'s reach.
     pub reach: F,
     /// Its root's place (`SetMatrix_PosRotZYX`, no turn).
     pub root: V4,
     pub spec: WaterSpec,
-    /// Where its scroll sits in the statics.
-    pub slot: usize,
+    /// Its scroll's static in the executable.
+    pub slot: piney_desktop::ExeScroll,
     /// The waters `Draw` steps and draws, in its order.
     pub drawn: &'static [usize],
     /// The layer of waters 1 and 2 (water 0's is objLayer).
@@ -62,15 +62,16 @@ pub struct WaterDef {
 }
 
 /// The water as the last `Draw` left it.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Water {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static WaterDef,
-    file: Rc<SceneFile>,
+    file: Keyed<SceneFile>,
     /// `waterAnm[0..2]`.
     plays: [Play; 3],
-    /// The scroll (`u$1841`, `u$1777`, `u$1875`), and what the last draw
-    /// passed `ccAnm::SetUV` (`vftoi12` of it).
-    pub u: F,
+    /// What the last draw passed `ccAnm::SetUV`: `vftoi12` of the scroll
+    /// (`u$1841`, `u$1777`, `u$1875`, statics of the executable the carry
+    /// holds).
     pub uv: u16,
     /// Water 0's texture coordinates and texture.
     pub zero: WaterZero,
@@ -80,7 +81,7 @@ impl Water {
     pub fn new(def: &'static WaterDef, cx: &mut BuildCx) -> Result<Water> {
         let file = match def.file {
             WaterFile::Area => cx.file.clone(),
-            WaterFile::Own(stem) => Rc::new(SceneFile::read(cx.archive, stem)?),
+            WaterFile::Own(stem) => SceneFile::read(cx.archive, stem)?,
         };
         let play = Play::new(&file, def.anim).ok_or_else(|| Error::NotFound(def.anim.into()))?;
         let mut plays = [play.clone(), play.clone(), play];
@@ -89,7 +90,7 @@ impl Water {
             p.forward(&file);
         }
         let zero = WaterZero::new(&file, def.model, def.reach)?;
-        Ok(Water { def, file, plays, u: 0, uv: 0, zero })
+        Ok(Water { def, file, plays, uv: 0, zero })
     }
 
     /// `waterAnm[k]`'s animation time.
@@ -111,7 +112,8 @@ impl MapSystem for Water {
         if hook != Hook::Draw {
             return;
         }
-        self.uv = ee::vftoi12(self.u);
+        let slot = self.def.slot;
+        self.uv = ee::vftoi12(cx.carried.statics.lanes(slot)[0]);
         let (volume, eye) = (cx.core.hits.volume, cx.view.eye());
         self.zero.modify(volume, &self.root(), [0, 0, 0, ONE], eye, cx.view.world_screen);
         for &k in self.def.drawn {
@@ -121,7 +123,8 @@ impl MapSystem for Water {
         if self.def.copy {
             cx.put(Kind::Water, Piece::Copy);
         }
-        self.u = self.def.spec.step(self.u);
+        let u = &mut cx.carried.statics.lanes_mut(slot)[0];
+        *u = self.def.spec.step(*u);
     }
 
     fn draw<'a>(&'a self, piece: Piece, _: &DrawCx<'a>) -> Option<Request<'a>> {
@@ -140,13 +143,5 @@ impl MapSystem for Water {
                 Request::Anim { file, play, root, layer: self.def.layer, rows, fog, edit: None }
             }
         })
-    }
-
-    fn take(&mut self, c: &Carried) {
-        self.u = c.statics[self.def.slot];
-    }
-
-    fn put(&self, c: &mut CarriedMut) {
-        c.statics[self.def.slot] = self.u;
     }
 }

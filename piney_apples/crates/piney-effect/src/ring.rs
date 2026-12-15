@@ -15,7 +15,7 @@ use crate::element::{Base, Element};
 use crate::files::ObjRef;
 
 /// `ccRingElement` (0x200 bytes).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RingElement {
     pub base: Base,
     /// +0x190 `Pos`, +0x1a0 `Rot`, +0x1b0 `Scale`, +0x1c0 `Spoint`.
@@ -24,9 +24,12 @@ pub struct RingElement {
     pub scale: V4,
     pub spoint: V4,
     /// +0x1d0 `CMPSTR`, +0x1d4 `CLUTSTR`, +0x1d8 `CLUT`: `SetModel`'s names.
-    pub cmp_str: Option<&'static str>,
-    pub clut_str: Option<&'static str>,
-    pub clut_name: Option<&'static str>,
+    #[serde(with = "piney_data::keyed::name_opt")]
+    pub cmp_str: Option<piney_data::keyed::Name>,
+    #[serde(with = "piney_data::keyed::name_opt")]
+    pub clut_str: Option<piney_data::keyed::Name>,
+    #[serde(with = "piney_data::keyed::name_opt")]
+    pub clut_name: Option<piney_data::keyed::Name>,
     /// +0x1dc `EnyFlg`, +0x1e0 `Flg`, +0x1e8 `Transparency`, +0x1ec
     /// `Tpoint`.
     pub eny_flg: u8,

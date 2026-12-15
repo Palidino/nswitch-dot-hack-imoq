@@ -11,13 +11,14 @@ use std::sync::Arc;
 
 use piney_data::archive::Archive;
 use piney_data::field::{Field, Kind};
+use piney_data::keyed::KeyedSync;
 use piney_data::tables::world::Fieldmapicon;
 use piney_desktop::anm::Ctx;
 use piney_desktop::assets::SceneFile;
 use piney_desktop::kanji::Fonts;
 use piney_desktop::message::WindowTexture;
 use piney_desktop::view::LayerView;
-use piney_draw::{Rgba, TexRef, Upload, UploadFormat};
+use piney_draw::{Colours, TexRef, Upload, UploadFormat};
 
 use super::sprite::{FLIP, Out, Place, Spr, Text};
 use super::{LABEL_COLOUR, MAP_LAYER, colour, pulse};
@@ -40,7 +41,7 @@ pub const NINE: [(i32, i32); 9] =
     [(0, 0), (-160, 0), (160, 0), (0, -160), (0, 160), (-160, -160), (160, -160), (-160, 160), (160, 160)];
 
 /// A `FIELDMAPICON` (0x18 bytes): the cell (texels) and where it hangs from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Icon {
     pub x: i32,
     pub y: i32,
@@ -58,7 +59,7 @@ impl Icon {
 
 /// A `FOBJECT` or `FOBJECT2` as the map reads it: `type`, `idx`, the
 /// height cell `mx`, `my`, `wp`, and its icon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Obj {
     pub kind: u32,
     pub idx: i32,
@@ -71,7 +72,7 @@ pub struct Obj {
 /// A magic portal on the entry control's list (`g_entCtrl+0x20`): its
 /// `ccEntryObj` +0x138, +0x13c (the height cell), +0xe0 bit 5 (opened,
 /// fading) and +0xec (its alpha, which the map fades).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Circle {
     pub mx: i32,
     pub my: i32,
@@ -96,7 +97,7 @@ pub struct Input<'a> {
 }
 
 /// `WORLD`'s map.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FieldMap {
     pub spr: [Spr; 2],
     /// `WORLD.mapFlag` (+0x6170): `WORLD::ShowMap` has run.
@@ -117,7 +118,7 @@ pub struct FieldMap {
     pub labels: [Vec<u8>; 2],
     /// The texture as `Generate` leaves it, and its palette.
     pub pixels: Vec<u8>,
-    pub clut: Vec<Rgba>,
+    pub clut: KeyedSync<Colours>,
     places: Vec<Place>,
 }
 
@@ -190,7 +191,7 @@ impl FieldMap {
         let mut pixels = t.levels.first().map(|l| l.pixels.clone()).unwrap_or_default();
         pixels.resize(256 * 256, 0);
         paint_heights(&mut pixels, field);
-        let clut = cluts.get(&t.clut).map(|c| c.colours.iter().map(|&c| Rgba(c)).collect()).unwrap_or_default();
+        let clut = Colours::keyed(file.file_key(), t.clut, &cluts);
         let arrow = WindowTexture::read_named(archive, "xallow0", "TEX_xallow0", None)
             .ok_or_else(|| piney_data::Error::NotFound("xallow0::TEX_xallow0".into()))?;
         let view = LayerView::frame(340.0, 28.0, 160.0, 160.0, 1.0, 1.0);
@@ -224,7 +225,7 @@ impl FieldMap {
     }
 
     /// `WORLD::DrawMiniMap` for one frame, its pulse `r` (`r$3072`,
-    /// `scroll_statics::WORLD_PULSE`): what it sent, in order.
+    /// `Pulses::world`): what it sent, in order.
     pub fn draw(&mut self, inp: &mut Input, r: &mut F) -> Vec<Out> {
         if inp.mode == 2 {
             return Vec::new();
@@ -496,7 +497,7 @@ impl FieldMap {
             height: 256,
             format: UploadFormat::Psmt8,
             pixels: self.pixels.clone(),
-            clut: self.clut.clone(),
+            clut: Some(self.clut.clone()),
         }
     }
 
@@ -522,6 +523,7 @@ impl FieldMap {
 
 /// `DrawMiniMap`'s arguments to its helpers: `subx`, `suby`, `xpos[2]`,
 /// `ypos[2]` (the four quarters' places) and the player's position.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Grid {
     mode: i32,
     subx: i32,

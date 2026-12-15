@@ -3,12 +3,13 @@
 //! (`game.town` 1, the server Theta): the sky, cloud layers and sun of its
 //! `DrawBG`, 25 `CLOUD`s, the lens flare, and three waters, one drawn through
 //! a frame-buffer copy (docs/engine/town02.md). The scroll statics carry
-//! across visits (`town::scroll_statics`). The clouds draw from `fieldrand`,
+//! across visits (`piney_desktop::ExeStatics`). The clouds draw from `fieldrand`,
 //! the game's one stream, which the town takes from the scene before
 //! ([`crate::town::Town::open_with`]).
 
 use piney_data::classes::TownGameClass;
 use piney_data::statics::DrawPass;
+use piney_desktop::ExeScroll;
 
 use crate::draw::OBJ_LAYER;
 use crate::ee::{F, ONE, V4};
@@ -20,7 +21,6 @@ use crate::systems::sky::{At, ClumpName, SkyClump, SkyDef, SkyLayer};
 use crate::systems::statics::{ModelsDef, ObjectsDef};
 use crate::systems::water::{WaterDef, WaterFile, WaterSpec};
 use crate::systems::{DRAW_BG, Hook, Kind, PASSES, Step, SystemDef};
-use crate::town::scroll_statics as statics;
 use crate::town::{BASE_TOWN, FogParams, TownDef};
 
 /// `DrawBG`'s clumps: the sky, the sun, the two cloud layers.
@@ -78,7 +78,7 @@ const MATS: [MatScroll; 4] = [
 
 static MODELS: ModelsDef = ModelsDef::on("RT_MODELTABLE02", OBJ_LAYER);
 static OBJECTS: ObjectsDef = ObjectsDef::on("RT_OBJTABLE02", OBJ_LAYER);
-static SCROLLS: ScrollsDef = ScrollsDef::statics(&BG_STEP, statics::TOWN02_BG, &MATS);
+static SCROLLS: ScrollsDef = ScrollsDef::statics(&BG_STEP, ExeScroll::Town02Bg, &MATS);
 static SKY_CLUMPS: SkyDef = SkyDef {
     clumps: &[
         SkyClump::on(SKY, BG0),
@@ -117,7 +117,7 @@ static WATER_DEF: WaterDef = WaterDef {
     reach: WATER_REACH,
     root: WATER_POS,
     spec: WATER,
-    slot: statics::TOWN02_WATER,
+    slot: ExeScroll::Town02Water,
     drawn: &[2, 1, 0],
     layer: crate::draw::EFF_LAYER,
     copy: true,
@@ -147,7 +147,7 @@ static MINIMAP: MinimapDef = MinimapDef {
     balloons: Balloons::Never,
     dim: Some([0, 54, 10, 49]),
     hold_fade: false,
-    pulse: statics::TOWN02_PULSE,
+    pulse: 1,
 };
 
 /// `ROOTTOWN02` (`town02`, `town02d` in crisis; `town_z` for the lens
@@ -222,7 +222,6 @@ mod tests {
         assert_eq!(t.core.lights.lights.len(), 6);
         assert_eq!(t.def.clear, Some(BG_COLOR));
         assert!(!t.core.hits.models.is_empty());
-        assert!(t.core.field_rand.is_some(), "the clouds draw from fieldrand");
     }
 
     /// The first `Draw` makes the 25 clouds about the player, and every
@@ -235,7 +234,11 @@ mod tests {
         let player = [0, ee::k(3500.0), 0, ONE];
         let eye = crate::camera::Cam { pos: [0, ee::k(2600.0), ee::k(400.0), ONE], ..Default::default() };
         let cams = crate::camera::CamList::new(Volume::Inf, eye);
-        t.step(&MapView { player, ..MapView::new(&cams, &crate::systems::NO_SCREEN) });
+        let mut state = piney_desktop::SaveState::fresh();
+        t.step(
+            &MapView { player, ..MapView::new(&cams, &crate::systems::NO_SCREEN) },
+            &mut crate::systems::Carried::of(&mut state),
+        );
         let (w, sky) = (Kind::Water, Kind::Sky);
         let p = |k: Kind, piece: Piece| Drawn::Piece(k, piece);
         assert_eq!(
@@ -254,6 +257,6 @@ mod tests {
         assert!(t.frame().contains(&Drawn::Map));
         assert_eq!(t.systems().get::<Clouds>().unwrap().clouds.len(), CLOUDS);
         let water = t.systems().get::<Water>().unwrap();
-        assert_eq!((water.uv, water.u), (0, WATER.step));
+        assert_eq!((water.uv, state.main.statics.town02_water), (0, WATER.step));
     }
 }

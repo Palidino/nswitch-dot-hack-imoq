@@ -21,19 +21,17 @@ pub mod opening;
 pub mod pause;
 pub mod seam;
 
-use std::rc::Rc;
+use piney_data::keyed::Keyed;
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
-use piney_data::ccs::Ccs;
 use piney_data::exe::Overlay;
 use piney_data::iso::Iso;
 use piney_data::save::{SaveData, offset};
 use piney_desktop::anm::Ctx;
 use piney_desktop::assets::SceneFile;
-use piney_desktop::kanji::Fonts;
 use piney_desktop::view::View;
-use piney_draw::{Frame, Rgba};
+use piney_draw::Frame;
 use piney_input::Pad;
 
 use piney_desktop::SaveState;
@@ -45,7 +43,7 @@ use crate::dialog::DialogAssets;
 use crate::fade::ScFade;
 use crate::newgame::{NewGameTables, load_game, new_game};
 use crate::opening::{Env, Opening, start};
-use crate::seam::{MemCard, MenuFrame, StubMenu, SystemMenu, TitleMenu};
+use crate::seam::{MemCard, Menu, MenuFrame, StubMenu, SystemMenu, TitleMenu};
 
 /// `ccSystem.frameRate` on the title: `ccSetupDemo` calls
 /// `SetFrameRate(1)`.
@@ -73,7 +71,7 @@ pub const STREAM_FLASH_LEAD: u32 = 20;
 pub const STREAM_SKIP_FLASH: (i16, u32) = (50, 0x80ff_ffff);
 
 /// What a frame asks of the rest of the game.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Request {
     /// `ccSeOn(n)`, the common bank.
     Se(i32),
@@ -90,7 +88,11 @@ pub enum Request {
     /// the next step unless the runtime calls [`Demo::movie_skipped`] (the
     /// game's player stops on ok, cancel or START once 11 frames have been
     /// decoded, and returns -1).
-    Movie { path: &'static str, audio: bool },
+    Movie {
+        #[serde(with = "piney_data::keyed::name")]
+        path: piney_data::keyed::Name,
+        audio: bool,
+    },
     /// `ccThExecuteStream` / `ccRequestLoadStream(num)`: an in-engine
     /// stream (the title's intro, `streamTbl[num]`), played before the next
     /// step. `frames` is the frame `PlayOpeningStream` counts it to.
@@ -140,7 +142,7 @@ pub struct Config {
     /// The system menu; None: the real one ([`seam::TitleMenu`], read from
     /// the disc by [`Demo::new`]; a [`seam::StubMenu`] for
     /// [`Demo::with_file`]).
-    pub menu: Option<Box<dyn SystemMenu>>,
+    pub menu: Option<Menu>,
     /// The disc's volume: the title's `m_NowVol` (`volumeNum`).
     pub volume: piney_data::volume::Volume,
     /// Not the game's: how many of the logo movies ([`names::LOGO_MOVIES`])
@@ -165,7 +167,7 @@ impl Default for Config {
 }
 
 /// Where `ccThDemo` is, between breaths.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     /// Before the first breath: `ccSqStop(0)`, the control, `SetVolCcs`.
     Start,
@@ -192,8 +194,9 @@ pub enum Phase {
 }
 
 /// The title.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Demo {
-    file: Rc<SceneFile>,
+    file: Keyed<SceneFile>,
     open: Opening,
     /// `saveData`, and the event manager's operate bits the menu reads.
     state: SaveState,
@@ -203,7 +206,7 @@ pub struct Demo {
     /// `saveSys` and its task.
     sys: SaveSys,
     sys_task: SaveSysTask,
-    menu: Box<dyn SystemMenu>,
+    menu: Menu,
     fade: ScFade,
     view: View,
     phase: Phase,
@@ -228,20 +231,14 @@ impl Demo {
         if prg.name != names::PRG_NAME {
             return Err(piney_data::Error::Format(format!("{} is {}", names::PRG_PATH, prg.name)));
         }
-        let file = Rc::new(SceneFile::read(archive, names::title_file(iso.volume()?))?);
-        let font = Ccs::parse(archive.inflate_named(piney_desktop::assets::FONT_FILE)?)?;
-        let (_, cluts) = piney_data::texture::read(&font)?;
-        let clut = font
-            .find_object("CLT_xasc00")
-            .and_then(|o| cluts.get(&o))
-            .ok_or_else(|| piney_data::Error::NotFound("CLT_xasc00".into()))?;
-        let fonts = Fonts::of(iso.volume()?, clut.colours.iter().map(|c| Rgba(*c)).collect());
+        let file = SceneFile::read(archive, names::title_file(iso.volume()?))?;
+        let fonts = piney_desktop::assets::read_fonts(iso.volume()?, archive)?;
         let dialog = DialogAssets::read(iso.volume()?, fonts, &file)?;
         let tables = NewGameTables::of(iso.volume()?);
         let mut config = config;
         config.volume = iso.volume()?;
         if config.menu.is_none() {
-            config.menu = Some(Box::new(TitleMenu::new(iso.volume()?, archive)));
+            config.menu = Some(Menu::Title(Box::new(TitleMenu::new(iso.volume()?, archive))));
         }
         let mut demo = Self::with_file(file, config);
         // ccSetupDemo: saveData->NewGame(1), before the task starts.
@@ -252,7 +249,7 @@ impl Demo {
     }
 
     /// The title on an already read `title1`.
-    pub fn with_file(file: Rc<SceneFile>, config: Config) -> Demo {
+    pub fn with_file(file: Keyed<SceneFile>, config: Config) -> Demo {
         let parody_flag = config.save.parody();
         let mut open = Opening::new(file.clone());
         open.paro_flg = config.parody_item;
@@ -281,7 +278,7 @@ impl Demo {
             card: config.card,
             sys,
             sys_task: SaveSysTask::default(),
-            menu: config.menu.unwrap_or_else(|| Box::new(StubMenu::default())),
+            menu: config.menu.unwrap_or_else(|| Menu::Stub(StubMenu::default())),
             fade: ScFade::default(),
             view,
             phase: Phase::Start,
@@ -322,7 +319,7 @@ impl Demo {
     }
 
     /// `title1`, the title's scene.
-    pub fn file(&self) -> &Rc<SceneFile> {
+    pub fn file(&self) -> &Keyed<SceneFile> {
         &self.file
     }
 
@@ -331,6 +328,23 @@ impl Demo {
     /// for Load.
     pub fn save(&self) -> &SaveData {
         &self.state.save
+    }
+
+    /// Not the game's: the rules as the title leaves them (a load's
+    /// sidecar taken, a new game's begun again).
+    pub fn rules(&self) -> &piney_rules::Book {
+        &self.state.rules
+    }
+
+    pub fn rules_mut(&mut self) -> &mut piney_rules::Book {
+        &mut self.state.rules
+    }
+
+    /// Not the game's: the rules' hook as a game begins, new or carried
+    /// in (`ConvGame`).
+    fn started(&mut self, volume: piney_data::volume::Volume, carried: bool) {
+        let hook = piney_rules::Hook::GameStarted(piney_rules::hook::GameStarted { carried });
+        self.state.rules.tell(volume, &hook, &mut self.state.save);
     }
 
     /// The same, to change: the port puts its kept options in it.
@@ -372,7 +386,7 @@ impl Demo {
     /// One game frame.
     pub fn step(&mut self, pad: &Pad) -> Frame {
         self.count = self.count.wrapping_add(1);
-        self.sys_task.frame(&mut self.sys, &mut *self.card, &mut self.state.save);
+        self.sys_task.frame(&mut self.sys, &mut *self.card, &mut self.state);
         let mut ctx = Ctx::new(self.view.clone());
         let asked = self.requests.len();
         let ok = u32::from(self.state.save.assign_pad_ok());
@@ -407,8 +421,9 @@ impl Demo {
             && self.requests[asked..].iter().any(|r| matches!(r, Request::NewGame { .. }))
         {
             new_game(&mut self.state.save, 0, t, newgame::SAVE_VA);
-            // The port's own: Helba's mail, read, on the later volumes.
-            piney_desktop::extras::new_game(&mut self.state.save, t.volume);
+            // Not the game's: the rules begin again and hear of it.
+            self.state.rules.new_game();
+            self.started(t.volume, false);
         }
         // Main returned 3: saveData->LoadGame().
         if let Some(t) = &self.tables
@@ -423,6 +438,7 @@ impl Demo {
         {
             newgame::start_event_convert(&mut self.state.save, t.volume);
             newgame::conv_game(&mut self.state.save, t, newgame::SAVE_VA);
+            self.started(t.volume, true);
         }
         // ccThDtMenu, after ccThDemo.
         let names = self.state.names();

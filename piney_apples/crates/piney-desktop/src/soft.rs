@@ -24,7 +24,7 @@ use piney_draw::{
 };
 
 /// A texture as palette colours in GS units, stored row order.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Image {
     w: usize,
     h: usize,
@@ -73,6 +73,7 @@ impl Image {
     }
 }
 
+#[derive(Clone)]
 struct FileData {
     /// This load's number: a GPU mesh made from its models is kept under it
     /// (`batch::MeshDraw::key`), and a file read again is a new load.
@@ -103,24 +104,34 @@ impl FileData {
     }
 }
 
-/// Textures and models, read on first use.
+/// Textures and models, read on first use: a state keeps none of them
+/// (each is the disc's alone), and a load reads them again when first used.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Assets {
+    #[serde(with = "piney_data::keyed::archive")]
     archive: std::sync::Arc<Archive>,
     /// Files looked up before the archive's: a stream's own, while it
     /// plays (`piney_gs::Assets::set_overlay`).
+    #[serde(skip)]
     overlay: Option<std::sync::Arc<Archive>>,
+    #[serde(skip)]
     files: foldhash::HashMap<String, Option<Rc<FileData>>>,
+    #[serde(skip)]
     images: foldhash::HashMap<(String, u32, u32), Option<Rc<Image>>>,
     /// Time spent reading what was not kept (files inflated and parsed,
     /// textures decoded), since the caller last took it ([`Assets::take_load_time`]).
+    #[serde(skip)]
     load_time: std::time::Duration,
     /// The files read since [`Assets::take_read`], and how many times
     /// [`Assets::trim`] has forgotten everything.
+    #[serde(skip)]
     read: Vec<String>,
+    #[serde(skip)]
     pub trims: u32,
     /// Each decoded texture's smallest texel alpha, and each model mmat's
     /// smallest vertex alpha (by file load, model, mmat): what can be said
     /// of a fragment's alpha before drawing it.
+    #[serde(skip)]
     mmat_alpha_floor: foldhash::HashMap<(u64, u32, u32), u8>,
 }
 
@@ -278,13 +289,14 @@ fn upload_image(u: &Upload) -> Image {
                 }
                 UploadFormat::Yuv420 => return u.yuv420_texel(i),
             };
-            u.clut.get(idx as usize).map_or([0; 4], |c| c.0)
+            u.colours().get(idx as usize).map_or([0; 4], |c| c.0)
         })
         .collect();
     Image { w, h, texels, floor: 0 }
 }
 
 /// The frame buffer.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Canvas {
     pub w: usize,
     pub h: usize,
@@ -299,7 +311,7 @@ pub struct Canvas {
 /// One vertex ready to rasterise: position in pixels, GS Z, texture
 /// coordinates in texels (divided by w for perspective when `q` < 1), and
 /// colour.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct V {
     x: f32,
     y: f32,
@@ -314,6 +326,7 @@ struct V {
     f: f32,
 }
 
+#[derive(Clone)]
 struct Raster<'a> {
     state: &'a DrawState,
     tex: Option<(&'a Image, TexFunc, bool, Filter, Wrap)>,

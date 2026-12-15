@@ -12,16 +12,16 @@ use crate::story_map::layer;
 use crate::systems::fireflies::{FirefliesDef, Firefly2Def, Firefly2Eff, Firefly2Made, Made};
 use crate::systems::flare::{FlareDef, FlareDraw, Sun};
 use crate::systems::haze::HazeDef;
-use crate::systems::scrolls::{Carry, Mat, MatScroll, ScrollsDef, Shown, Turns, Wrap};
+use crate::systems::scrolls::{Home, Mat, MatScroll, ScrollsDef, Shown, Turns, Wrap};
 use crate::systems::sky::{ClumpName, SkyClump, SkyDef};
 use crate::systems::snow::SnowDef;
 use crate::systems::{DRAW_BG, Hook, Kind, Step, SystemDef};
-use crate::town::scroll_statics as statics;
+use piney_desktop::ExeScroll;
 
 /// Where `WORLD_MAN::SetCharPosition` stands the party back from the
 /// field's dungeon: from the entrance (`dungeonPos[0]`) each of x and y
 /// on by its offset or kept, facing `facing`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Back {
     pub x: Option<F>,
     pub y: Option<F>,
@@ -37,14 +37,14 @@ pub use piney_data::field::Skies;
 /// `FIREFLY`s throw (`FIREFLY::Move` by `WORLD_MAN::GetFieldType`), its
 /// systems by who makes them, `DrawBG`'s plain and hacked, and the frame's
 /// steps awake and asleep. One `static` a type.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FieldDef {
     pub class: GameClass,
     pub ty: u32,
     pub field: bool,
     pub def_se: u32,
     pub back: Back,
-    pub spark: &'static str,
+    pub spark: piney_data::keyed::Name,
     /// `WORLD::Init`'s, from the seed's `fieldrand`.
     pub init: &'static [SystemDef],
     /// `WORLD::Generate`'s after `SetStartPos`, from the layout's.
@@ -109,13 +109,13 @@ const fn scrolls(wrap: Wrap, stepped: bool) -> ScrollsDef {
     ScrollsDef {
         steps: &[BG_STEP],
         wrap,
-        carry: Some(Carry::Statics(statics::WORLD_BG)),
+        home: Some(Home::Exe(ExeScroll::WorldBg)),
         first: None,
         mats: &[
             MatScroll { mat: Mat::Sky, u: None, v: Some(0), shown: Shown::Before },
             MatScroll { mat: Mat::Aurora, u: Some(0), v: None, shown: Shown::After },
         ],
-        turns: Some(Turns { step: TURN_STEP, max: TURN_MAX, slot: statics::WORLD_BG_TURN, stepped }),
+        turns: Some(Turns { step: TURN_STEP, max: TURN_MAX, stepped }),
     }
 }
 
@@ -327,5 +327,12 @@ impl FieldDef {
     /// (past the table, the switches' last arms: fine, and as types 0-3).
     pub fn skies_of(ty: u32) -> Skies {
         piney_data::field::skies(ty)
+    }
+}
+
+/// A def is written as its place in the list of them.
+impl piney_data::keyed::Static for FieldDef {
+    fn all() -> Vec<&'static FieldDef> {
+        FIELDS.to_vec()
     }
 }

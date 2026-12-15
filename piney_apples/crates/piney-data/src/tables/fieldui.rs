@@ -148,7 +148,7 @@ impl crate::store::Load for RaceRank {
 }
 
 /// A Grunty to race: its `npcTbl` row and its stars.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RaceGrunty {
     pub row: i16,
     pub speed: i16,
@@ -168,7 +168,7 @@ impl crate::store::Load for RaceGrunty {
 }
 
 /// The `fieldui` group's values for a volume, from the build.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FieldUi {
     /// `menuElementData`: the lists `InitMenuList` fills `menuList` from (89; 93 from Mutation on, its loop's bound).
     pub elements: &'static [FieldMenuElement],

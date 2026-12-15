@@ -64,6 +64,11 @@ fn every_rows_control_matches_its_type() {
                 assert!(matches!(s.default, Value::Key(_)), "{}", s.name);
                 assert_eq!(s.step(s.default, true), s.default, "{}: a key is not stepped", s.name);
             }
+            Kind::Button => {
+                assert_eq!(control, Control::Button, "{}", s.name);
+                assert!(matches!(s.default, Value::Button(_)) && s.live, "{}", s.name);
+                assert_eq!(s.step(s.default, true), s.default, "{}: a button is not stepped", s.name);
+            }
         }
         assert_eq!(s.fit(s.default), s.default, "{}", s.name);
         if let Some(d) = s.deck_default {
@@ -94,6 +99,7 @@ fn the_file_round_trips() {
             // A key is not stepped: another one, or none.
             Kind::Key if setting.default == Value::Key(None) => Value::Key(Keycap::parse("m").unwrap()),
             Kind::Key => Value::Key(None),
+            Kind::Button => Value::Button(None),
             _ if up != setting.default => up,
             _ => setting.step(setting.default, false),
         };
@@ -373,4 +379,17 @@ fn key_bindings_round_trip() {
     back.reset(Section::Keyboard);
     assert_eq!(back.get(Key::KeyCross), Value::Key(Some(Keycap::Named(piney_controls::keyboard::Named::Enter))));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Settings go into every save state and rewind state through postcard,
+/// which needs each sequence's length up front: none given, some given.
+#[test]
+fn settings_go_through_postcard() {
+    let mut s = Settings::default();
+    for _ in 0..2 {
+        let bytes = postcard::to_allocvec(&s).expect("postcard takes the settings");
+        let back: Settings = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(postcard::to_allocvec(&back).unwrap(), bytes);
+        s.set(Key::RenderScale, Value::Int(3));
+    }
 }

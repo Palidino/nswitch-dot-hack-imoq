@@ -316,7 +316,7 @@ pub fn tag_code(k: TagKind) -> i16 {
 const END: i16 = -1;
 const CURRENT: i16 = -2;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DecodeError {
     /// Index of the short where decoding stopped.
     pub at: usize,
@@ -331,6 +331,7 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
+#[derive(Clone)]
 struct Reader<'a> {
     s: &'a [i16],
     pos: usize,
@@ -440,7 +441,7 @@ pub fn encode(d: Dialect, s: &Script) -> Result<Vec<i16>, String> {
 // Reading the tables.
 
 /// One script as it sits in the executable.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RawScript {
     pub event: u16,
     pub va: u32,
@@ -488,6 +489,7 @@ pub fn raw_scripts(exe: &Executable, layout: &Layout) -> Vec<RawScript> {
 /// Message arrays are measured the way `tools/evscript.py` does: an array
 /// runs to the next array or table of either message table, less trailing
 /// all-zero records.
+#[derive(Clone)]
 pub struct MessageTables<'a> {
     exe: &'a Executable,
     normal: u32,
@@ -572,6 +574,7 @@ fn split_line(exe: &Executable, text: u32, k: u32) -> Vec<u8> {
 
 /// Every event of an executable: decoded scripts, labels, both message
 /// tables.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Official {
     pub layout: Layout,
     pub events: Vec<Event>,

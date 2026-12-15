@@ -3,8 +3,6 @@
 //! light in the room's light group; `DrawEff` (0x005cdee0) draws each glow
 //! at its pattern and flickers the light by the pattern's transparency.
 
-use std::rc::Rc;
-
 use piney_data::Result;
 use piney_data::light::{Falloff, Light};
 
@@ -30,12 +28,14 @@ const K4096: F = 0x4580_0000;
 /// dummy's world matrix turns, then its place added), the light's colour
 /// (`ccSetColor` of the packed bytes), and the second glow at the same
 /// place.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Glow {
-    pub eff: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub eff: piney_data::keyed::Name,
     pub at: [F; 3],
     pub colour: u32,
-    pub eff2: Option<&'static str>,
+    #[serde(with = "piney_data::keyed::name_opt")]
+    pub eff2: Option<piney_data::keyed::Name>,
 }
 
 pub const fn glow(eff: &'static str, at: [F; 3], colour: u32, eff2: Option<&'static str>) -> Glow {
@@ -53,22 +53,25 @@ pub struct RoomLightsDef {
 /// One room light: its glow (`Init(chunk, 1)`, the fog bit cleared) at its
 /// place and pattern, the second glow (fogged) and its pattern, its omni
 /// light's place in the group, and the patterns the last `DrawEff` drew.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RoomLight {
-    pub eff: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub eff: piney_data::keyed::Name,
     pub pos: V4,
     pub pat: u16,
-    pub eff2: Option<(&'static str, V4)>,
+    #[serde(with = "piney_data::keyed::wired")]
+    pub eff2: Option<(piney_data::keyed::Name, V4)>,
     pub pat2: u16,
     pub light: usize,
     pub shown: (u16, u16),
 }
 
 /// The room's lights.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct RoomLights {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static RoomLightsDef,
-    rooms: Rc<Rooms>,
+    rooms: piney_data::keyed::Keyed<Rooms>,
     pub lights: Vec<RoomLight>,
 }
 

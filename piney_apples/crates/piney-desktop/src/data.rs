@@ -7,7 +7,7 @@
 //! (`infoLayer`, square pixels) with the slot panel, the message and the
 //! button. Texts are `ccKanji` `Init(3, 16)` with the drop shadow.
 
-use std::rc::Rc;
+use piney_data::keyed::Keyed;
 
 use piney_data::tables::sjis::encode;
 use piney_data::tables::title;
@@ -75,6 +75,7 @@ pub mod cell {
 /// (`piney_data::tables::title`). savedata.cpp's own `STR_` pointers (main
 /// 0x00378648) and SetSavePar's "Vol." (desktop.prg 0x0042f990) hold the
 /// same words as the title's on all four discs.
+#[derive(Clone)]
 struct Strings {
     yes: Vec<u8>,
     no: Vec<u8>,
@@ -88,6 +89,13 @@ struct Strings {
     /// By message number: the lines InfoWindow draws (at most four, up to
     /// the first empty one), or `None` where `saveSysMsg` is null.
     messages: Vec<Option<Vec<Vec<u8>>>>,
+}
+
+/// The disc's texts, never changed: a state writes none of them.
+impl piney_data::keyed::OfVolume for Strings {
+    fn of_volume(v: Volume) -> Strings {
+        Strings::of(v)
+    }
 }
 
 impl Strings {
@@ -112,7 +120,7 @@ impl Strings {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Keys {
     push: u32,
     unpush: u32,
@@ -122,7 +130,7 @@ struct Keys {
 }
 
 /// Which record SetSavePar shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Rec {
     /// `&saveSys->info[i]`.
     Index(usize),
@@ -131,12 +139,14 @@ enum Rec {
 }
 
 /// `SaveData_control` (0x108 bytes).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Data {
     card: Box<dyn MemoryCard>,
     /// `saveSys`: the game's one `ccSaveSys`.
     pub save_sys: SaveSys,
-    desk: Rc<SceneFile>,
+    desk: Keyed<SceneFile>,
     curs: (TexRef, i32),
+    #[serde(with = "piney_data::keyed::of_volume")]
     strings: Strings,
     /// +0x00: the question's fade-in, 0 to 128 by 8.
     pub alpha: i32,
@@ -303,8 +313,8 @@ impl Data {
 
     /// One frame of `ccThSaveSys` when another screen (the save menu after
     /// the staff roll) started it: `MainProccess` over this screen's card.
-    pub fn save_task(&mut self, save: &piney_data::save::SaveData) {
-        self.save_sys.main_proccess(self.card.as_mut(), save);
+    pub fn save_task(&mut self, state: &crate::SaveState) {
+        self.save_sys.main_proccess(self.card.as_mut(), state);
     }
 
     /// The memory card the task talks to.
@@ -400,7 +410,7 @@ impl Data {
     /// -1 to leave.
     pub fn main(&mut self, x: &mut MailCtx, pad: &Pad) -> i32 {
         if self.save_sys.running {
-            self.save_sys.main_proccess(self.card.as_mut(), &x.save.save);
+            self.save_sys.main_proccess(self.card.as_mut(), x.save);
         }
         let k = Self::keys(pad, x);
         match self.save_mode {

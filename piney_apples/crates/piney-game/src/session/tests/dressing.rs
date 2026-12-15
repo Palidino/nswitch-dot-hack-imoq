@@ -36,10 +36,11 @@ pub(super) fn lake_areas(server: i32, types: &[u8]) -> Vec<[i32; 3]> {
 }
 
 /// The first word triple for each dungeon type of `types` that makes a
-/// random area on `server` of field type 4 (`lake`) or not.
+/// random area on `server` of field type 4 (`lake`) or not. None without
+/// the disc.
 fn areas_where(server: i32, types: &[u8], lake: bool) -> Vec<[i32; 3]> {
     let iso = crate::check_image("infection");
-    let mut disc = Iso::open(&iso).unwrap();
+    let Ok(mut disc) = Iso::open(&iso) else { return Vec::new() };
     let t = crate::area::area_tables(&mut disc).unwrap();
     let words = |slot: usize| t.words.iter().filter(|w| w.slot == slot).map(|w| w.id).collect::<Vec<_>>();
     let (a, b, c) = (words(0), words(1), words(2));
@@ -76,7 +77,7 @@ pub(super) fn in_random_dungeon(town: i32, words: [i32; 3]) -> Option<Session> {
     story_session_with(25, |start| {
         let save = &mut start.state.save;
         save.set_u8(offset::LAST_TOWN, town as u8);
-        let mut scene = Scene::log_in(save);
+        let mut scene = Scene::first_log_in(volume_of(&iso), save);
         let (wm, _) = WorldMan::set_generate_code(tables, words, scene.server, save).expect("the words");
         scene.change_scene(1, town, 0, -1, -1, -1, save);
         scene.change_area(kind::DUNGEON, 0, save);
@@ -91,7 +92,7 @@ pub(super) fn in_random_dungeon(town: i32, words: [i32; 3]) -> Option<Session> {
 /// What one room showed: its dungeon type, the dressing's counts (room
 /// lights, sparks, clumps, walls, animated objects, water), the light
 /// group's size, and the glows' patterns seen.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Seen {
     dtype: u8,
     pieces: [usize; 6],
@@ -217,6 +218,10 @@ pub(super) fn rooms_with_pieces(d: &DungeonArea) -> Vec<(usize, usize)> {
 /// walls or animated objects.
 #[test]
 fn delta_and_theta_rooms_are_dressed() {
+    if !crate::check_image("infection").exists() {
+        eprintln!("skipped: no disc image");
+        return;
+    }
     let mut rooms = 0;
     let mut totals = [0usize; 6];
     for (town, server, types) in [(0, "Δ", [1, 2]), (1, "Θ", [0, 3])] {
@@ -338,7 +343,8 @@ fn a_lake_by_night_has_its_sky_and_fireflies() {
             panic!("in an area")
         }
         let MapKind::Dungeon(d) = a.world().area().kind() else { panic!("in the dungeon") };
-        let v = d.systems().get::<LakeSky>().expect("a lake's sky").v;
+        d.systems().get::<LakeSky>().expect("a lake's sky");
+        let v = a.world().state().main.statics.dungeon_lake;
         let flies =
             d.systems().get::<Fireflies>().map_or_else(Vec::new, |f| f.fireflies.iter().map(|f| f.pos).collect());
         (v, flies)

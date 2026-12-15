@@ -21,7 +21,6 @@ pub mod data;
 pub mod desktop;
 pub mod dtmenu;
 pub mod eef;
-pub mod extras;
 pub mod fade;
 pub mod frames;
 pub mod kanji;
@@ -38,6 +37,7 @@ pub mod shadow;
 pub mod soft;
 pub mod sprite;
 pub mod staffroll;
+pub mod statics;
 pub mod view;
 
 use std::sync::Arc;
@@ -144,8 +144,10 @@ pub fn draw_mul() -> fn(&piney_data::vu0::M4, &piney_data::vu0::M4) -> piney_dat
     }
 }
 
-pub use save::{
-    FIELD_AMBIENT, InitText, MOVE_TEX_ROWS, MailState, SCROLL_STATICS, SIGN_TABLES, SaveState, Signs, TownSigns,
+pub use save::{GcmnData, InitText, MailState, MainMemory, SIGN_TABLES, SaveState, Signs, TownSigns};
+pub use statics::{
+    AmbientStatics, ClothStatics, ExeScroll, ExeStatics, MoveTex, MoveTexTable, Pulses, RainStatics, ScrollMut,
+    SteamStatics,
 };
 
 use crate::acces::Accessory;
@@ -166,7 +168,7 @@ use crate::view::View;
 pub const FRAME_RATE: u32 = 1;
 
 /// A sound effect (`ccSeOn(n)`, the common bank).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Se(pub i32);
 
 impl Se {
@@ -187,7 +189,7 @@ impl Se {
 }
 
 /// What a frame asks of the rest of the game.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Request {
     Se(Se),
     /// `ccSndChangeData(&Wave[n], -1)`: the desktop music.
@@ -252,6 +254,7 @@ pub enum Request {
 
 /// `ccThStaffRoll` while it runs: its controller, the frames before the
 /// first `Main`, and the page picture found for the texture last asked.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct StaffRollTask {
     ctrl: staffroll::StaffRoll,
     /// The task starts in the instruction's frame (`GoThread`, priority 33
@@ -263,7 +266,7 @@ struct StaffRollTask {
 }
 
 /// Where the task is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Phase {
     /// The breath after SetStream / SetWall.
     Setup,
@@ -305,6 +308,7 @@ macro_rules! mail_ctx {
 }
 
 /// The desktop.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Desktop {
     /// Kept for the modes that load more files (wallpapers).
     assets: Assets,
@@ -383,14 +387,14 @@ impl Desktop {
     /// The event instruction `staff_roll`: `ccThStaffRoll` started
     /// ([`staffroll`]): the controller over the volume's staff roll,
     /// `srand` of the frame count, the save's two names for `#0` and `#1`,
-    /// and `ccBgmPlay(1)`. `ccRand` draws on from where the last scene
-    /// left it ([`SaveState::cc`]).
+    /// and `ccBgmPlay(1)`. It draws from main's `rand()` and `ccRand`
+    /// ([`MainMemory::cc`], as the last scene left it) in place.
     pub fn start_staff_roll(&mut self) -> piney_data::Result<()> {
         let tables = piney_data::tables::staffroll::of(self.assets.volume);
         let b = self.save.save.bytes();
         let name = |at: usize| -> Vec<u8> { b[at..at + 24].iter().take_while(|&&c| c != 0).copied().collect() };
         let names = (name(piney_data::save::offset::PL_NAME), name(piney_data::save::offset::PL_REAL_NAME));
-        let ctrl = staffroll::StaffRoll::new(tables, self.count, self.save.cc.clone(), names);
+        let ctrl = staffroll::StaffRoll::new(tables, self.count, &mut self.save.main.gens.rand, names);
         self.staff_roll = Some(StaffRollTask { ctrl, wait: 3, picture: None });
         self.requests.push(Request::BgmStream(1));
         Ok(())
@@ -449,11 +453,9 @@ impl Desktop {
             t.wait -= 1;
             return;
         }
-        t.ctrl.main();
+        t.ctrl.main(&mut self.save.main.gens.rand, &mut self.save.main.gens.cc);
         if t.ctrl.done {
             self.requests.push(Request::BgmStreamStop);
-            // Its `srand` reseeded the game's one `rand()`.
-            self.save.rand = t.ctrl.rand.0;
             self.staff_roll = None;
             return;
         }
@@ -547,7 +549,7 @@ impl Desktop {
         // before the menu task): its first frame only breathes.
         match self.menu.save_task {
             1 => self.menu.save_task = 2,
-            2 if self.data.save_sys.running => self.data.save_task(&self.save.save),
+            2 if self.data.save_sys.running => self.data.save_task(&self.save),
             _ => {}
         }
         {

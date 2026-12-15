@@ -6,8 +6,8 @@
 //! its hand (`ccObj::SetModel` 0x0013b8f0): a rigid model in the hand's space.
 //! The weapon file's dummies only place the trails (docs/engine/field-game.md).
 
+use piney_data::keyed::Keyed;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::Mat4;
@@ -38,11 +38,12 @@ pub const CLUT: &str = "CLT_ctu1body";
 pub const CLUT_EARLY: &str = "CLT_ctu1bodyc1";
 
 /// Kite's model files, read once.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Kite {
     /// His clump with the blades hung on its hands.
     pub body: Body,
-    pub file: Rc<SceneFile>,
-    pub weapon: Option<Rc<SceneFile>>,
+    pub file: Keyed<SceneFile>,
+    pub weapon: Option<Keyed<SceneFile>>,
     /// The clump's node objects, by slot.
     pub nodes: Vec<u32>,
     /// `playerAnimTbl` resolved: the file's animation of each act.

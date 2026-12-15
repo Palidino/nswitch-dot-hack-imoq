@@ -8,7 +8,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use glam::Mat4;
 use piney_data::Result;
@@ -46,15 +45,16 @@ pub struct PiecesDef {
 /// `object[k]`: a lake's statue or flower, `EntryObject`'s `ccClump` of
 /// the dungeon file's `name`, its hits on (`HitEnable(1)`) and every
 /// node's at its matrix `m`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Clump {
-    pub name: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub name: piney_data::keyed::Name,
     pub nodes: Vec<u32>,
     pub m: [V4; 4],
 }
 
 /// Which list a piece is in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum List {
     Object,
     Wall,
@@ -82,10 +82,11 @@ impl List {
 }
 
 /// The room's pieces.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Pieces {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static PiecesDef,
-    rooms: Rc<Rooms>,
+    rooms: piney_data::keyed::Keyed<Rooms>,
     pub objects: Vec<Clump>,
     /// `anmobj[0..10]` (walls), `anmobj2[0..10]` (animated objects).
     pub walls: Vec<Anm>,

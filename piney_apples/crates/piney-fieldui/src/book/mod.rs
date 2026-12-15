@@ -71,7 +71,7 @@ pub const BUTTON_LAYER: i16 = 243;
 pub(super) const ENEMIES: usize = 303;
 
 /// `CHARINFO` (0x78): a character of book III's list.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CharInfo {
     /// `name[32]`.
     pub name: Vec<u8>,
@@ -87,14 +87,14 @@ pub struct CharInfo {
 }
 
 /// `ENEMYINFO` (0x24): book IV's list.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EnemyInfo {
     pub name: Vec<u8>,
     pub kill_cnt: i32,
 }
 
 /// `SCROLL_INFO`: a list's page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Scroll {
     pub page_index_num: i32,
     pub page_index: i32,
@@ -105,7 +105,7 @@ pub struct Scroll {
 
 /// A stretch of the reward code (`GetBookItem` and what it calls) between
 /// its breaths, each `Draw; ccBreathThread(1)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Step {
     /// `GetBookItem`'s row `idx` of `table`: its test, then its windows.
     Row {
@@ -142,6 +142,7 @@ enum Step {
 }
 
 /// `BOOK` (0x4d24).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Book {
     /// +0x000 `type`: the book, 0-7.
     pub ty: i32,
@@ -190,8 +191,11 @@ pub struct Book {
 }
 
 /// What the book reads of the volume.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Env {
+    #[serde(with = "piney_data::keyed::fixed")]
     pub t: &'static Tables,
+    #[serde(with = "piney_data::keyed::fixed")]
     pub world: &'static piney_data::tables::world::World,
     /// `volumeNum`: 1 Infection ... 4 Quarantine.
     pub volume_num: i32,
@@ -712,7 +716,7 @@ fn set_char_info(x: &Ctx, env: &Env) -> Vec<CharInfo> {
 }
 
 /// `ccThBook` (0x0041a990): where the task is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Stage {
     /// Its first frame: named, `Breath(1)`.
     Start,
@@ -735,7 +739,7 @@ enum Stage {
 /// volume's first cover (`book::cover_stream`: 112 on Infection, 118
 /// later) + the book; from the second book on, once the stream is set
 /// up, the backdrop's palette changed ([`CoverPalette`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cover {
     pub stream: i32,
     pub palette: Option<CoverPalette>,
@@ -744,11 +748,14 @@ pub struct Cover {
 /// `GetCCSAdrs(file)`'s `GetSubstAdrsF(material)->tex.clutChunk =
 /// GetChunkAdrsF(clut)`: the town's resident `str8800e`, whose `MAT_clut`
 /// keeps the palette until the town's files go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CoverPalette {
-    pub file: &'static str,
-    pub material: &'static str,
-    pub clut: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub file: piney_data::keyed::Name,
+    #[serde(with = "piney_data::keyed::name")]
+    pub material: piney_data::keyed::Name,
+    #[serde(with = "piney_data::keyed::name")]
+    pub clut: piney_data::keyed::Name,
 }
 
 impl Cover {
@@ -764,6 +771,7 @@ impl Cover {
 
 /// `ccThBook`'s task block: `param` +0x14 the book (the item less 273),
 /// +0x18 its state (1, 2 during the stream, 0 once closed).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Task {
     pub page: i32,
     pub state: i32,

@@ -10,9 +10,9 @@
 //! Outbreak on) in `docs/formats/voice.md`.
 
 use std::cell::RefCell;
+use piney_data::keyed::Keyed;
 use std::collections::HashMap;
 use std::io::Read;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use piney_data::Result;
@@ -68,20 +68,20 @@ pub const LIGHT_OMNI: i16 = 4;
 pub const OBJ2_SUCCESSION: u32 = 1;
 pub const OBJ2_PART: u32 = 2;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ObjDef {
     pub parent: u32,
     pub model: u32,
     pub shadow: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExtDef {
     pub parent: u32,
     pub target: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Obj2 {
     pub flags: u32,
     pub modifier: u32,
@@ -90,7 +90,7 @@ pub struct Obj2 {
 }
 
 /// A frame-section chunk: its kind and where its payload is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Record {
     pub kind: u16,
     pub at: usize,
@@ -99,7 +99,7 @@ pub struct Record {
 
 /// `Decode_Layer` (0x0014c5d0): each draw layer's priority, in the order
 /// the chunk lists them; a null entry is the scene's default layer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LayerTable {
     /// LYR_ object -> priority.
     pub layers: HashMap<u32, i16>,
@@ -112,7 +112,7 @@ pub struct LayerTable {
 
 /// `Decode_Shadow` (0x0014c3e0): a shadow layer's `ccShadowChunk`, which
 /// `InitScene` makes a `ccShadowPacket` of.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShadowChunk {
     /// `SetBuffer(x, y, w, h)`: the buffer, `w` x `h`.
     pub x: u16,
@@ -127,7 +127,7 @@ pub struct ShadowChunk {
 }
 
 /// The setup section, as the scene needs it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Setup {
     /// Object -> the kind of chunk that defines it in this file.
     pub kind: HashMap<u32, u16>,
@@ -152,7 +152,7 @@ pub struct Setup {
 
 /// A Pcm chunk: its language (+7), the payload offset of its first block,
 /// its blocks and the words in a block.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PcmChunk {
     pub lang: u8,
     pub at: usize,
@@ -176,15 +176,17 @@ impl Setup {
 }
 
 /// A stream file.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct StreamFile {
     /// The archive member's stem: what `ModelDraw::file` names.
     pub stem: String,
-    pub sf: Rc<SceneFile>,
+    pub sf: Keyed<SceneFile>,
     pub setup: Setup,
     /// Where the frame section's records start: the end of the Frame
     /// chunk (None: the file has none).
     first: Option<usize>,
     /// The frame section past `sf`'s bytes, when it was read without it.
+    #[serde(skip)]
     frames: Option<RefCell<Window>>,
     /// Palettes changed on its materials ([`StreamFile::change_clut`]):
     /// (MAT_, the palette drawn instead), as `piney_draw::clut_of` takes
@@ -196,7 +198,7 @@ impl StreamFile {
     /// Read member `stem` of `archive` (inflated once, by
     /// `piney_desktop::assets::SceneFile`).
     pub fn read(archive: &Archive, stem: &str) -> Result<Self> {
-        let sf = Rc::new(SceneFile::read(archive, stem)?);
+        let sf = SceneFile::read(archive, stem)?;
         let (setup, first) = parse(&sf.ccs)?;
         Ok(StreamFile { stem: stem.to_string(), sf, setup, first, frames: None, clut_swaps: Vec::new() })
     }
@@ -206,7 +208,7 @@ impl StreamFile {
     /// `archive` as they are read, through a window that keeps the last
     /// [`Window::KEEP`] bytes before the record being read.
     pub fn read_streamed(archive: &Arc<Archive>, stem: &str) -> Result<Self> {
-        let sf = Rc::new(SceneFile::read_head(archive, stem)?);
+        let sf = SceneFile::read_head(archive, stem)?;
         let (setup, first) = parse(&sf.ccs)?;
         let frames = first
             .filter(|&f| f == sf.ccs.data.len())
@@ -261,6 +263,24 @@ impl StreamFile {
 
     pub fn u8_at(&self, at: usize) -> Option<u8> {
         self.with(at, 1, |b| b[0])
+    }
+
+    /// The file's whole length: its archive member's inflated length
+    /// when read streamed (None when the archive does not know it).
+    pub fn len(&self) -> Option<usize> {
+        match &self.frames {
+            None => Some(self.data().len()),
+            Some(w) => {
+                let w = w.borrow();
+                w.archive.find(&w.stem).map(|m| m.inflated).filter(|&n| n > 0)
+            }
+        }
+    }
+
+    /// `runs` of its Pcm blocks as the samples SEWORDS plays, keyed by the
+    /// file they were read from (read through the window when streamed).
+    pub fn pcm(&self, runs: &[piney_data::pcm::Blocks]) -> piney_data::pcm::Pcm {
+        piney_data::pcm::Pcm::blocks_read(self.sf.key().clone(), runs, |at, n| self.bytes(at, n))
     }
 
     pub fn u32_at(&self, at: usize) -> u32 {
@@ -457,7 +477,9 @@ fn parse(c: &ccs::Ccs) -> Result<(Setup, Option<usize>)> {
 }
 
 /// The frame section read on from the disc ([`StreamFile::read_streamed`]):
-/// bytes `base..base + buf.len()` of the file, inflated by `src`.
+/// bytes `base..base + buf.len()` of the file, inflated by `src`. A copy
+/// opens the member again when first read; a save state writes none (its
+/// load reads the file whole by its key).
 struct Window {
     archive: Arc<Archive>,
     stem: String,
@@ -466,6 +488,13 @@ struct Window {
     src: Option<Box<dyn Read>>,
     base: usize,
     buf: Vec<u8>,
+}
+
+impl Clone for Window {
+    fn clone(&self) -> Self {
+        let (archive, stem, first) = (self.archive.clone(), self.stem.clone(), self.first);
+        Window { archive, stem, first, src: None, base: first, buf: Vec::new() }
+    }
 }
 
 impl Window {

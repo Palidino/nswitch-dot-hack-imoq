@@ -1469,7 +1469,7 @@ impl<'a> Builder<'a> {
                 let morphed = !morph_objects.is_empty();
                 let morph_keys = morph_objects.iter().map(|&t| hash_of(&(file.id, m.model, md.index, vec![t]))).collect();
                 let edited = match &m.edits {
-                    Some(e) if gpu_edits && sampled.is_none() => edits_key(e, md.index).map(|h| (e.clone(), h)),
+                    Some(e) if gpu_edits && sampled.is_none() => edits_key(&e.0, md.index).map(|h| (e.0.clone(), h)),
                     _ => None,
                 };
                 let base = hash_of(&(file.id, m.model, md.index, if morphed { vec![MORPH_BASE] } else { Vec::new() }));

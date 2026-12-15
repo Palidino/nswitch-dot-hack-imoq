@@ -5,9 +5,8 @@
 
 #![allow(dead_code)]
 
-use std::rc::Rc;
-
 use piney_battle::kite::Out;
+use piney_data::rand::Gens;
 use piney_data::save::{SaveData, offset};
 use piney_world::Rand;
 use piney_world::area::{Scene, WorldMan};
@@ -35,6 +34,12 @@ pub struct KiteRun {
     pub combat: Combat,
     /// The registry and the party: Kite alone.
     pub spcs: Spcs,
+    /// The boss blur callbacks' statics (main's memory: power-on's).
+    pub blur: piney_battle::boss::blur::Statics,
+    /// `ccThSpc`'s globals (main's memory: power-on's).
+    pub spc: piney_battle::frame::SpcThread,
+    /// The game's generators (main's memory).
+    pub gens: Gens,
     pub save: SaveData,
     pub camera: Camera,
     pub mode: i8,
@@ -51,23 +56,33 @@ pub struct KiteRun {
 impl KiteRun {
     /// Kite's record as the harnesses' machine has it (flags 7, height
     /// 160, width 45, velocity 27.5), built by `ccSPC::Reboot` at `s`.
-    pub fn new(data: &Rc<BattleData>, body: &Rc<Body>, hits: &mut Hits, s: &Start) -> KiteRun {
+    pub fn new(
+        data: &piney_data::keyed::Keyed<BattleData>,
+        body: &piney_data::keyed::Shared<Body>,
+        hits: &mut Hits,
+        s: &Start,
+    ) -> KiteRun {
         let mut save = SaveData::new();
         let at = offset::SPC_PARAM;
         save.set_i32(at + 8, 7);
         save.set_i32(at + 0x18, 0x4320_0000);
         save.set_i32(at + 0x1c, 0x4234_0000);
         save.set_i32(at + 0xd4, 0x41dc_0000);
-        let mut combat = Combat::new(data.clone(), 1);
+        let mut combat = Combat::new(data.clone());
         let dirc = [0, 0, s.dirc_z, 0];
-        combat.add_kite(&save, s.pos, s.dirc_z, s.arriving, 0, 1, body.clone(), Vec::new(), hits, s.area);
-        combat.rand = Rand(u64::from(s.seed));
+        // Kite built on rand() from 1, then the case's seed.
+        let mut gens = Gens::default();
+        combat.add_kite(&mut gens, 0, &save, s.pos, s.dirc_z, s.arriving, 0, 1, body.clone(), Vec::new(), hits, s.area);
+        gens.rand = Rand(u64::from(s.seed));
         let mut spcs = Spcs::new_game();
         spcs.set_party();
         combat.set_party(spcs.party());
         KiteRun {
             combat,
             spcs,
+            blur: Default::default(),
+            spc: Default::default(),
+            gens,
             save,
             camera: Camera::new(hits.volume, s.pos, dirc, s.mode, Scheme::new(s.scheme)),
             mode: s.mode,
@@ -105,7 +120,7 @@ impl KiteRun {
         self.camera.main(&pad, heading, true, false, &mut self.mode);
         self.combat.shows.clear();
         self.combat.enter = false;
-        let mut scene = Scene::init();
+        let mut scene = Scene::init(hits.volume);
         scene.area = self.area;
         let mut x = Tasks {
             hits,
@@ -126,6 +141,9 @@ impl KiteRun {
             path_map: false,
             effect_sw: true,
             spcs: Some(&mut self.spcs),
+            blur: &mut self.blur,
+            spc: &mut self.spc,
+            gens: &mut self.gens,
             own: None,
         };
         self.combat.frame(&mut x, &mut NoFx);
@@ -242,11 +260,12 @@ pub fn pad_at(w: &[&str], at: usize) -> CamPad {
 }
 
 /// Kite's body (`ctu1body`, the trail clump).
-pub fn body(archive: &std::sync::Arc<piney_data::archive::Archive>) -> Rc<Body> {
-    Rc::new(Body::read(archive, "ctu1body", piney_world::chara::body::TRALL).unwrap())
+pub fn body(archive: &std::sync::Arc<piney_data::archive::Archive>) -> piney_data::keyed::Shared<Body> {
+    piney_data::keyed::Shared::new(Body::read(archive, "ctu1body", piney_world::chara::body::TRALL).unwrap())
 }
 
 /// The battle's tables, once per probe.
-pub fn data(iso: &mut piney_data::iso::Iso) -> Rc<BattleData> {
-    Rc::new(BattleData::read(iso).unwrap())
+pub fn data(iso: &mut piney_data::iso::Iso) -> piney_data::keyed::Keyed<BattleData> {
+    let volume = iso.volume().unwrap();
+    piney_data::keyed::Keyed::made_by(volume, |_| BattleData::read(iso)).unwrap()
 }

@@ -9,7 +9,7 @@ use super::{Anm, F, ONE, V4};
 use crate::geom::M4;
 
 /// The frame's draw requests of one boss (a part keeps its own).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Output {
     pub body: BodyDraw,
     /// The characters of its parts, drawn and hit with it, in order.
@@ -21,6 +21,7 @@ pub struct Output {
     pub clumps: Vec<(usize, V4, V4)>,
     /// Objects of the body's clip its draw hides, and whether its
     /// after-images hide them too.
+    #[serde(with = "piney_data::keyed::wired")]
     pub hidden: Vec<&'static str>,
     pub hidden_in_images: bool,
     /// The wave's pose (`m_anmw`), which [`super::Out::DrawWave`] draws.
@@ -33,7 +34,7 @@ pub struct Output {
 
 /// Where `ccBoss::Draw` puts the body and whether it draws it; what its
 /// `PreDrawAnm` changes: a matrix of its own, the clip drawn once more.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BodyDraw {
     pub pos: V4,
     pub dirc: V4,
@@ -44,7 +45,7 @@ pub struct BodyDraw {
 
 /// An image a boss keeps inside its own members: its character, which of
 /// the look's images draws it, and its `ccBoss`'s pose and draw.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Figure {
     pub me: usize,
     pub image: usize,
@@ -57,19 +58,21 @@ pub struct Figure {
 /// A sword trail the field keeps for the boss (`ccLattice`): none, kept
 /// (its `Disp` alone), or a row added at two dummies of the body as last
 /// drawn, under a node's world matrix.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Trail {
     #[default]
     None,
     Keep,
     Row {
-        node: &'static str,
+        #[serde(with = "piney_data::keyed::name")]
+        node: piney_data::keyed::Name,
+        #[serde(with = "piney_data::keyed::names")]
         points: [&'static str; 2],
     },
 }
 
 /// A place an effect's generator follows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Follow {
     /// The character's `pos` (Kyvia's core's and its auras').
     Char(usize),
@@ -91,7 +94,7 @@ pub enum Follow {
 }
 
 /// Which file a picture's object or clip is of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PicFile {
     Boss,
     /// `xeffect`.
@@ -99,7 +102,7 @@ pub enum PicFile {
 }
 
 /// The layer a picture's clip goes on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnmLayer {
     Obj,
     Eff,
@@ -108,15 +111,15 @@ pub enum AnmLayer {
 
 /// Where a picture is put: `SetMatrix_PosRotZYX(pos, dirc)`, a matrix, or
 /// a node of the body as it was last drawn (`GetSubstAdrsF`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Root {
     At { pos: V4, dirc: V4 },
     Matrix(M4),
-    Node(&'static str),
+    Node(#[serde(with = "piney_data::keyed::name")] piney_data::keyed::Name),
 }
 
 /// `SetFogBlend(rate, colour)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Blend {
     pub rate: F,
     pub colour: u32,
@@ -126,11 +129,12 @@ pub struct Blend {
 /// a file (lit, on charLayer) or a clip posed at `time`; `alpha` None is
 /// the body's `setTransparency` as its frame left it, `clip` None the
 /// body's clip.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Picture {
     Obj {
         file: PicFile,
-        name: &'static str,
+        #[serde(with = "piney_data::keyed::name")]
+        name: piney_data::keyed::Name,
         at: Root,
         alpha: Option<F>,
         fog: Option<Blend>,
@@ -148,7 +152,7 @@ pub enum Picture {
 }
 
 /// Where a count is shown: over a character, or at a place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Spot {
     Char(usize),
     At(V4),

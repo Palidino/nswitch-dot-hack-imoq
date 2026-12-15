@@ -35,6 +35,7 @@ fn main() {
     }
     .unwrap_or_else(|e| panic!("session: {e}"));
     let audio = piney_audio::Audio::headless(&disc).unwrap_or_else(|e| panic!("audio: {e}"));
+    audio.set_streamed(true);
     let mut pad = Pad::default();
     let mut pcm: Vec<i16> = Vec::new();
     // Samples owed, in 1/59.94 of a sample: each vblank is 48000 / 59.94.

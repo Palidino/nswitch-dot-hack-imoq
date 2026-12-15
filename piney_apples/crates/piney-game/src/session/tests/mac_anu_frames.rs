@@ -16,14 +16,14 @@ fn in_mac_anu() -> Option<Session> {
     let archive = Arc::new(Archive::new(d.read_path("DATA/DATA.BIN").unwrap()).unwrap());
     let mut state = crate::world::new_game_state(&mut d).unwrap();
     state.save.set_u8(offset::LAST_TOWN, 0);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     Some(Session::in_world(iso, archive, None, state, None, scene, None).unwrap())
 }
 
 /// The frames spent in one 1000-unit square of the town: run-time
 /// textures uploaded, the most vertices, the draw's encode and the step's
 /// time (sum, most).
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Cell {
     frames: u32,
     uploads: usize,

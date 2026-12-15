@@ -7,7 +7,6 @@
 //! 0x2000 one to acknowledge, 0x8000 a YES / NO question, 0x10000 busy.
 //! The steps are in docs/engine/field-ui.md (the Recorder's Save).
 
-use piney_data::save::SaveData;
 use piney_data::volume::Volume;
 use piney_desktop::card::{MemoryCard, NoCard};
 use piney_desktop::eef::from_int;
@@ -27,7 +26,7 @@ pub const STR_MAX_TIME: &[u8] = b"999:59:59";
 pub const TIME_LIMIT: i32 = 0x0cdf_e5c4;
 
 /// The page's texts.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Texts {
     pub record_str: Vec<u8>,
     pub colon: Vec<u8>,
@@ -58,6 +57,7 @@ impl Texts {
 
 /// `saveSys` and the cards it writes to: the seam
 /// ([`crate::FieldUi::set_card`], [`crate::FieldUi::set_card_position`]).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub save_sys: SaveSys,
     pub card: Box<dyn MemoryCard>,
@@ -73,14 +73,14 @@ impl Default for State {
 
 /// `ccThSaveSys`'s frame (priority 20, before `ccThMenu`): `MainProccess`
 /// while `StartReq`'s task runs.
-pub fn save_sys_task(st: &mut State, save: &SaveData) {
+pub fn save_sys_task(st: &mut State, state: &piney_desktop::SaveState) {
     if st.save_sys.running {
-        st.save_sys.main_proccess(st.card.as_mut(), save);
+        st.save_sys.main_proccess(st.card.as_mut(), state);
     }
 }
 
 /// What the page does after a breath.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tail {
     /// 101's close: the flips back on, back to the list, then the common
     /// tail.

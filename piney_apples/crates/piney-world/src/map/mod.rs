@@ -19,7 +19,6 @@ use piney_desktop::view::LayerView;
 
 use crate::area::kind;
 use crate::ee::{self, F};
-use crate::town::scroll_statics::{DUNGEON_PULSE, WORLD_PULSE};
 use sprite::Out;
 
 /// `mapLayer`'s priority (`ccLayer::Init(50, 0)`).
@@ -37,7 +36,7 @@ pub const OPERATION: i32 = 13;
 
 /// `WORLD_MAN.townMapMode`, `fieldMapMode`, `dungeonMapMode` (+0x128 ..
 /// +0x130).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapModes {
     pub town: i32,
     pub field: i32,
@@ -151,7 +150,7 @@ pub fn colour(i: usize, a: u8) -> [u8; 4] {
 /// What a runtime keeps of the map between frames: `WORLD_MAN`'s modes and
 /// `mapAlpha`, and the frame last drawn (while every task sleeps the layers
 /// keep it).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MapState {
     pub modes: MapModes,
     /// `WORLD_MAN.mapAlpha` (+0x148), as the field UI last set it.
@@ -188,7 +187,7 @@ pub(crate) fn town_minimap(map: &mut town::TownMap, f: &mut crate::area::MapFram
     let st = &mut *f.st;
     if f.awake {
         let input = town::Input { mode: st.modes.town, alpha: st.alpha, pos: f.pos, dirc: f.dirc, race: f.ents.racers };
-        st.last = map.draw(&input, &mut f.statics[map.def.pulse], f.signs);
+        st.last = map.draw(&input, &mut f.statics.pulses.towns[map.def.pulse], f.signs);
     }
     let place = |spr: u8| map.place(spr).cloned();
     render(&st.last, &place, &|_| None, None, f.ctx);
@@ -241,7 +240,7 @@ fn shrink_toward(c: &mut piney_draw::Cmd, k: f32, at: [f32; 2]) {
 /// field's magic portals (their `alpha` is the map's to fade, and goes
 /// back into the portals) and `ccCheckFountain()`; a dungeon's portals and
 /// gimmicks, and whether an event holds the map (`eventMng` +0x78c).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Entries {
     pub circles: Vec<field::Circle>,
     pub fountain: bool,
@@ -305,7 +304,7 @@ pub(crate) fn field_minimap(fa: &mut crate::field::area::FieldArea, f: &mut crat
             fountain: f.ents.fountain,
             circles: &mut f.ents.circles,
         };
-        st.last = map.draw(&mut inp, &mut f.statics[WORLD_PULSE]);
+        st.last = map.draw(&mut inp, &mut f.statics.pulses.world);
     }
     map.render(&st.last, f.fonts, f.ctx);
     false
@@ -335,7 +334,7 @@ pub(crate) fn dungeon_minimap(d: &mut crate::dungeon::DungeonArea, f: &mut crate
             circles: &f.ents.dungeon_circles,
             gims: &f.ents.gims,
         };
-        let drawn = map.draw(d.level, &inp, &mut f.statics[DUNGEON_PULSE]);
+        let drawn = map.draw(d.level, &inp, &mut f.statics.pulses.dungeon);
         status = drawn.map_status;
         st.last = drawn.outs;
     }
@@ -356,7 +355,7 @@ mod tests {
         use crate::area::AreaMap as _;
         let Some(archive) = crate::town::tests::archive() else { return };
         let volume = piney_data::volume::Volume::Inf;
-        let scene = crate::area::Scene::init();
+        let scene = crate::area::Scene::init(volume);
         let mut town = crate::town::Town::open(&archive, volume, 0, false).unwrap();
         town.setup_map(&archive, volume, &scene).unwrap();
         let mut draw = |k: f32| {
@@ -368,8 +367,8 @@ mod tests {
             let mut ents = Entries::default();
             let mut f = crate::area::MapFrame {
                 st: &mut st,
-                statics: &mut save.scroll_statics,
-                signs: &mut save.town_signs,
+                statics: &mut save.main.statics,
+                signs: &mut save.gcmn.town_signs,
                 scene: &scene,
                 pos: crate::START_POS,
                 dirc: [0; 4],
@@ -393,7 +392,7 @@ mod tests {
     }
 
     /// Worklog 592: Mac Anu's signs are gcmn's `RT01ICONPOS`, drawn in
-    /// `SaveState::town_signs`. A second visit draws on from them: the four
+    /// `GcmnData::town_signs`. A second visit draws on from them: the four
     /// northern signs, placed on the first visit's north end, fade out where
     /// they stood on the south end. The file's rows (alpha 128, never
     /// placed), which a log in brings back, drop them at once.
@@ -417,13 +416,13 @@ mod tests {
             (icons, kept[0].unwrap())
         };
         let mut save = SaveState::fresh();
-        let (_, north) = visit(&mut save.town_signs, 5000.0);
+        let (_, north) = visit(&mut save.gcmn.town_signs, 5000.0);
         assert!(north.iter().all(|r| r.tmpx != -1 && r.alpha == 128), "every sign drawn: {north:?}");
-        let (fading, south) = visit(&mut save.town_signs, -5000.0);
+        let (fading, south) = visit(&mut save.gcmn.town_signs, -5000.0);
         assert_eq!(south.map(|r| r.alpha), [124, 124, 124, 124, 128, 128]);
         assert_eq!(fading, 12, "six signs' balloons and labels");
         save.load_gcmn();
-        let (fresh, south) = visit(&mut save.town_signs, -5000.0);
+        let (fresh, south) = visit(&mut save.gcmn.town_signs, -5000.0);
         assert_eq!(south.map(|r| r.alpha), [0, 0, 0, 0, 128, 128]);
         assert_eq!(fresh, 4, "only the two in view");
     }

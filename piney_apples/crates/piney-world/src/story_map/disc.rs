@@ -5,8 +5,8 @@
 //! a path of the field's animation with `WORLD_MAN::SetTransMode` on.
 //! Field 12 adds `se4_9`'s three pieces. docs/engine/evarea.md.
 
+use piney_data::keyed::Keyed;
 use std::borrow::Cow;
-use std::rc::Rc;
 
 use glam::{Mat4, Vec3};
 use piney_battle::rand::Rng as CcRand;
@@ -23,15 +23,15 @@ use crate::hit::HitModel;
 use crate::sky::cloud;
 use crate::story_map::{BASE_BLOCK, BASE_STORY_MAP, BlockDef, LightsDef, Spread, Start, StoryMapDef, layer};
 use crate::systems::clouds::{CloudsDef, Made};
-use crate::systems::scrolls::{Carry, First, MatScroll, ScrollsDef, Wrap};
+use crate::systems::scrolls::{First, Home, MatScroll, ScrollsDef, Wrap};
 use crate::systems::sky::{SkyClump, SkyDef};
 use crate::systems::statics::{ModelsDef, ObjectsDef, PassLayers, StaticObjects};
 use crate::systems::{
     BuildCx, DrawCx, Fog, Hook, Kind, MapSystem, Others, Piece, PlaceCx, Report, Request, Signal, Step, StepCx,
     SystemDef,
 };
-use crate::town::scroll_statics as statics;
 use crate::town::{FogParams, clump_models};
+use piney_desktop::ExeScroll;
 
 /// The scene file (+0x1a4) and field 12's (+0x1d4, `bodyccs`).
 pub const FILE: &str = "se1_6";
@@ -60,8 +60,8 @@ static SKY: SkyDef = SkyDef {
 static SCROLLS: ScrollsDef = ScrollsDef {
     steps: &[0x3b44_9ba6],
     wrap: Wrap::Under,
-    carry: Some(Carry::Statics(statics::DISC_BG)),
-    first: Some(First { value: ONE, flag: statics::DISC_BG_FIRST }),
+    home: Some(Home::Exe(ExeScroll::DiscBg)),
+    first: Some(First { value: ONE }),
     mats: &[MatScroll::v("MAT_se1_6clo1", 0)],
     turns: None,
 };
@@ -102,11 +102,14 @@ const BODY_ANIM: &str = "ANM_se4_7_1a";
 /// same path), the constructor's `discCnt` (+0x1c4), the frame the disc
 /// stops at for each `discCnt` (past them, the animation's end), and where
 /// it starts back in the field it left (`fieldPrev`): its run's end.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Path {
-    pub anim: &'static str,
-    pub dummy: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub anim: piney_data::keyed::Name,
+    #[serde(with = "piney_data::keyed::name")]
+    pub dummy: piney_data::keyed::Name,
     pub cnt: i32,
+    #[serde(with = "piney_data::keyed::wired")]
     pub stops: &'static [u32],
     pub back_at: Option<u32>,
 }
@@ -136,7 +139,7 @@ static NO_PATH: DiscDef = DiscDef { path: None };
 
 /// One `FLOATROCK` (0x40 bytes, areabk0.cpp): a rock rising slowly through
 /// its cell of a 10 x 10 grid, fading in and out.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FloatRock {
     /// +0x00, +0x04: its cell of `floatRockPos`.
     pub x: u32,
@@ -219,10 +222,11 @@ pub fn set_float_rock_param(
 /// `EVENTAREAB8`'s own: the disc (`anmArray[0]`) and the path it runs,
 /// `discCnt` (+0x1c4), `move` (+0x1c8, 0 once it stopped), `discPos`
 /// (+0xc90) and `discPrevPos` (+0xca0).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Disc {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static DiscDef,
-    file: Rc<SceneFile>,
+    file: Keyed<SceneFile>,
     pub cnt: i32,
     pub moving: bool,
     pub play: Option<Play>,
@@ -257,7 +261,7 @@ impl Disc {
             .dummies
             .get(&marker)
             .map_or([0, 0, 0, ONE], |d| [d.pos.x.to_bits(), d.pos.y.to_bits(), d.pos.z.to_bits(), ONE]);
-        let hit_models = HitModel::read(cx.volume, &file.ccs)?;
+        let hit_models = HitModel::read(cx.volume, &file)?;
         Ok(Disc { def, file, cnt, moving: true, play, dummy, disc_pos, disc_prev: [0; 4], hit_models })
     }
 
@@ -380,12 +384,12 @@ impl MapSystem for Disc {
 /// `EVENTAREAB8`'s own: the 40 rocks (+0x200), `floatRockPos` (MUT
 /// 0x0073eb00, the cells taken), the rocks' clumps' models by [`ROCKS`],
 /// and what the last `DrawRock`s drew.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Rocks {
     pub rocks: Vec<FloatRock>,
     pub grid: [[u8; 10]; 10],
     models: Vec<Vec<u32>>,
-    file: Rc<SceneFile>,
+    file: Keyed<SceneFile>,
     field: i32,
     drawn: Vec<(usize, F)>,
 }
@@ -412,7 +416,7 @@ impl Rocks {
         };
         for _ in 0..FLOAT_ROCKS {
             let mut r = FloatRock::default();
-            set_float_rock_param(&mut r, &mut grid, field, &mut cx.rng, cc);
+            set_float_rock_param(&mut r, &mut grid, field, &mut *cx.rng, cc);
             r.rock = cx.rng.below(ROCKS.len() as u32) as usize;
             rocks.push(r);
         }
@@ -445,9 +449,7 @@ impl Rocks {
             let (x, y) = (r.x as usize, r.y as usize);
             self.grid[x][y] = 0;
             let mut r = self.rocks[k];
-            if let Some(rng) = &mut cx.core.field_rand {
-                set_float_rock_param(&mut r, &mut self.grid, self.field, rng, cc);
-            }
+            set_float_rock_param(&mut r, &mut self.grid, self.field, cx.carried.field_rand, cc);
             self.rocks[k] = r;
         }
     }
@@ -494,9 +496,9 @@ impl MapSystem for Rocks {
 /// (+0x1f0) and `body[0..2]` (+0x1d8) at their places (the constructor's
 /// `sceVu0UnitMatrix` and `TransMatrix`), each with its hit models (on the
 /// list while its `ccClump::HitEnable` holds).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Bodies {
-    file: Rc<SceneFile>,
+    file: Keyed<SceneFile>,
     pub anm: Play,
     pub bodies: Vec<(Vec<u32>, V4)>,
     hits: Vec<Vec<HitModel>>,
@@ -504,8 +506,8 @@ pub struct Bodies {
 
 impl Bodies {
     pub fn new(_: &'static (), cx: &mut BuildCx) -> Result<Bodies> {
-        let file = Rc::new(SceneFile::read(cx.archive, BODY_FILE)?);
-        let all = HitModel::read(cx.volume, &file.ccs)?;
+        let file = SceneFile::read(cx.archive, BODY_FILE)?;
+        let all = HitModel::read(cx.volume, &file)?;
         let (mut bodies, mut hits) = (Vec::new(), Vec::new());
         for (name, at) in BODIES {
             if file.ccs.find_object(name).is_none() {
@@ -790,21 +792,18 @@ mod tests {
     /// from where the last disc field left it.
     #[test]
     fn the_discs_scroll_is_the_executables() {
-        use crate::systems::Carried;
         use crate::systems::scrolls::Scrolls;
         let Some(archive) = crate::town::tests::archive_of("mutation") else { return };
         let cams = crate::camera::CamList::default();
         let v = MapView::new(&cams, &crate::systems::NO_SCREEN);
-        let mut s = [0; piney_desktop::SCROLL_STATICS];
         let mut a = made(&archive, Volume::Mut, &DISC_9, 0, 0);
-        a.take(&Carried { statics: &s, move_tex: None, field: None });
         a.step(&v, true, None);
         let first = a.systems().get::<Scrolls>().unwrap().v[0];
         assert_eq!(first, ee::sub(ONE, 0x3b44_9ba6));
-        a.put(&mut s, &mut [[0; 2]; piney_desktop::MOVE_TEX_ROWS]);
-        assert_eq!((s[statics::DISC_BG], s[statics::DISC_BG_FIRST]), (first, 1));
+        let s = a.state.main.statics;
+        assert_eq!((s.disc_bg, s.disc_bg_used), (first, true));
         let mut b = made(&archive, Volume::Mut, &DISC_10, 0, 0);
-        b.take(&Carried { statics: &s, move_tex: None, field: None });
+        b.state.main.statics = s;
         b.step(&v, true, None);
         assert_eq!(b.systems().get::<Scrolls>().unwrap().v[0], ee::sub(first, 0x3b44_9ba6));
     }

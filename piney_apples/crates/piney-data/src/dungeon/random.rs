@@ -14,7 +14,7 @@ use super::{
 /// The area generator's RNG, `fieldrand` (`INF SLUS_202.67:0x0019c460`):
 /// `seed = (seed * 109 + 1021) mod 0xfffffffe` in 32-bit arithmetic,
 /// returning `seed % n`; `count` is the game's `randcnt`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rng {
     pub seed: u32,
     pub count: u32,
@@ -272,6 +272,7 @@ pub fn random_floors(dtype: u8, level_max: u32, word_a: u32) -> u32 {
     }
 }
 
+#[derive(Clone)]
 struct Gen<'a, D: DummySource> {
     tables: &'a Tables,
     p: Params,
@@ -693,6 +694,10 @@ mod tests {
 
     #[test]
     fn fixed_seeds() {
+        if !crate::volume::Volume::ALL.into_iter().all(crate::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         let (rng, levels, statue, shape) = run(params(12345, 1, 3, 7));
         assert_eq!((rng.seed, rng.count, levels), (1_317_830_364, 1999, 3));
         assert_eq!(statue, Some((2, 7)));
@@ -706,6 +711,10 @@ mod tests {
 
     #[test]
     fn word_131_and_restarts() {
+        if !crate::volume::Volume::ALL.into_iter().all(crate::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         let (rng, levels, statue, shape) = run(Params { word_a: FOUR_FLOORS_WORD, ..params(0x0123_4567, 1, 2, 5) });
         assert_eq!((rng.seed, rng.count, levels), (3_887_392_981, 1954, 4));
         assert_eq!(statue, Some((3, 3)));
@@ -730,6 +739,10 @@ mod tests {
 
     #[test]
     fn bad_type() {
+        if !crate::volume::Volume::ALL.into_iter().all(crate::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         assert_eq!(generate(inf(), &params(1, 10, 2, 5), &|_: &str| [0; 8]).unwrap_err(), GenerateError::Type(10));
     }
 }

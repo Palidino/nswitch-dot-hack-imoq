@@ -9,7 +9,9 @@
 
 use crate::{Error, Result};
 
+mod fields;
 mod init;
+pub use fields::{BAG_SLOTS, Held, KEY_ITEMS, NAME_FIELD, STORAGE_SLOTS, Stock, WORD_BITS};
 pub use init::{ASSIGN_PAD_DEFAULT, InitText, MAX_WAVE_NUM, ORIGINAL_WALL_1, SoundLevels};
 
 /// `sizeof(ccSaveData)`: the constructor's clear loop bound, and Infection's
@@ -229,6 +231,8 @@ pub mod offset {
     pub const HY_ITEM: usize = 0x685d;
     /// `drainCount` then five more shorts to `circleCompleteDungeonCount`.
     pub const DRAIN_COUNT: usize = 0x685e;
+    /// `drainEvolution`: the bracelet's stage (0-11).
+    pub const DRAIN_EVOLUTION: usize = 0x6860;
     pub const PC_TRADE_COUNT: usize = 0x686a;
     pub const ENEMY_KILL_COUNT: usize = 0x68b7;
     /// `short enemyKillArea[313][4]`.
@@ -262,6 +266,24 @@ pub const DT_LIST_WORDS: usize = 3;
 /// after it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SaveData(Box<[u8; FULL]>);
+
+/// Written as the card holds it: the [`FULL`] bytes.
+impl serde::Serialize for SaveData {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_bytes(&self.0[..])
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SaveData {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let bytes: Vec<u8> = serde::Deserialize::deserialize(d)?;
+        let bytes: Box<[u8; FULL]> = bytes
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|b: Box<[u8]>| serde::de::Error::invalid_length(b.len(), &"a save's bytes"))?;
+        Ok(SaveData(bytes))
+    }
+}
 
 impl std::fmt::Debug for SaveData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

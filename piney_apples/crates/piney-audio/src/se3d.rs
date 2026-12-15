@@ -32,7 +32,7 @@ const HALF_TURN: F = 0x4700_0000;
 /// What `calcVel` and `calcPan` read of the active camera
 /// (`activeCamPtr`, 0x0037896c, a `CAMERA`). The field's is
 /// `piney_world::camera::Camera::active()`: its `pos`, `view` and `kind`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Listener {
     /// `CAMERA.pos` (+0x00): the eye. x, y and z are read.
     pub pos: V4,
@@ -44,7 +44,7 @@ pub struct Listener {
 
 /// An `SE_NT` row of setbl.cpp (gcmn.prg): `code` the `seData` row, -1 for
 /// none; `note` the note to play it at, 0 for the row's own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SeNt {
     pub code: i32,
     pub note: i8,
@@ -55,7 +55,7 @@ pub struct SeNt {
 /// The call a note's sound ends in: `ccSeOn3D(code, pos)` when `note` is
 /// `None`, `ccSeOn3DNote(code, pos, note)` otherwise; `pos` the
 /// character's (`ccChar.pos`, +0x40).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NoteSe {
     pub code: usize,
     pub note: Option<i8>,
@@ -462,6 +462,10 @@ mod tests {
 
     #[test]
     fn notes_pick_rows() {
+        if !piney_data::store::has_tables(Volume::Inf) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         // Kite on a ground with no row: 202 at 67; on 0x008080f0, row 50 at 60.
         assert_eq!(spc_note(Volume::Inf, 0, 0, 0), Some(NoteSe { code: 202, note: Some(67) }));
         assert_eq!(spc_note(Volume::Inf, 0, 0, 0x0080_80f0), Some(NoteSe { code: 50, note: Some(60) }));
@@ -495,6 +499,10 @@ mod tests {
 
     #[test]
     fn later_volumes_step_silently_on_a_ground_with_no_row() {
+        if !Volume::ALL.into_iter().all(piney_data::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         assert_eq!(spc_note(Volume::Inf, 0, 0, 0), Some(NoteSe { code: 202, note: Some(67) }));
         assert_eq!(spc_note(Volume::Mut, 0, 0, 0), None);
         assert_eq!(pc_note(Volume::Out, 0, 1, 0), None);
@@ -506,6 +514,10 @@ mod tests {
 
     #[test]
     fn notes_are_the_volumes_own() {
+        if !Volume::ALL.into_iter().all(piney_data::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         // Kite's row 11: 106 on Infection, 105 on Outbreak.
         assert_eq!(spc_note(Volume::Inf, 11, 0, 0), Some(NoteSe { code: 106, note: None }));
         assert_eq!(spc_note(Volume::Out, 11, 0, 0), Some(NoteSe { code: 105, note: None }));

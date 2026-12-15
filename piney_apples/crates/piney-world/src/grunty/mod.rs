@@ -9,7 +9,6 @@
 
 pub mod race;
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::Mat4;
@@ -194,7 +193,7 @@ const K004: F = 0x3d23_d70a; // 0.04
 const K005: F = 0x3d4c_cccd; // 0.05
 
 /// `GROWTH_PARAM`: a town's Grunty record.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Growth {
     /// 0-3 young, 4 grown.
     pub level: i16,
@@ -254,8 +253,8 @@ pub fn set_chibi_guso(save: &mut SaveData, town: i32) -> Vec<i32> {
         return out;
     }
     let mut g = Growth::read(save, town);
-    for s in 0..3 {
-        if g.ty[s] == 0 {
+    for (s, &t) in g.ty.iter().enumerate().take(3) {
+        if t == 0 {
             continue;
         }
         if let Some(row) = piney_data::world::grown_grunty(s, town) {
@@ -282,7 +281,7 @@ pub fn set_chibi_guso(save: &mut SaveData, town: i32) -> Vec<i32> {
 }
 
 /// Which table and body an anm plays from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnmTbl {
     /// `pgAnmPtr[level]`: the `cdga` table (levels 0, 1) or `cdgb` (2, 3).
     Young(i16),
@@ -303,7 +302,7 @@ impl AnmTbl {
 }
 
 /// What a Grunty's frame asks of the rest of the game, in order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GruntyEvent {
     /// `ccSeSetParamInu(param, pgPtr)`: a note's step or cry at `pos` (the
     /// last Grunty made; `inuCheckNote` reads `pgPtr`), on ground
@@ -361,7 +360,7 @@ pub enum GruntyEvent {
 }
 
 /// One Grunty.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Grunty {
     /// Its core ([`Core`]): the base `npcTbl[inuID]` (`SetBaseParam` as it
     /// grows; the entry's `entParam.id` stays the row it was made from),
@@ -372,16 +371,17 @@ pub struct Grunty {
     pub core: Core,
     /// `ccscB`/`anmB`: cdogbodb; `ccscC`/`anmC`: the grown kind's, from
     /// `adultSetup`.
-    pub body_b: Rc<Body>,
+    pub body_b: piney_data::keyed::Shared<Body>,
     pub play_b: Option<Play>,
     /// anmB's +0x88, the alpha it draws at (1 from `ccCoord::ccCoord`;
     /// the growing's cross-fade writes it).
     pub alpha_b: F,
-    pub body_c: Option<Rc<Body>>,
+    pub body_c: Option<piney_data::keyed::Shared<Body>>,
     pub play_c: Option<Play>,
     /// The main anm's play when it has one (`ch.play` otherwise holds its
     /// first animation).
     pub has_a: bool,
+    #[serde(with = "piney_data::keyed::archive_opt")]
     archive: Option<Arc<Archive>>,
     /// +0x94 which `affectFunc`.
     pub affect_fn: AffectFn,
@@ -447,7 +447,8 @@ pub struct Grunty {
     pub home: (V4, V4),
     /// A grown one's dummy (`DMY_cdog0` .. 2): from Mutation on +0x2c4
     /// points at its name.
-    pub home_dummy: Option<&'static str>,
+    #[serde(with = "piney_data::keyed::name_opt")]
+    pub home_dummy: Option<piney_data::keyed::Name>,
     /// Mutation's or a later volume's.
     pub later: bool,
     /// Its number on the port's character list.
@@ -468,14 +469,14 @@ pub struct Grunty {
     /// of 256 of it, before drawing it.)
     pub drawn: Vec<(u8, F, bool)>,
     /// Tables read from the executable.
-    tables: Rc<Tables>,
+    tables: piney_data::keyed::Keyed<Tables>,
 }
 
 /// The tables the Grunties read at run time, the volume's
 /// (`tables::world`): `camPosDef`, `camViewDef`, `inuPos`, `playerPos` by
 /// `discNum` (town - 1), the fixed camera, the Grunty's place and Kite's
 /// while it eats; `pgChatTbl` ("I wanna eat ... oink!").
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Tables {
     pub cam_pos: [V4; 4],
     pub cam_view: [V4; 4],
@@ -484,6 +485,16 @@ pub struct Tables {
     pub chat: Vec<Vec<u8>>,
     /// The rows 145-157.
     pub rows: Vec<NpcRow>,
+}
+
+/// Disc data: the volume's, built again from it on a load.
+impl piney_data::keyed::Disc for Tables {
+    type Key = piney_data::volume::Volume;
+
+    fn build(v: &piney_data::volume::Volume, from: &piney_data::keyed::Source<'_>) -> piney_data::Result<Tables> {
+        let _ = from;
+        Tables::of(*v)
+    }
 }
 
 impl Tables {
@@ -517,33 +528,37 @@ pub(crate) fn dummy(file: &SceneFile, name: &str) -> Option<(V4, V4)> {
 }
 
 /// The files the Grunties need, loaded once for a town.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Bodies {
-    pub a: Option<Rc<Body>>,
-    pub b: Rc<Body>,
+    pub a: Option<piney_data::keyed::Shared<Body>>,
+    pub b: piney_data::keyed::Shared<Body>,
     /// The grown kinds' by kind.
-    pub adults: [Option<Rc<Body>>; 9],
+    pub adults: [Option<piney_data::keyed::Shared<Body>>; 9],
 }
 
 impl Bodies {
     pub fn load(archive: &Arc<Archive>) -> Result<Bodies> {
-        Ok(Bodies { a: None, b: Rc::new(Body::read(archive, CCS_B, TRALL)?), adults: Default::default() })
+        Ok(Bodies {
+            a: None,
+            b: piney_data::keyed::Shared::new(Body::read(archive, CCS_B, TRALL)?),
+            adults: Default::default(),
+        })
     }
 
     /// The body of `stem`, loaded and kept.
-    fn stem(&mut self, archive: &Arc<Archive>, stem: &str) -> Result<Rc<Body>> {
+    fn stem(&mut self, archive: &Arc<Archive>, stem: &str) -> Result<piney_data::keyed::Shared<Body>> {
         if stem == CCS_B {
             return Ok(self.b.clone());
         }
         if stem == "cdogboda" {
             if self.a.is_none() {
-                self.a = Some(Rc::new(Body::read(archive, stem, TRALL)?));
+                self.a = Some(piney_data::keyed::Shared::new(Body::read(archive, stem, TRALL)?));
             }
             return Ok(self.a.clone().expect("loaded"));
         }
         let k = CCS_ADULT.iter().position(|&s| s == stem).unwrap_or(0);
         if self.adults[k].is_none() {
-            self.adults[k] = Some(Rc::new(Body::read(archive, CCS_ADULT[k], TRALL)?));
+            self.adults[k] = Some(piney_data::keyed::Shared::new(Body::read(archive, CCS_ADULT[k], TRALL)?));
         }
         Ok(self.adults[k].clone().expect("loaded"))
     }
@@ -555,7 +570,7 @@ impl Bodies {
 #[allow(clippy::too_many_arguments)]
 pub fn set_dog(
     archive: &Arc<Archive>,
-    tables: &Rc<Tables>,
+    tables: &piney_data::keyed::Keyed<Tables>,
     bodies: &mut Bodies,
     town_file: &SceneFile,
     hits: &mut hit::Hits,
@@ -601,14 +616,14 @@ impl Grunty {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         archive: &Arc<Archive>,
-        tables: &Rc<Tables>,
+        tables: &piney_data::keyed::Keyed<Tables>,
         bodies: &Bodies,
         town_file: &SceneFile,
         hits: &mut hit::Hits,
         save: &SaveData,
         town: i32,
         row: &NpcRow,
-        body: &Rc<Body>,
+        body: &piney_data::keyed::Shared<Body>,
         pos: V4,
         rot: V4,
         num: u32,
@@ -1679,7 +1694,11 @@ impl Grunty {
             }
         }
         let local = self.local_id.clamp(0, 8) as usize;
-        self.body_c = self.archive.as_ref().and_then(|a| Body::read(a, CCS_ADULT[local], TRALL).ok()).map(Rc::new);
+        self.body_c = self
+            .archive
+            .as_ref()
+            .and_then(|a| Body::read(a, CCS_ADULT[local], TRALL).ok())
+            .map(piney_data::keyed::Shared::new);
         self.anm_tbl = AnmTbl::Adult(local);
         self.play_c = match (&self.body_c, self.anm_tbl.name(0)) {
             (Some(b), Some(n)) => b.play(&n),
@@ -2063,7 +2082,7 @@ impl Grunty {
 
 /// A note an anm handed on (event, param), with where the Grunty stood
 /// and its ground then.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NoteAt {
     pub event: u32,
     pub param: u32,
@@ -2110,7 +2129,7 @@ pub fn rand_f(mt: &mut Genrand, x: F, clamp: F) -> F {
 }
 
 /// Which affect function a Grunty has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AffectFn {
     /// `dogAction`: a young one.
     Young,

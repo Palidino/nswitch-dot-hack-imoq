@@ -25,7 +25,7 @@ fn logged_in(event: i32, last: usize, status: i16, town: u8) -> Option<Session> 
         start.state.save.update_flags(event, |f| f | ((1u64 << (last + 1)) - 1));
         start.play_ops(event, last, &[Op::StatusSet { index: 0, num: status }]);
         start.state.save.set_u8(offset::LAST_TOWN, town);
-        let scene = piney_world::area::Scene::log_in(&mut start.state.save);
+        let scene = piney_world::area::Scene::first_log_in(start.vm.library().volume, &mut start.state.save);
         let spcs = Some(crate::start::party_of(&[BLACK_ROSE]));
         start.at = Resume::World(Box::new(InWorld { scene, world_man: None, spcs }));
     })?;
@@ -63,8 +63,9 @@ fn carmina_gadelica_is_empty_after_innis() {
     if !w.in_town() {
         unreachable!()
     }
-    // The registry's 2 (Kite, BlackRose) are added at the draw.
-    assert_eq!(w.vm().map(|vm| vm.mng.regist_npc_num), Some(17), "16 and the Administrator");
+    // ccRegisterEventMng adds the registry's 2 (Kite, BlackRose) into
+    // eventMng.registNpcNum (INF main 0x001b6fe8) before the draw.
+    assert_eq!(w.vm().map(|vm| vm.mng.regist_npc_num), Some(19), "16, the Administrator, Kite and BlackRose");
     assert!(town_cast(w.world()).npcs().merchants().any(|m| m.core.code() == 29), "the Administrator");
     assert_eq!(pc_rows(&s), Vec::<usize>::new(), "PCs in Carmina Gadelica after the shutdown");
 }
@@ -86,7 +87,7 @@ fn mac_anu_walks_after_the_shutdown() {
     if !w.in_town() {
         unreachable!()
     }
-    assert_eq!(w.vm().map(|vm| vm.mng.regist_npc_num), Some(0));
+    assert_eq!(w.vm().map(|vm| vm.mng.regist_npc_num), Some(2), "Kite and BlackRose");
     assert_eq!(pc_rows(&s).len(), 14, "Mac Anu's walkers: {:?}", pc_rows(&s));
 }
 

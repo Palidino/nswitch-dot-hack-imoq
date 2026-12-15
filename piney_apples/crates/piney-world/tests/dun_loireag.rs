@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
-use piney_data::ccs::Ccs;
 use piney_data::iso::Iso;
 use piney_data::save::offset;
 use piney_draw::Cmd;
@@ -51,8 +50,9 @@ fn step(world: &mut World, pad: &mut Pad, raw: Raw) -> piney_draw::Frame {
 fn dun_loireag_collision_mesh() {
     let Some((_, archive)) = disc() else { return };
     for stem in ["town02", "town02d"] {
-        let c = Ccs::parse(archive.inflate_named(stem).unwrap()).unwrap();
-        let models = HitModel::read(piney_data::volume::Volume::Inf, &c).unwrap();
+        let f = piney_desktop::assets::SceneFile::read(&archive, stem).unwrap();
+        let c = &f.ccs;
+        let models = HitModel::read(piney_data::volume::Volume::Inf, &f).unwrap();
         assert_eq!(models.len(), 1, "{stem}");
         assert_eq!(c.object_name(models[0].object), Some("HIT_sr2town1hit"));
         let polys = &models[0].polys;
@@ -152,12 +152,16 @@ fn dun_loireag_markers() {
 }
 
 /// Counts the `ccEff` sprites the town's draw hands its effects.
+#[derive(Clone)]
 struct SpriteCount(std::rc::Rc<std::cell::Cell<usize>>);
 
 impl piney_world::combat::FxTasks for SpriteCount {}
 
 impl piney_world::world::FieldFx for SpriteCount {
     fn tasks(&mut self) -> &mut dyn piney_world::combat::FxTasks {
+        self
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
         self
     }
     fn sprites(

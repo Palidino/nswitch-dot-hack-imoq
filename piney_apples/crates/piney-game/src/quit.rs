@@ -26,6 +26,7 @@ use piney_draw::{
 };
 use piney_input::{Buttons, Pad, Raw};
 
+#[derive(Clone)]
 pub struct QuitPrompt {
     menu: DtMenu,
     save: SaveState,
@@ -82,7 +83,7 @@ impl QuitPrompt {
                 height: h,
                 format: UploadFormat::Psmct32,
                 pixels: rgba,
-                clut: Vec::new(),
+                clut: None,
             });
             let state = DrawState {
                 blend: None,

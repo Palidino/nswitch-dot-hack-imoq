@@ -19,7 +19,6 @@ use piney_world::ee::ONE;
 use piney_world::field::area::FieldArea;
 use piney_world::map::sprite::{Out, Place, corners};
 use piney_world::map::{self, dungeon, field, town};
-use piney_world::town::scroll_statics::{DUNGEON_PULSE, WORLD_PULSE};
 
 fn hex(s: &str) -> u32 {
     u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap()
@@ -89,9 +88,10 @@ fn main() {
     let mut tmap: Option<town::TownMap> = None;
     let mut fmap: Option<field::FieldMap> = None;
     let mut darea: Option<DungeonArea> = None;
+    let mut drng = piney_data::dungeon::Rng::POWER_ON;
     // The executable's statics, the maps' pulses among them: from the
     // probe's start, never reset, as the game's from power-on.
-    let mut statics = [0; piney_desktop::SCROLL_STATICS];
+    let mut statics = piney_desktop::ExeStatics::default();
     // gcmn's sign tables: from the probe's start, as the game's from a
     // load of GCMN.PRG; a town opened again draws on from them.
     let mut signs: piney_desktop::TownSigns = [None; piney_desktop::SIGN_TABLES];
@@ -127,7 +127,7 @@ fn main() {
                     dirc: [0, 0, n(6), 0],
                     race,
                 };
-                let o = t.draw(&inp, &mut statics[t.def.pulse], &mut signs);
+                let o = t.draw(&inp, &mut statics.pulses.towns[t.def.pulse], &mut signs);
                 let t = tmap.as_ref().unwrap();
                 println!("{{\"outs\": {}, \"icons\": {}}}", outs(&o, &|s| t.place(s).cloned()), icons(t, &signs));
             }
@@ -142,7 +142,7 @@ fn main() {
                     protect: false,
                     skip_init: false,
                 };
-                let a = FieldArea::new(&archive, params).unwrap();
+                let a = FieldArea::new(&archive, params, &mut drng).unwrap();
                 let m = field::FieldMap::new(&archive, volume, &a.field, &a.core.file).unwrap();
                 let two = list(
                     m.fobj2.iter().map(|o| list([o.kind, o.idx as u32, o.mx as u32, o.my as u32, o.wp[0], o.wp[1]])),
@@ -188,7 +188,7 @@ fn main() {
                     fountain: n(8) != 0,
                     circles: &mut circles,
                 };
-                let o = m.draw(&mut inp, &mut statics[WORLD_PULSE]);
+                let o = m.draw(&mut inp, &mut statics.pulses.world);
                 let m = fmap.as_ref().unwrap();
                 println!(
                     "{{\"outs\": {}, \"circles\": {}}}",
@@ -215,7 +215,7 @@ fn main() {
                     words: [0; 3],
                     ..WorldMan::default()
                 };
-                let mut scene = Scene::init();
+                let mut scene = Scene::init(volume);
                 scene.area = 2;
                 scene.field = d(9) as i32;
                 scene.dungeon = d(10) as i32;
@@ -223,7 +223,8 @@ fn main() {
                 scene.block = 0;
                 scene.server = d(11) as i32;
                 let mut a =
-                    DungeonArea::new_banned(&archive, volume, &wm, &scene, piney_world::dungeon::NO_BANS).unwrap();
+                    DungeonArea::new_banned(&archive, volume, &wm, &scene, piney_world::dungeon::NO_BANS, &mut drng)
+                        .unwrap();
                 let edit = if a.event != 0 { a.tables.edit(a.event, scene.dungeon) } else { None };
                 let floors = dungeon::floors_of(&a, edit);
                 let file = a.rooms.file.clone();
@@ -249,7 +250,7 @@ fn main() {
             "droom" => {
                 let a = darea.as_mut().unwrap();
                 let (f, i) = (n(1) as usize, n(2) as usize);
-                a.set_room(f, i);
+                a.set_room(f, i, &mut drng);
                 let mut m = a.map.take().unwrap();
                 let new = m.make_mini_map(&mut a.core.hits, f, i);
                 if new {
@@ -294,7 +295,7 @@ fn main() {
                     circles: &circles,
                     gims: &gims,
                 };
-                let d = m.draw(f, &inp, &mut statics[DUNGEON_PULSE]);
+                let d = m.draw(f, &inp, &mut statics.pulses.dungeon);
                 let m = a.map.as_ref().unwrap();
                 let sum: u64 = m.pixels.iter().enumerate().map(|(i, &p)| (i as u64 + 1) * u64::from(p)).sum();
                 println!(
@@ -320,11 +321,11 @@ fn main() {
                 let a = darea.as_mut().unwrap();
                 a.level = n(1) as usize;
                 // No foes here: every room clear.
-                let done = dungeon::show_map_step(a, [n(2), n(3), 0, ONE], &|_, _| true);
+                let done = dungeon::show_map_step(a, [n(2), n(3), 0, ONE], &|_, _| true, &mut drng);
                 println!("[{}, {}]", u8::from(done), list(a.room_at.map_or([-1, -1], |(f, i)| [f as i32, i as i32])));
             }
             "dset" => {
-                darea.as_mut().unwrap().set_room(n(1) as usize, n(2) as usize);
+                darea.as_mut().unwrap().set_room(n(1) as usize, n(2) as usize, &mut drng);
                 println!("null");
             }
             "dsquares" => {

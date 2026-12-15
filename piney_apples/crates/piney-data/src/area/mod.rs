@@ -403,7 +403,7 @@ impl AreaCode {
 
 /// A call of `ccGame::ChangeArea(area, n)` or `ccGame::ChangeScene(area,
 /// town, field, dungeon, floor, block)`, for whoever holds the scene.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Go {
     ChangeArea(i32, i32),
     ChangeScene([i32; 6]),
@@ -578,14 +578,16 @@ impl AreaCode {
 /// 0x001b17a8).
 const INIT_WORDS: [u32; 3] = [29, 28, 28];
 
-/// `fieldrand` as `WORLD_MAN::Init` (MUT main 0x001b1720, in
-/// `ccSetupNewGame`) leaves it: `seed` = `ccSys.count` (`count`), then
-/// draws for a random first-group triple (`c`, `b`, `a`) and its
-/// `SimGenerateCode`, again (`seed` + 1 first) while the words make a story
-/// area on `server`, or while the field is a lake (type 4); `randcnt` 0.
-pub fn world_man_init(t: &AreaTables, count: u32, server: i32, flag71: bool) -> dungeon::Rng {
+/// `WORLD_MAN::Init` (INF main 0x0019ccb0, MUT 0x001b1720, in
+/// `ccSetupNewGame`): `seed` = `ccSys.count` (`count`), then draws for a
+/// random first-group triple (`c`, `b`, `a`) and its `SimGenerateCode`,
+/// again (`seed` + 1 first) while the words make a story area on `server`,
+/// or while the field is a lake (type 4). The area it settles on, and
+/// `fieldrand` after it (`randcnt` 0); None when the tables lack a word.
+pub fn world_man_init(t: &AreaTables, count: u32, server: i32, flag71: bool) -> (Option<AreaCode>, dungeon::Rng) {
     let group = |slot: Slot, k: u32| t.words.iter().filter(|w| w.slot == slot && w.group == 1).nth(k as usize);
     let mut rng = dungeon::Rng::new(count);
+    let mut made = None;
     // Bounded: the game loops until a triple is right; every volume's
     // tables find one within a few tries.
     for _ in 0..10_000 {
@@ -595,15 +597,17 @@ pub fn world_man_init(t: &AreaTables, count: u32, server: i32, flag71: bool) -> 
         let (Some(wa), Some(wb), Some(wc)) = (group(0, a), group(1, b), group(2, c)) else { break };
         let Some(code) = sim_generate_code(t, wa.id, wb.id, wc.id, server, flag71) else { break };
         rng.seed = code.seed;
-        if code.event != 0 {
+        let (event, lake) = (code.event != 0, code.attrs.field_type == 4);
+        made = Some(code);
+        if event {
             rng.seed = rng.seed.wrapping_add(1);
             continue;
         }
-        if code.attrs.field_type != 4 {
+        if !lake {
             break;
         }
     }
-    dungeon::Rng { seed: rng.seed, count: 0 }
+    (made, dungeon::Rng { seed: rng.seed, count: 0 })
 }
 
 /// What the event instruction 118 `area n` (`ccEvAreaCodeAdd`, in
@@ -661,8 +665,9 @@ mod tests {
     use crate::iso::Iso;
     use std::path::PathBuf;
 
+    /// Infection's tables; none without the four volumes' tables (CI).
     fn tables() -> Option<AreaTables> {
-        Some(AreaTables::of(Volume::Inf).clone())
+        Volume::ALL.into_iter().all(crate::store::has_tables).then(|| AreaTables::of(Volume::Inf).clone())
     }
 
     /// Infection's addresses, for the check against the executable.
@@ -741,6 +746,10 @@ mod tests {
     /// areas 71 and 47 have substitutes.
     #[test]
     fn the_four_volumes() {
+        if !Volume::ALL.into_iter().all(crate::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         for v in Volume::ALL {
             let t = AreaTables::of(v);
             assert_eq!(t.volume, v.number());
@@ -758,6 +767,10 @@ mod tests {
     /// from volume 3 on.
     #[test]
     fn mutation_lookups() {
+        if !Volume::ALL.into_iter().all(crate::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         assert_eq!(AreaTables::of(Volume::Inf).search(), 126);
         let t = AreaTables::of(Volume::Mut);
         assert_eq!(t.search(), 127);
@@ -775,6 +788,10 @@ mod tests {
     /// on every volume, so `GO(1)` reaches its switch for them.
     #[test]
     fn numbered_story_maps_have_model_1() {
+        if !Volume::ALL.into_iter().all(crate::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         for v in Volume::ALL {
             let t = AreaTables::of(v);
             let models: Vec<i32> = (1..=13).map(|n| t.event_area_info(n, false).map_or(-1, |e| e.model)).collect();
@@ -787,15 +804,22 @@ mod tests {
     /// story area nor a lake.
     #[test]
     fn world_man_init_picks_a_plain_field() {
+        if !Volume::ALL.into_iter().all(crate::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         for v in Volume::ALL {
             let t = AreaTables::of(v);
             let rows: Vec<usize> =
                 (0..3).map(|slot| t.words.iter().filter(|w| w.slot == slot && w.group == 1).count()).collect();
             assert_eq!(rows, INIT_WORDS.map(|n| n as usize), "{v:?}");
             for count in [0, 1, 777, 123_456] {
-                let r = world_man_init(t, count, 0, false);
+                let (code, r) = world_man_init(t, count, 0, false);
                 assert_eq!(r.count, 0);
                 assert_ne!(r.seed, count, "{v:?}: the seed moved on");
+                let code = code.expect("an area");
+                assert_eq!((code.event, code.seed), (0, r.seed), "{v:?}");
+                assert_ne!(code.attrs.field_type, 4, "{v:?}");
             }
         }
     }

@@ -22,6 +22,7 @@ const STATUS_TOPPAGE: i32 = 3;
 /// Frames an event pass may take before the setup goes on anyway.
 const SETUP_FRAMES: u32 = 600;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TopPageMode {
     /// None when the setup's scripts asked for another mode instead.
     page: Option<Box<TopPage>>,
@@ -84,6 +85,15 @@ impl TopPageMode {
         match (&self.page, &self.save) {
             (Some(p), _) => Some(&p.state().save),
             (None, Some(s)) => Some(&s.save),
+            (None, None) => None,
+        }
+    }
+
+    /// Not the game's: the rules' book beside the save.
+    pub fn rules_mut(&mut self) -> Option<&mut piney_rules::Book> {
+        match (&mut self.page, &mut self.save) {
+            (Some(p), _) => Some(&mut p.state_mut().rules),
+            (None, Some(s)) => Some(&mut s.rules),
             (None, None) => None,
         }
     }
@@ -151,6 +161,10 @@ impl Mode for TopPageMode {
 
     fn take_pause_write(&mut self) -> Option<bool> {
         self.st.pause_write.take()
+    }
+
+    fn take_gcmn_load(&mut self) -> bool {
+        std::mem::take(&mut self.st.gcmn_loaded)
     }
 
     fn step(&mut self, pad: &Pad) -> Frame {

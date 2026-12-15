@@ -30,7 +30,7 @@ pub const DEMO_PATH: &str = "DATA/DEMO.PRG";
 /// A `charTbl` row: a party member's record at level 1, as `NewGame`
 /// copies it (the equipment, velocity, job and friendship sit at +0x48 in
 /// the row).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CharRow {
     pub name: Vec<u8>,
     pub param: SpcParam,
@@ -77,6 +77,12 @@ pub struct Tables {
     pub area_items: [Vec<Vec<i32>>; 6],
     /// The party's chat lines (`ccAI::ChatMessage*`'s tables).
     pub chat: crate::party_chat::ChatTexts,
+}
+
+impl piney_data::keyed::OfVolume for Tables {
+    fn of_volume(v: Volume) -> Tables {
+        Tables::of(v)
+    }
 }
 
 impl Tables {
@@ -272,6 +278,10 @@ mod tests {
     /// it: the base's clips, CLUT and file; the base itself as it was.
     #[test]
     fn middle_bosses_take_their_base_forms_entry() {
+        if !piney_data::store::has_tables(Volume::Inf) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         let t = Tables::of(Volume::Inf);
         let (bug, base) = (&t.enemies[115], &t.enemies[113]);
         assert_eq!(bug.param.base.ty, ty::MIDDLE_BOSS);
@@ -285,6 +295,10 @@ mod tests {
 
     #[test]
     fn every_volume_loads() {
+        if !Volume::ALL.into_iter().all(piney_data::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         for v in Volume::ALL {
             let t = Tables::of(v);
             assert_eq!(t.debuff_table_index.len(), t.chars.len());

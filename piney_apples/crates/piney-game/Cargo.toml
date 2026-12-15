@@ -17,9 +17,14 @@ path = "src/main.rs"
 required-features = ["window"]
 
 [dependencies]
+serde.workspace = true
+postcard.workspace = true
+blake3 = "1"
+zstd = { version = "0.14", optional = true }
 piney-audio = { path = "../piney-audio", default-features = false }
 piney-data.workspace = true
 piney-events.workspace = true
+piney-rules.workspace = true
 piney-demo = { path = "../piney-demo" }
 piney-desktop.workspace = true
 piney-event = { path = "../piney-event" }
@@ -45,13 +50,15 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+serde_json = "1.0.151"
 piney-build = { path = "../piney-build" }
 
 [features]
 # The desktop program: the window (winit, wgpu through piney-gs), cpal sound,
-# the pads and keyboard (piney-controls), the settings file, the console and
-# --shot/--webp. Off, the crate is the game's modes and its Session, stepped
-# by another runner (the Vita's vita-step, which draws with vitaGL).
+# the pads and keyboard (piney-controls), the settings file, the console,
+# save states, rewind, fast forward and --shot/--webp. Off, the crate is the
+# game's modes and its Session, stepped by another runner (the Vita's
+# vita-step, which draws with vitaGL).
 default = ["window"]
 window = [
     "dep:wgpu",
@@ -60,6 +67,7 @@ window = [
     "dep:webp-animation",
     "dep:piney-controls",
     "dep:piney-build",
+    "dep:zstd",
     "piney-gs/gpu",
     "piney-audio/output",
 ]

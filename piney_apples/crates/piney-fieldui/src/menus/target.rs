@@ -17,6 +17,7 @@ fn is_drain(s: i32) -> bool {
 }
 
 /// What the previous list had under its cursor.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Use {
     /// The skill (-1 none) and its row.
     skill: i32,
@@ -242,9 +243,9 @@ fn use_it(m: &mut MenuCtrl, u: &Use, x: &mut Ctx) -> Flow {
         }
         4 if is_drain(u.skill) => {
             x.req.push(Request::DrainAffect(target));
-            for k in 0..16 {
-                if m.sub_target[k] != 0 {
-                    x.req.push(Request::DrainAffect(m.sub_target[k]));
+            for &sub in &m.sub_target {
+                if sub != 0 {
+                    x.req.push(Request::DrainAffect(sub));
                 }
             }
             m.pl_attack = 0;

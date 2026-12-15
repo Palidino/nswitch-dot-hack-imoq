@@ -7,7 +7,7 @@
 //! breeder. Menu 88 starts it (piney-fieldui); the ride is the town's
 //! [`crate::town::ride`]. The steps are in docs/engine/flag-race.md.
 
-use std::rc::Rc;
+use piney_data::keyed::Keyed;
 
 use glam::Mat4;
 use piney_battle::ride::RaceRide;
@@ -56,7 +56,7 @@ pub const TEXT_FILE: &str = "xp_text";
 pub const CUP_FILE: &str = "xp_cup";
 
 /// What the race does around the town the frame it runs, in order.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RaceEvent {
     /// `ccSeOn(n)`: the countdown's.
     Se(i32),
@@ -93,6 +93,7 @@ pub trait RaceHost {
 }
 
 /// No fader: every fade done at once (tests and probes).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct NoFades;
 
 impl RaceHost for NoFades {
@@ -152,7 +153,7 @@ pub fn split(t: i16) -> [i8; 4] {
 // --- the flags -------------------------------------------------------------------
 
 /// A flag's state (`actNum`, +0x1d4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FlagState {
     /// Out: taken when Kite comes within 200.
     Out,
@@ -164,6 +165,7 @@ pub enum FlagState {
 
 /// A flag (`ccGimmick` of gimmick 45, 512 bytes; vtable 0x0038a9d0): made
 /// by 0x005fca40(n) at the town's marker `n`, kept in 0x00774a90[n].
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Flag {
     /// +0x1e0: which of the three.
     pub n: usize,
@@ -184,14 +186,14 @@ pub struct Flag {
     pub taken: bool,
     /// `CMP_trall` of `xp_flag` with its palette (`CLT_xpflag01c1`, `c2`
     /// for the second and third), `ANM_xpflnut0` on it.
-    model: Option<Rc<Model>>,
+    model: Option<piney_data::keyed::Shared<Model>>,
     play: Option<Play>,
     /// What the last frame drew: its alpha.
     drawn: Option<F>,
 }
 
 /// What a flag's frame asked for.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlagFrame {
     pub taken: bool,
 }
@@ -213,7 +215,7 @@ impl Flag {
             return Ok(None);
         };
         let Some((pos, _)) = crate::grunty::dummy(town_file, markers[n]) else { return Ok(None) };
-        let file = Rc::new(SceneFile::read(archive, FLAG_FILE)?);
+        let file = SceneFile::read(archive, FLAG_FILE)?;
         let mut model = Model::new(file, "CMP_trall")?;
         if let Some(Some(clut)) = t.flag_cluts.get(n) {
             model.change_clut("MAT_clut", clut)?;
@@ -234,7 +236,7 @@ impl Flag {
             cnt: 0,
             alpha: ONE,
             taken: false,
-            model: Some(Rc::new(model)),
+            model: Some(piney_data::keyed::Shared::new(model)),
             play,
             drawn: None,
         }))
@@ -356,7 +358,7 @@ impl Flag {
 
 /// Where the race's task stands: each a place it breathes (yields the
 /// frame) and goes on from the next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Pc {
     /// Not yet run: the object is made, then the set-up (0x005fd820).
     Start,
@@ -388,7 +390,7 @@ enum Pc {
 }
 
 /// The clips the race draws (`ccAnm`s +0x08, +0x10 .. +0x2c).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Clip {
     /// `ANM_xp_count_a` of `xp_text`: 3, 2, 1, GO.
     Count,
@@ -404,7 +406,7 @@ pub enum Clip {
 /// A clip as the race drew it: its `ccAnm` (the objects' own records:
 /// their scale, transparency, display) at the place in front of the
 /// camera (0x005ff880).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ClipDraw {
     anm: piney_desktop::anm::Anm,
     pos: V4,
@@ -414,7 +416,7 @@ struct ClipDraw {
 /// One sprite of the HUD as `MakePacket` put it: the texture (0 the
 /// timer's digits, 1-3 the flags), the cell, its place and size, its
 /// texels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HudCell {
     pub tex: usize,
     pub code: i32,
@@ -427,17 +429,18 @@ pub struct HudCell {
 }
 
 /// The race's files.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct RaceFiles {
-    text: Rc<SceneFile>,
-    cup: Rc<SceneFile>,
+    text: Keyed<SceneFile>,
+    cup: Keyed<SceneFile>,
     /// `TEX_xp_tim_1` and `TEX_xpflag02` .. `04` of `xp_text`.
     tex: [Option<WindowTexture>; 4],
 }
 
 impl RaceFiles {
     pub fn read(archive: &Archive) -> piney_data::Result<RaceFiles> {
-        let text = Rc::new(SceneFile::read(archive, TEXT_FILE)?);
-        let cup = Rc::new(SceneFile::read(archive, CUP_FILE)?);
+        let text = SceneFile::read(archive, TEXT_FILE)?;
+        let cup = SceneFile::read(archive, CUP_FILE)?;
         let tex = ["TEX_xp_tim_1", "TEX_xpflag02", "TEX_xpflag03", "TEX_xpflag04"]
             .map(|t| WindowTexture::read_named(archive, TEXT_FILE, t, None));
         Ok(RaceFiles { text, cup, tex })
@@ -456,6 +459,7 @@ impl RaceFiles {
 }
 
 /// The race object (0x005fd120) and its task's place.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Race {
     /// +0x74 the Grunty's kind (its row less 145), +0x7c `game.server`.
     pub kind: i32,
@@ -494,7 +498,7 @@ pub struct Race {
     pub done: bool,
     pub end: bool,
     pc: Pc,
-    files: Rc<RaceFiles>,
+    files: piney_data::keyed::Shared<RaceFiles>,
     /// `ccAnm`s: the countdown's (+0x08) and the chain's (+0x20), the
     /// result's (+0x10, +0x18, +0x28, +0x2c) once set.
     count_play: Option<piney_desktop::anm::Anm>,
@@ -512,7 +516,7 @@ pub struct Race {
 
 impl Race {
     /// 0x005ff820(kind)'s task, its object made on the first run.
-    pub fn new(files: Rc<RaceFiles>, kind: i32, server: i32) -> Race {
+    pub fn new(files: piney_data::keyed::Shared<RaceFiles>, kind: i32, server: i32) -> Race {
         Race {
             kind,
             server,
@@ -741,13 +745,13 @@ impl crate::town::cast::TownCast {
             return false;
         }
         let files = match RaceFiles::read(&world.archive) {
-            Ok(f) => Rc::new(f),
+            Ok(f) => piney_data::keyed::Shared::new(f),
             Err(e) => {
                 tracing::warn!("the flag race's files: {e}");
                 return false;
             }
         };
-        let server = crate::area::SERVER_OF_TOWN.get(world.scene.town as usize).copied().unwrap_or(0);
+        let server = world.carry.scene.server;
         self.race = Some(Box::new(Race::new(files, kind, server)));
         true
     }
@@ -1122,7 +1126,7 @@ impl crate::town::cast::TownCast {
             .get((r.server - 1) as usize)
             .map_or([(0, 0); 3], |rs| rs.map(|x| (x.time, x.row)));
         let row = (r.kind + ROW_KIND0) as i16;
-        r.rank = enter_time(&mut world.save.save, &ranks, r.server, r.time, row);
+        r.rank = enter_time(&mut world.carry.state.save, &ranks, r.server, r.time, row);
         match r.rank {
             1..=3 => {
                 let k = r.rank as usize;

@@ -14,12 +14,13 @@ use piney_draw::TexRef;
 use piney_input::{Buttons, Pad};
 
 use crate::assets::Assets;
-use crate::content::{self, HtmlData};
+use crate::content::{self, HtmlData, Rows};
 use crate::layers::KANJI_LAYER;
 use crate::mail::{MailCtx, cursor_alpha, cursor_texture, frame};
 use crate::save::SaveState;
 use crate::sprite::Sprite;
 use crate::{Request, Se};
+use piney_data::keyed::Keyed;
 
 /// `Numremit`: rows the list shows.
 pub const ROWS: i32 = 12;
@@ -61,7 +62,7 @@ pub mod cell {
 }
 
 /// The pad as News tests it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Keys {
     direct: u32,
     push: u32,
@@ -85,19 +86,21 @@ impl Keys {
 }
 
 /// A page's texture, found when its file loads.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Page {
     tex: TexRef,
     tex_h: i32,
 }
 
 /// `Web_control`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct News {
+    #[serde(with = "piney_data::keyed::archive")]
     archive: Arc<Archive>,
     curs: (TexRef, i32),
     /// `HtmlTbl` in RAM: its `flg` is 0 in the file, 3 once `AddHtmlList`
     /// finds the headline read, 1 once a page closes.
-    table: Vec<HtmlData>,
+    table: Keyed<Rows<HtmlData>>,
     flags: Vec<i32>,
     /// `htmllist`: `HtmlTbl` indices, in table order.
     pub list: Vec<usize>,
@@ -135,7 +138,7 @@ impl News {
 
     /// The constructor (0x0040d320) and the table as the overlay loads it.
     pub fn new(assets: &Assets) -> piney_data::Result<Self> {
-        let table = content::news(assets.volume);
+        let table = content::rows(assets.volume, content::news);
         let flags = table.iter().map(|h| h.flg).collect();
         Ok(News {
             archive: assets.archive.clone(),
@@ -661,7 +664,10 @@ pub mod probe {
 
         /// A page `height` high open at row `hi`, as the probe's page.
         pub fn probe_page(&mut self, height: i32, hi: i32) {
-            self.table[0].height = height;
+            // The probe's own page: not the disc's row, and never saved.
+            let mut rows = (*self.table).clone();
+            rows.0[0].height = height;
+            self.table = Keyed::with(*self.table.key(), rows);
             self.html = Some(0);
             self.hi = hi;
             (self.pushflg, self.pushcnt) = (0, 0);

@@ -29,49 +29,61 @@ pub const SE_BUZZ: i32 = 20;
 /// The tutorial menus open without sound 16 (`OpenMenu` 0x00525c54).
 pub const SILENT_OPEN: [i16; 6] = [75, 78, 80, 83, 84, 85];
 
-/// The menu's `rand()` (newlib's, main 0x00133a38).
-pub enum MenuRand {
-    /// The game's one generator: [`crate::FieldUi`] loads it from
-    /// `SaveState::rand` before the task's frame and stores it back after,
-    /// so the menus draw on from where the field's other tasks left it.
-    Game(Rand),
-    /// A harness's numbers in its place; `SaveState::rand` is left alone.
-    Fixed(Box<dyn FnMut() -> i32>),
+/// A harness's numbers in place of one of the game's generators: the
+/// copies of a snapshot draw from the same ones. A state on disk holds none.
+#[derive(Clone)]
+pub struct Numbers(std::sync::Arc<std::sync::Mutex<dyn FnMut() -> i32 + Send>>);
+
+impl piney_data::keyed::Unwritten for Numbers {
+    const WHY: &'static str = "a harness's numbers stand in for a generator";
 }
 
-impl Default for MenuRand {
-    fn default() -> Self {
-        MenuRand::Game(Rand::default())
+impl serde::Serialize for Numbers {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        piney_data::keyed::unwritten::serialize(self, s)
     }
+}
+
+impl<'de> serde::Deserialize<'de> for Numbers {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        piney_data::keyed::unwritten::deserialize(d)
+    }
+}
+
+impl Numbers {
+    pub fn new(f: impl FnMut() -> i32 + Send + 'static) -> Numbers {
+        Numbers(std::sync::Arc::new(std::sync::Mutex::new(f)))
+    }
+
+    /// The next number.
+    pub fn draw(&self) -> i32 {
+        (self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))()
+    }
+}
+
+/// The menu's `rand()` (newlib's, main 0x00133a38).
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub enum MenuRand {
+    /// The game's one generator, `MainMemory`'s, which the menus draw on
+    /// from in place where the field's other tasks left it.
+    #[default]
+    Game,
+    /// A harness's numbers in its place; the game's is left alone.
+    Fixed(Numbers),
 }
 
 impl MenuRand {
-    /// `rand()`.
-    pub fn rand(&mut self) -> i32 {
+    /// `rand()`, from `game` (main's) unless fixed.
+    pub fn rand(&mut self, game: &mut Rand) -> i32 {
         match self {
-            MenuRand::Game(r) => r.rand(),
-            MenuRand::Fixed(f) => f(),
-        }
-    }
-
-    /// The game's generator at `state` (a fixed source keeps its numbers).
-    pub fn load(&mut self, state: u64) {
-        if let MenuRand::Game(r) = self {
-            r.0 = state;
-        }
-    }
-
-    /// The game's generator as the menus left it; `None` when fixed.
-    pub fn state(&self) -> Option<u64> {
-        match self {
-            MenuRand::Game(r) => Some(r.0),
-            MenuRand::Fixed(_) => None,
+            MenuRand::Game => game.rand(),
+            MenuRand::Fixed(f) => f.draw(),
         }
     }
 }
 
 /// What the frame's drawing is, in `Disp`'s send order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Draw {
     /// `SendPacket` of a sprite's queue.
     Send(Vec<Packet>),
@@ -94,7 +106,7 @@ pub enum Draw {
 }
 
 /// What a handler leaves for the rest of the frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Flow {
     /// Return to the task loop: its `Disp` ends the frame.
     Done,
@@ -107,7 +119,7 @@ pub enum Flow {
 /// (0x00525e20) or of its inlined copies (`still = 0` and the flips back
 /// on when it woke the tasks; `firstTime = 0`), the cursors reset when
 /// `ChangeMenu` closed instead, then what the handler does after.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cont {
     pub woke: bool,
     pub cursors: bool,
@@ -115,7 +127,7 @@ pub struct Cont {
 }
 
 /// What a handler does after its close.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum After {
     Nothing,
     /// SystemMenu's help line.
@@ -159,7 +171,7 @@ pub enum After {
 }
 
 /// The frames after TargetMenu's use (0x005326d8 on).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UseTail {
     /// The tasks were woken for the use: the flips back on.
     Woken,
@@ -178,7 +190,7 @@ impl Cont {
 }
 
 /// Where the task is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Boot {
     /// `new ccMenuCtrl` done; breathing until party slot 0 is filled.
     WaitParty,
@@ -246,13 +258,14 @@ impl Ctx<'_> {
 /// list's cursor, page and scroll) and `BookOfs` (0x005d3530). Not
 /// `ccMenuCtrl`'s: loaded with the overlay at the log-in (`ccSetupNewGame`),
 /// it lasts through every scene of The World, as no new menu does.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MenuGlobals {
     pub lists: Vec<MenuList>,
     pub book_ofs: Vec<i32>,
 }
 
 /// `ccMenuCtrl`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct MenuCtrl {
     pub boot: Boot,
     /// +0x00 `panelBure[3]`: a party panel's shake, frames left.
@@ -445,15 +458,17 @@ pub struct MenuCtrl {
 }
 
 impl MenuCtrl {
-    /// `ccMenuCtrl::ccMenuCtrl` (0x0051c140) and `InitMenuList`, its noise
-    /// drawn from a generator of its own.
+    /// `ccMenuCtrl::ccMenuCtrl` (0x0051c140) and `InitMenuList` outside a
+    /// scene (a harness, the field UI before its first `ccThMenu`), its
+    /// noise drawn from a generator of its own at power-on's.
     pub fn new(texts: &Texts) -> MenuCtrl {
-        MenuCtrl::with_rand(texts, MenuRand::default())
+        MenuCtrl::with_rand(texts, MenuRand::default(), &mut Rand::default())
     }
 
     /// The constructor with `rng` as its `rand()`: the noise's bands draw
-    /// from it first ([`crate::FieldUi::menu_task_started`]).
-    pub fn with_rand(texts: &Texts, mut rng: MenuRand) -> MenuCtrl {
+    /// from it first, `game` the game's generator
+    /// ([`crate::FieldUi::menu_task_started`]).
+    pub fn with_rand(texts: &Texts, mut rng: MenuRand, game: &mut Rand) -> MenuCtrl {
         let spr = |o, n| Spr::new(o, n);
         let mut con_icon = spr(Obj::ConIcon, 84);
         let mut item_icon = spr(Obj::ItemIcon, 40);
@@ -474,7 +489,7 @@ impl MenuCtrl {
             f.wv = 0;
             f.wi = 1;
         }
-        let noiz = Noiz::new(&mut || rng.rand());
+        let noiz = Noiz::new(&mut || rng.rand(game));
         MenuCtrl {
             boot: Boot::WaitParty,
             panel_bure: [0; 3],

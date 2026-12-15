@@ -10,7 +10,7 @@ use super::{Book, Env, PAD_DOWN, PAD_UP, SE_MOVE, SE_REWARD, Step, itoa_ns, save
 use crate::ctrl::{Ctx, Draw, MenuCtrl};
 
 /// A `BOOKITEM` table (`BookNNItem`): a counter's thresholds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Table {
     T10,
     T11,
@@ -297,6 +297,7 @@ fn disp01(b: &mut Book, m: &mut MenuCtrl, x: &mut Ctx, env: &Env, draws: &mut Ve
 /// A counter row of books II, VI and VII: the label, its count in fixed
 /// digits (`%5d`), its help line with the count (`wrap.0` count
 /// `bookCnt0` `wrap.1`) or the counter-stop line at a cap.
+#[derive(Clone)]
 struct Row<'a> {
     label: &'a str,
     value: i32,

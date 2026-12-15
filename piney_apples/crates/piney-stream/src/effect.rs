@@ -16,28 +16,9 @@ use piney_desktop::noiz::{Band, EffView, Sampling, reverse_prim_in};
 use piney_desktop::view::Frame;
 use piney_draw::{Cmd, Prim};
 
-/// The C library's `rand` (newlib, 0x00133a38): `next = next *
-/// 6364136223846793005 + 1` in 64 bits, returning bits 32-62. The state
-/// (`_impure_ptr->_rand_next`) starts at 1 and is the whole game's: only the
-/// staff roll calls `srand`, and every task that draws a random number
-/// moves it on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rand {
-    pub next: u64,
-}
-
-impl Default for Rand {
-    fn default() -> Self {
-        Rand { next: 1 }
-    }
-}
-
-impl Rand {
-    pub fn rand(&mut self) -> i32 {
-        self.next = self.next.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        (self.next >> 32 & 0x7fff_ffff) as i32
-    }
-}
+/// The C library's `rand` (newlib, 0x00133a38), the whole game's one
+/// generator in main's memory (`piney_data::rand`).
+pub use piney_data::rand::Rand;
 
 /// `StreamDemoFuncTbl`'s entries for the tasks ported.
 pub const STR0001: &str = "str0001";
@@ -70,14 +51,14 @@ pub const STR8800: &str = "str8800";
 /// A cue as `ccSetStreamDemoNote` queues it: the note's param, and its
 /// object (the index its first word names; the game keeps the object's
 /// pointer, `ccAnmNote` +0x10).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cue {
     pub param: u32,
     pub obj: u32,
 }
 
 /// What the tasks read from the executable.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tables {
     /// `hitRot0120a` (INF main 0x0034f320): `Func_str0120`'s hit marks'
     /// rotations, in degrees, 16 bytes each (x, y, z, pad), as f32 bits. It
@@ -164,7 +145,7 @@ pub(crate) fn hit_mark(table: &[[u32; 3]], obj: u32, n: usize) -> HitMark {
 /// by `rot` (radians, f32 bits, `pi * deg / 180` in the EE's float). The
 /// mark is a `ccEffect` the stream's effect task (`ccThEffectStr`, priority
 /// 80) draws on layer 20 from the next frame; not drawn by the port.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HitMark {
     pub obj: u32,
     pub rot: [u32; 3],
@@ -246,7 +227,7 @@ pub(crate) const FADE_WHITE: (u32, u32) = (0x00ff_ffff, 0x80ff_ffff);
 pub const MAX_CUES: usize = 8;
 
 /// One `ccRasterNoizeSD`: a `ccRasterNoize` band and its drift.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Noise {
     pub band: Band,
     pub move_y: i32,
@@ -275,7 +256,7 @@ impl Noise {
 }
 
 /// `ccBufferSampling_sc`: the feedback and its fade.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Feedback {
     /// `SetReflex`'s scale about the view's centre (f32 bits), both axes.
     pub scale: u32,
@@ -348,7 +329,7 @@ impl Feedback {
 }
 
 /// `ccScFade_sc` with its one element.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Fade {
     /// `flag`: `SendPacket` each frame.
     pub on: bool,
@@ -375,7 +356,7 @@ pub type Draws = Vec<(i16, Vec<Cmd>)>;
 /// (`ccScFade_sc`), the feedback (`ccBufferSampling_sc`), the inversion
 /// (`ccBufferReverce_sc`); the buffer shades (`ccBufferShade_sc`) and +0x1c
 /// (a `ccMask`) no ported task uses.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Ctrl {
     /// The feedback's layer; None: the scene has none (the game would crash).
     pub feedback_layer: Option<i16>,
@@ -545,7 +526,7 @@ impl Ctrl {
 /// `ccBufferShade_sc` (0xf8): four `ccBufferSampling`s, the number drawn
 /// (+0xe8), and a fade of their alpha (+0xea it, +0xec frames left, +0xee
 /// its base, +0xf0 its step in 1/65536).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Shades {
     pub list: Vec<Sampling>,
     pub count: usize,
@@ -555,7 +536,7 @@ pub struct Shades {
 }
 
 /// `Func_str0001`'s state.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0001 {
     pub ctrl: Ctrl,
 }
@@ -608,7 +589,7 @@ impl Str0001 {
 }
 
 /// `Func_str0300`'s state: stream 10, the first Data Drain.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0300 {
     pub ctrl: Ctrl,
 }
@@ -649,7 +630,7 @@ impl Str0300 {
 }
 
 /// `Func_str8000`'s state: the drain movies (streams 108-111, and 18).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str8000 {
     pub ctrl: Ctrl,
 }
@@ -692,7 +673,7 @@ impl Str8000 {
 }
 
 /// `Func_str9000`'s state: a member drained (stream 20).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str9000 {
     pub ctrl: Ctrl,
     /// The banner's texture and height, and its row (`bossSkillNameTbl`'s
@@ -785,7 +766,7 @@ fn banner(tex: &piney_draw::TexRef, tex_h: i32, n: i32) -> Vec<Cmd> {
 }
 
 /// `Func_str9001`'s state: stream 17.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str9001 {
     pub ctrl: Ctrl,
 }
@@ -825,7 +806,7 @@ impl Str9001 {
 }
 
 /// `Func_str7100`'s state: the gate hack's movie, a town's gate.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str7100 {
     pub ctrl: Ctrl,
 }
@@ -858,7 +839,7 @@ impl Str7100 {
 }
 
 /// `Func_str8800`'s state: streams 112-119.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str8800 {
     pub ctrl: Ctrl,
 }
@@ -897,7 +878,7 @@ impl Str8800 {
 }
 
 /// `Func_str0090`'s state: stream 3.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0090 {
     pub ctrl: Ctrl,
 }
@@ -934,7 +915,7 @@ impl Str0090 {
 }
 
 /// `Func_str0110`'s state: stream 4.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0110 {
     pub ctrl: Ctrl,
     /// Cue x3's `SetFog(0, 0, 0, 0, 0)`: the scene's fog off from then on
@@ -981,7 +962,7 @@ impl Str0110 {
 }
 
 /// `Func_str0130`'s state: stream 6.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0130 {
     pub ctrl: Ctrl,
 }
@@ -1021,7 +1002,7 @@ impl Str0130 {
 }
 
 /// `Func_str0150`'s state: stream 7.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0150 {
     pub ctrl: Ctrl,
     /// The objects cue 500 started a transfer at since the last take.
@@ -1049,7 +1030,7 @@ pub const TRANSFER_HEIGHT_TALL: u32 = 0x4352_0000;
 /// `effTransferStr(pos, height, strEffLayer)` (0x001ce220): the arrival's
 /// rings (stream effect controller -2) the task starts at the note's
 /// object for a character `height` high (f32 bits); not drawn by the port.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Transfer {
     pub obj: u32,
     pub height: u32,
@@ -1083,7 +1064,7 @@ impl Str0150 {
 }
 
 /// `Func_str0240`'s state: stream 8.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0240 {
     pub ctrl: Ctrl,
     /// Hit marks placed so far: the row of [`HIT_ROT_0240`] the next takes.
@@ -1130,7 +1111,7 @@ impl Str0240 {
 }
 
 /// `Func_str0250`'s state: stream 9.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0250 {
     pub ctrl: Ctrl,
     rot: [u32; 3],
@@ -1194,7 +1175,7 @@ impl Str0250 {
 }
 
 /// `Func_str0301`'s state: stream 11.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0301 {
     pub ctrl: Ctrl,
     rot: [u32; 3],
@@ -1224,7 +1205,7 @@ impl Str0301 {
 }
 
 /// `Func_str0305`'s state: stream 12.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0305 {
     pub ctrl: Ctrl,
     transfers: Vec<Transfer>,
@@ -1255,7 +1236,7 @@ impl Str0305 {
 }
 
 /// `Func_str0350`'s state: stream 13.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0350 {
     pub ctrl: Ctrl,
 }
@@ -1281,7 +1262,7 @@ impl Str0350 {
 }
 
 /// `Func_str0570`'s state: stream 14.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0570 {
     pub ctrl: Ctrl,
     transfers: Vec<Transfer>,
@@ -1333,7 +1314,7 @@ impl Str0570 {
 }
 
 /// `Func_str0610`'s state: stream 16.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0610 {
     pub ctrl: Ctrl,
     transfers: Vec<Transfer>,
@@ -1371,7 +1352,7 @@ impl Str0610 {
 }
 
 /// `Func_str0120`'s state: stream 5, Skeith and Orca.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Str0120 {
     pub ctrl: Ctrl,
     /// The hit marks cues 601-603 and 610-614 have placed, each counting
@@ -1449,7 +1430,7 @@ impl Str0120 {
 }
 
 /// The effect task a scene runs, of those ported.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Task {
     Str0001(Str0001),
     Str0090(Str0090),
@@ -1489,6 +1470,7 @@ pub enum Task {
 
 /// The scene a task reads objects from: `GetSubstAdrsF` over the scene
 /// file ([`find_entry`]) and the node's `lwMatrix` translation now.
+#[derive(Clone)]
 pub struct SceneWorld<'a> {
     pub loaded: &'a Loaded,
     pub scene: &'a Scene,
@@ -1796,6 +1778,6 @@ mod tests {
             check.rand();
         }
         assert_eq!(r, check);
-        assert_eq!(check.next, 5_194_877_864_407_658_025);
+        assert_eq!(check.0, 5_194_877_864_407_658_025);
     }
 }

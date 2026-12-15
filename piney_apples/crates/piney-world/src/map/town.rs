@@ -34,7 +34,7 @@ pub const MARK_LAYER: i16 = 45;
 
 /// A flag race's racer as the town map reads it: its `pos` (+0x40) and
 /// its fade (+0x1ec, 0 to 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Racer {
     pub pos: V4,
     pub fade: F,
@@ -45,8 +45,8 @@ pub struct Racer {
 /// -1 never, and its fade). Only the class's `DrawMap` reads or writes
 /// one; the five are alike on every volume (INF gcmn 0x005d4ad0,
 /// 0x005d4e90, 0x005d52c0, 0x005d5570, 0x005d57c0). Their slots in
-/// `SaveState::town_signs` are in this order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `GcmnData::town_signs` are in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SignTable {
     Rt01,
     Rt02,
@@ -67,14 +67,14 @@ impl SignTable {
         }
     }
 
-    /// Its slot in `SaveState::town_signs`.
+    /// Its slot in `GcmnData::town_signs`.
     pub const fn slot(self) -> usize {
         self as usize
     }
 }
 
 /// What `DrawMap` reads of the world.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Input {
     /// `WORLD_MAN.townMapMode` (+0x128): 0 on, 1 off.
     pub mode: i32,
@@ -91,7 +91,7 @@ pub struct Input {
 /// Where a town's arrow draws: Mac Anu's at (68, 84) on the map's view;
 /// Dun Loireag's, off its own layers (Infection's), in screen pixels; the
 /// others' at their base, 14 up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ArrowPlace {
     Map,
     ScreenOffOwnLayers,
@@ -100,7 +100,7 @@ pub enum ArrowPlace {
 
 /// Where a racer's mark draws beside its place on the map: 12 up (Dun
 /// Loireag, Carmina Gade), 12 down (Fort Ouph), level (Lia Fail).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MarkY {
     Up,
     Down,
@@ -110,7 +110,7 @@ pub enum MarkY {
 /// Whether the balloon sprite centres on (-27, -29) and its sign turns:
 /// always (Carmina Gade), outside the flag race (Fort Ouph, Lia Fail), or
 /// never.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Balloons {
     Always,
     OutsideRace,
@@ -123,7 +123,7 @@ pub enum Balloons {
 pub struct MinimapDef {
     /// The class's signs and the map's texture in the town's file.
     pub signs: SignTable,
-    pub tex: &'static str,
+    pub tex: piney_data::keyed::Name,
     /// stepw, steph: the constructor's (+0x88, +0x8c).
     pub step: (F, F),
     /// From Mutation on its own layers and the flag race's racers (all
@@ -153,15 +153,16 @@ pub struct MinimapDef {
     pub dim: Option<[i32; 4]>,
     /// The signs hold their fade while the race runs (Fort Ouph).
     pub hold_fade: bool,
-    /// The class's arrow pulse (`r$1560`, `r$1488`, ..) in the executable's
-    /// statics (`town::scroll_statics`).
+    /// The class's arrow pulse (`r$1560`, `r$1488`, ..): its town's in
+    /// the executable's statics ([`piney_desktop::Pulses::towns`]).
     pub pulse: usize,
 }
 
 /// A town's map as its `ROOTTOWN` class keeps it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TownMap {
     /// The class's `DrawMap`.
+    #[serde(with = "piney_data::keyed::fixed")]
     pub def: &'static MinimapDef,
     /// Mutation's and the later volumes' `DrawMap` (Infection's otherwise).
     pub later: bool,
@@ -169,7 +170,7 @@ pub struct TownMap {
     pub spr: [Spr; 4],
     /// Its sign table as GCMN.PRG's file holds it: the signs until the
     /// first draw after a load. The draws write the live table, kept from
-    /// visit to visit in `SaveState::town_signs` ([`TownMap::draw`]).
+    /// visit to visit in `GcmnData::town_signs` ([`TownMap::draw`]).
     pub image: Signs,
     pub mapw: i32,
     pub maph: i32,
@@ -244,7 +245,7 @@ impl TownMap {
         self.places.get(spr as usize)
     }
 
-    /// The class's signs as `kept` (`SaveState::town_signs`) holds them.
+    /// The class's signs as `kept` (`GcmnData::town_signs`) holds them.
     pub fn signs(&self, kept: &TownSigns) -> Signs {
         kept[self.def.signs.slot()].unwrap_or(self.image)
     }
@@ -494,5 +495,12 @@ impl TownMap {
             out.extend(self.spr[s as usize].send().into_iter().map(Out::Send));
         }
         out
+    }
+}
+
+/// A town's minimap is written as its place among the towns'.
+impl piney_data::keyed::Static for MinimapDef {
+    fn all() -> Vec<&'static MinimapDef> {
+        crate::town::TOWNS.iter().filter_map(|t| t.minimap).collect()
     }
 }

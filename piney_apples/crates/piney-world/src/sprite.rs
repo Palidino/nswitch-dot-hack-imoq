@@ -10,10 +10,12 @@ use crate::ee::{F, ONE, V4};
 
 /// `eff` of scene file `file` at `pos` with `pattern`, on `layer`, at its
 /// scale, turn and transparency, its colour (+0x2c) where the code sets it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffSprite {
-    pub file: &'static str,
-    pub eff: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub file: piney_data::keyed::Name,
+    #[serde(with = "piney_data::keyed::name")]
+    pub eff: piney_data::keyed::Name,
     pub pos: V4,
     pub pattern: u16,
     pub layer: i16,
@@ -34,7 +36,7 @@ impl EffSprite {
 }
 
 /// What a `ccEff`'s owner did to it after `Init(chunk, 1)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct EffState {
     /// PRIM's fog bit (+0x62 bit 5) kept.
     pub fog: bool,
@@ -42,6 +44,8 @@ pub struct EffState {
     pub ztest: bool,
     pub clut: Option<Clut>,
 }
+
+piney_data::wired_plain!(EffState);
 
 impl EffState {
     /// As `Init(chunk, 1)` leaves it: fogged, depth-tested (Lia Fail's
@@ -61,11 +65,16 @@ impl EffState {
 }
 
 /// A palette the code gives the `ccEff`, by name in its file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Clut {
     /// `eff->tex.clutChunk = new` outright (an enemy's breath).
-    Set(&'static str),
+    Set(#[serde(with = "piney_data::keyed::name")] piney_data::keyed::Name),
     /// `ccEff::ChangeClut(new, old)` (main 0x0013bb20): `new` while the
     /// palette is `old` (a dungeon's sparks, `DUNGEON::ChangeClut`).
-    Change { new: &'static str, old: &'static str },
+    Change {
+        #[serde(with = "piney_data::keyed::name")]
+        new: piney_data::keyed::Name,
+        #[serde(with = "piney_data::keyed::name")]
+        old: piney_data::keyed::Name,
+    },
 }

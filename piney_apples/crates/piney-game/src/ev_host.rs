@@ -27,14 +27,14 @@ use crate::stream::{FileList, StreamPlayer};
 /// The scripts' `stream` (`ccEventStream(num, 1)`, [`crate::stream`]): the
 /// disc it plays from and DATA.BIN for its pictures (None: streams count as
 /// played), the player while the call waits, and its frame this game frame.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct EvStream {
+    #[serde(with = "piney_data::keyed::disc_opt")]
     pub iso: Option<PathBuf>,
+    #[serde(with = "piney_data::keyed::archive_opt")]
     pub data: Option<Arc<Archive>>,
     pub player: Option<StreamPlayer>,
     pub frame: Option<Frame>,
-    /// The game's `rand()` as the stream took it.
-    pub rand_at: u64,
 }
 
 /// What the event host reads and moves of the world it hosts: the
@@ -42,7 +42,6 @@ pub struct EvStream {
 pub trait HostWorld {
     fn state(&self) -> &SaveState;
     fn state_mut(&mut self) -> &mut SaveState;
-    fn state_out(&self) -> SaveState;
 
     /// `ccGame` as the scripts read it.
     fn game(&self, st: &FieldState) -> Game;
@@ -51,10 +50,8 @@ pub trait HostWorld {
     fn change_scene(&mut self, st: &mut FieldState, scene: [i16; 6]);
     /// `ccEventStream`'s `ccGame` and the file list its subtitles read.
     fn stream_game(&self, st: &FieldState) -> (piney_audio::stream::StreamGame, FileList);
-    /// The game's `rand()` handed back by a stream.
-    fn set_rand(&mut self, rand: u64);
     /// The stream's file list reload (`piney_world::world::World::reload_file_list`).
-    fn reload_file_list(&mut self, entries: piney_world::world::EventEntries);
+    fn reload_file_list(&mut self, entries: piney_world::world::EventEntries, regist: &mut i32);
     /// `game.server`.
     fn server(&self) -> i32;
     /// `WORLD_MAN.hackFlag` 3 at the first play pass: `ccMenu.interNoiz`.
@@ -243,6 +240,11 @@ impl<W: HostWorld> EvHost<'_, W> {
 impl<W: HostWorld> Host for EvHost<'_, W> {
     fn save(&mut self) -> &mut SaveData {
         &mut self.world.state_mut().save
+    }
+
+    fn rules(&mut self) -> Option<(&mut piney_rules::Book, &mut SaveData)> {
+        let s = self.world.state_mut();
+        Some((&mut s.rules, &mut s.save))
     }
 
     fn game(&self) -> Game {
@@ -498,20 +500,15 @@ impl<W: HostWorld> Host for EvHost<'_, W> {
             }
             Wait::Stream => {
                 let Some(p) = &mut self.stream.player else { return false };
-                match p.step(&self.st.pad, &mut self.st.events) {
+                // The game's one rand(), which the world's tasks beside the
+                // stream draw from too (48 before its effects' 80 on).
+                let rand = &mut self.world.state_mut().main.gens.rand;
+                match p.step(&self.st.pad, rand, &mut self.st.events) {
                     Some(f) => {
                         self.stream.frame = Some(f);
                         true
                     }
                     None => {
-                        // The world's tasks run beside the stream and draw
-                        // first in a frame (48 before its effects' 80 on);
-                        // none draws `rand()` in any scene played so far, so
-                        // the stream's hand-back is the one generator.
-                        if self.world.state_out().rand != self.stream.rand_at {
-                            tracing::warn!("a task drew rand() while the stream played");
-                        }
-                        self.world.set_rand(p.rand());
                         self.stream.player = None;
                         self.st.log("stream done".into());
                         false
@@ -528,8 +525,6 @@ impl<W: HostWorld> Host for EvHost<'_, W> {
     fn stream(&mut self, num: i16) {
         self.st.log(format!("stream {num}"));
         let Some(iso) = self.stream.iso.clone() else { return };
-        let save = self.world.state_out();
-        self.stream.rand_at = save.rand;
         let (game, list) = self.world.stream_game(self.st);
         let data = self.stream.data.clone();
         // The stream it replaces (the Chaos Gate's loop while a field loads)
@@ -537,9 +532,10 @@ impl<W: HostWorld> Host for EvHost<'_, W> {
         // hacking scene, ~100 MB, after a 40 MB gate stream).
         self.stream.player = None;
         crate::before_stream_load();
+        let state = self.world.state_mut();
         let started = usize::try_from(num)
             .map_err(|_| format!("stream {num}"))
-            .and_then(|n| StreamPlayer::event(&iso, data.as_deref(), n, &save, game, list, &mut self.st.events));
+            .and_then(|n| StreamPlayer::event(&iso, data.as_deref(), n, state, game, list, &mut self.st.events));
         match started {
             Ok(p) => self.stream.player = Some(p),
             Err(e) => tracing::warn!("events: {e}; counted as played"),
@@ -550,7 +546,8 @@ impl<W: HostWorld> Host for EvHost<'_, W> {
     fn reload_file_list(&mut self, mng: &mut piney_event::vm::EventMng) {
         self.st.log("reload_file_list".into());
         mng.register_npcs();
-        self.world.reload_file_list((mng.entries, mng.entries_mc));
+        let entries = (mng.entries, mng.entries_mc);
+        self.world.reload_file_list(entries, &mut mng.regist_npc_num);
     }
 
     /// `remove_trap` (case 123): its sound (228) is the interpreter's; the

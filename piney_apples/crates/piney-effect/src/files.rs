@@ -7,7 +7,8 @@
 
 use std::collections::HashMap;
 
-use piney_data::archive::Archive;
+use piney_data::archive::{Archive, FileKey};
+use piney_data::keyed::{Disc, Keyed, Source};
 use piney_data::volume::Volume;
 use piney_data::{Error, Result};
 use piney_desktop::assets::SceneFile;
@@ -16,7 +17,7 @@ use crate::eff::{self, EffChunk};
 use crate::sprite::{self, TexInfo};
 
 /// `ccEffectTbl.type`: what `InitEffect` makes of the row's object.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// 0: a `ccClump` of a `CMP_` object, drawn where the effect is.
     Clump,
@@ -55,7 +56,7 @@ impl Kind {
 }
 
 /// A row of `effectTbl`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Row {
     /// The file's stem (`particle`), empty for none.
     pub ccs: String,
@@ -65,17 +66,19 @@ pub struct Row {
 }
 
 /// An object in one of the effect files.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ObjRef {
     /// Index into [`Assets::files`].
     pub file: usize,
     pub object: u32,
 }
 
-/// Everything the effects read from the disc and the executable.
+/// Everything the effects read from the disc and the executable: disc
+/// data, held as a [`Keyed`] by an [`AssetsKey`].
+#[derive(Clone)]
 pub struct Assets {
     /// The effect files by `effectCCSTbl` row (stems lower case).
-    pub files: Vec<std::rc::Rc<SceneFile>>,
+    pub files: Vec<Keyed<SceneFile>>,
     pub morphers: Vec<HashMap<u32, u32>>,
     /// Each file's Eff chunks, and where each EFF_ object's is.
     pub effs: Vec<Vec<EffChunk>>,
@@ -106,8 +109,35 @@ fn rows(v: &[piney_data::tables::effect::EffectRow]) -> Vec<Row> {
         .collect()
 }
 
+/// What [`Assets`] are read from: the volume's effect files, then the files
+/// [`Assets::add_file`] added (of the disc's archive or a stream's), in
+/// order.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AssetsKey {
+    pub volume: Volume,
+    pub added: Vec<FileKey>,
+}
+
+impl Disc for Assets {
+    type Key = AssetsKey;
+
+    fn build(key: &AssetsKey, from: &Source<'_>) -> Result<Assets> {
+        let mut a = Assets::parse(from.archive, key.volume)?;
+        for f in &key.added {
+            from.with_archive(&f.from, |archive| a.push_file(archive, &f.stem))?;
+        }
+        Ok(a)
+    }
+}
+
 impl Assets {
-    pub fn read(archive: &Archive, volume: Volume) -> Result<Assets> {
+    /// The volume's effect files and tables, held by key.
+    pub fn read(archive: &Archive, volume: Volume) -> Result<Keyed<Assets>> {
+        let key = AssetsKey { volume, added: Vec::new() };
+        Keyed::made_by(key, |k: &AssetsKey| Assets::parse(archive, k.volume))
+    }
+
+    fn parse(archive: &Archive, volume: Volume) -> Result<Assets> {
         let t = piney_data::tables::effect::of(volume);
         let stems: Vec<String> = t.files.iter().map(|f| f.func.trim_end_matches(".CCS").to_ascii_lowercase()).collect();
         let mut files = Vec::new();
@@ -149,10 +179,19 @@ impl Assets {
     /// Another scene file whose objects are drawn the effects' way (the
     /// magic portal's `XMAGCIR.CCS`, [`crate::portal`]): read once, after
     /// the effect files so their rows keep their places; its index.
-    pub fn add_file(&mut self, archive: &Archive, stem: &str) -> Result<usize> {
-        if let Some(k) = self.file_index(stem) {
+    pub fn add_file(this: &mut Keyed<Assets>, archive: &Archive, stem: &str) -> Result<usize> {
+        if let Some(k) = this.file_index(stem) {
             return Ok(k);
         }
+        let mut assets = Assets::clone(this);
+        let k = assets.push_file(archive, stem)?;
+        let mut key = this.key().clone();
+        key.added.push(FileKey::of(archive, stem));
+        *this = Keyed::with(key, assets);
+        Ok(k)
+    }
+
+    fn push_file(&mut self, archive: &Archive, stem: &str) -> Result<usize> {
         let k = self.files.len();
         let f = SceneFile::read_kept(archive, stem)?;
         self.morphers.push(piney_data::anim::morphers(&f.ccs).unwrap_or_default());

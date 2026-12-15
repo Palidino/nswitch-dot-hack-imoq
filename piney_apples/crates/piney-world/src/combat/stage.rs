@@ -48,7 +48,7 @@ pub fn heard(
 /// What the battle's code handed to presentation, in order: the effects
 /// (numbers, hit marks, trails, dust, the portals' particles) and the
 /// sounds read these. piney-effect's hook.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Show {
     /// The active camera as the 3D sounds after it are panned by it
     /// (`calcPan` reads `activeCamPtr` at `ccSeOn3D`'s call): written as
@@ -218,9 +218,12 @@ pub struct Stage<'a> {
     /// The characters whose AI was in manual mode as the tasks began
     /// (`CheckControlMode`).
     pub manual: Vec<usize>,
-    /// The members' item uses (`ccUseItemRequest` from their AI), carried
-    /// out by the runtime after the frame ([`super::MemberItem`]).
+    /// What is left of the members' item uses (`ccUseItemRequest` from
+    /// their AI) for the runtime after the frame ([`super::MemberItem`]).
     pub item_uses: &'a mut Vec<super::MemberItem>,
+    /// `ccPartyManager` and `saveData.parodyFlag`, as an item use reads them.
+    pub party: piney_battle::exp::Party,
+    pub parody: bool,
     /// `ccSpcConditionEffectSW()` as the frame found it (`ccChar::Draw`'s
     /// blend reads it).
     pub effect_sw: bool,
@@ -239,6 +242,7 @@ pub struct TownNav<'a> {
 
 /// A Root Town's navigation as the town's set-up reads it (`ccSetNaviMap`,
 /// `naviPointNameTable`), held by the area's [`super::Combat`].
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TownNavData {
     pub map: crate::chara::navi::NaviMap,
     pub points: Vec<V4>,
@@ -278,6 +282,56 @@ impl TownNavData {
 }
 
 impl Stage<'_> {
+    /// A member's `ccUseItemRequest(me, target, item, flag)` (gcmn
+    /// 0x0057aa80) from its AI (`ccAI::UseItem`, gcmn 0x005895a0), made at
+    /// the call as the game makes it: the rules, then the steps that start
+    /// a skill (`ccItemSkillRequest`'s `effSkillStart`) or `effHeal`, so
+    /// this frame's effect task (80) takes their effects and sounds. The
+    /// steps from the first other one (an affect, a wait, the menu's) go to
+    /// the runtime after the frame, in order.
+    #[allow(clippy::too_many_arguments)]
+    fn use_item(
+        &mut self,
+        scene: &mut Scene,
+        crew: &mut Crew,
+        rng: &mut dyn Rng,
+        me: usize,
+        target: usize,
+        item: i32,
+        flag: i32,
+    ) {
+        use piney_battle::event::Who;
+        use piney_battle::item::Step;
+        let mut env = super::item_env(self.kite, self.party, self.parody, crew, &self.skills.borrow(), me);
+        let mut now = piney_battle::item::use_item_request(self.t, scene, &mut env, me, target, item, flag, rng);
+        let who = |w: Who| match w {
+            Who::Char(c) => Some(c),
+            Who::Me => Some(me),
+            Who::Target => Some(target),
+            Who::Nobody => None,
+        };
+        let at_call = now.iter().take_while(|s| matches!(s, Step::Skill(_) | Step::EffHeal(_))).count();
+        let steps = now.split_off(at_call);
+        for step in now {
+            match step {
+                Step::Skill(k) => {
+                    if self.skills.borrow_mut().add_item(self.t, scene, me, target, &k).is_some() {
+                        skill_shows(self.shows, me, Some(target), k.sid, k.request.as_ref());
+                    }
+                }
+                Step::EffHeal(w) => {
+                    if let Some(c) = who(w) {
+                        self.shows.push(Show::Heal { who: c, n: 1 });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !steps.is_empty() {
+            self.item_uses.push(super::MemberItem { user: me, target, steps });
+        }
+    }
+
     fn w2p_of(&self, pos: V4) -> V4 {
         kite::w2p_pos(&self.bounds, self.player, pos).0
     }
@@ -696,10 +750,8 @@ impl Runtime for Stage<'_> {
                 });
                 0
             }
-            // A member's item: the runtime carries the use out after the
-            // frame (the rules, then its steps).
             Call::UseItemRequest { me, target, item, flag } => {
-                self.item_uses.push(super::MemberItem { user: me, target, code: item, arg: flag });
+                self.use_item(scene, crew, rng, me, target, item, flag);
                 0
             }
             // The chat window's queue and the party's changes are the
@@ -860,6 +912,7 @@ impl KiteWorld for Stage<'_> {
 
 /// `ccTransPosW2P` / `P2W` for the enemies' rules (`enemy_ai::Frame`):
 /// Kite's position and the bounds, fixed for the entry control's task.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PlayerFrame {
     pub bounds: MapBounds,
     pub player: V4,

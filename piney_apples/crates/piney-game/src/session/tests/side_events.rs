@@ -19,6 +19,7 @@ use super::*;
 
 /// A side event: its number, the story start it plays from (the one after
 /// the last main event it opens on), and the side events it needs done.
+#[derive(Clone)]
 pub(super) struct Case {
     pub(super) event: i32,
     story: i32,
@@ -170,10 +171,10 @@ fn place(iso: &Path, start: &mut crate::start::Start, n: i32, done: &[i32]) -> O
     let (scene, world_man) = match at {
         Spot::Town(town) => {
             save.set_u8(piney_data::save::offset::LAST_TOWN, town as u8);
-            (piney_world::area::Scene::log_in(save), None)
+            (piney_world::area::Scene::first_log_in(volume_of(iso), save), None)
         }
         Spot::Field { town, field } | Spot::Dungeon { town, field, .. } => {
-            let mut scene = piney_world::area::Scene::log_in(save);
+            let mut scene = piney_world::area::Scene::first_log_in(volume_of(iso), save);
             let (area, dungeon, floor) = match at {
                 Spot::Dungeon { dungeon, .. } => (2, i32::from(dungeon), 0),
                 _ => (1, -1, -1),
@@ -204,6 +205,7 @@ fn place(iso: &Path, start: &mut crate::start::Start, n: i32, done: &[i32]) -> O
 /// What a survey run saw: the block it was placed from, the event's flags,
 /// the entries, its windows, the places, whether the event point's room was
 /// reached, what the pilot still wanted, what played, and when it ended.
+#[derive(Clone)]
 pub(super) struct Seen {
     b0: usize,
     at: Spot,
@@ -787,7 +789,7 @@ fn natsume_dungeon(point: i32) -> Option<Session> {
     let archive = Arc::new(Archive::new(Iso::open(&iso).unwrap().read_path("DATA/DATA.BIN").unwrap()).unwrap());
     let mut start = crate::start::build(&iso, 18).unwrap();
     start.state.save.update_flags(61, |f| f | 0b11);
-    let mut scene = piney_world::area::Scene::log_in(&mut start.state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut start.state.save);
     scene.change_scene(2, 0, 35, 0, 0, 0, &mut start.state.save);
     let wm = crate::area::story_world_man(&mut Iso::open(&iso).unwrap(), 35, false).ok();
     let at = Resume::World(Box::new(InWorld { scene, world_man: wm, spcs: None }));

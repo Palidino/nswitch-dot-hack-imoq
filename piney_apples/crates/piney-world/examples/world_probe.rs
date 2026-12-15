@@ -1,7 +1,7 @@
 //! Answers `tools/test_world_rs.py` (`world_probe ISO < requests`): the
 //! field's logic tasks - `cameraMain`, then the battle's tasks with Kite's
 //! `ccPlayer::Main`, as every area runs them - on the pads it is sent, and the town's pieces around them, one JSON line a request, as
-//! the game's code does in eemu. Requests: `start`, `pad`, `libm`, `avoid`,
+//! the game's code does in eemu. Requests: `start`, `pad`, `caminit`, `libm`, `avoid`,
 //! `land`, `weapon`, `lights`, `tagpos`, `party`, the town's (`town`,
 //! `gate`), the merchants' (`merch`), the walking PCs' (`pc*`) and `gho`;
 //! numbers hex, floats their bits, the fields the harness's.
@@ -11,10 +11,9 @@ use std::io::BufRead;
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
-use piney_data::ccs::Ccs;
 use piney_data::iso::Iso;
 use piney_desktop::assets::SceneFile;
-use piney_world::camera::{Cam, Camera, CameraHits, Scheme, avoid_obstacle};
+use piney_world::camera::{Cam, Camera, CameraHits, CameraStatics, Scheme, avoid_obstacle};
 use piney_world::ee::V4;
 use piney_world::hit::{self, HitModel, Hits};
 use piney_world::{Rand, ee};
@@ -59,6 +58,46 @@ fn main() {
         let w: Vec<&str> = line.split_whitespace().collect();
         let n = |i: usize| hex(w[i]);
         match w.first().copied() {
+            Some("caminit") => {
+                // `caminit` tcam's 26 words (+0x50 ignored), memDircZ,
+                // game.area, dungeon, dungeonPrev, floor, floorPrev, the
+                // start's x y z, its facing and saveData.cameraMode.
+                let v = |k: usize| [n(k), n(k + 1), n(k + 2), n(k + 3)];
+                let deg = n(23);
+                let tcam = Cam {
+                    pos: v(1),
+                    view: v(5),
+                    rot: v(9),
+                    rot2: v(13),
+                    rot3: v(17),
+                    dist: n(22),
+                    deg: [deg as u16 as i16, (deg >> 16) as u16 as i16],
+                    kind: n(24) as i32,
+                    reset_flag: n(25) != 0,
+                    reset_dirc: n(26),
+                };
+                let kept = CameraStatics { tcam, mem_dirc_z: n(27) as u16 as i16 };
+                let mut sc = piney_world::area::Scene::init(volume);
+                (sc.area, sc.dungeon, sc.dungeon_prev, sc.floor, sc.floor_prev) =
+                    (n(28) as i32, n(29) as i32, n(30) as i32, n(31) as i32, n(32) as i32);
+                let start = [n(33), n(34), n(35), ee::ONE];
+                let c = Camera::set_up(
+                    volume,
+                    &kept,
+                    sc.same_floor(),
+                    start,
+                    [0, 0, n(36), 0],
+                    n(37) as i8,
+                    Scheme::new(0),
+                );
+                let k = c.statics();
+                let t = &k.tcam;
+                let mut out: Vec<u32> = [t.pos, t.view, t.rot, t.rot2, t.rot3].concat();
+                let deg = u32::from(t.deg[0] as u16) | u32::from(t.deg[1] as u16) << 16;
+                out.extend([t.dist, deg, t.kind as u32, u32::from(t.reset_flag), t.reset_dirc]);
+                out.push(u32::from(k.mem_dirc_z as u16));
+                println!("{}", list(&out));
+            }
             Some("libm") => {
                 let v = match w[1] {
                     "sinf" => piney_data::libm::sinf(n(2)),
@@ -93,7 +132,7 @@ fn main() {
                 let t = n(1) as usize;
                 let models = towns[t].get_or_insert_with(|| {
                     let stem = if t == 0 { "town01" } else { "town01d" };
-                    HitModel::read(volume, &Ccs::parse(archive.inflate_named(stem).unwrap()).unwrap()).unwrap()
+                    HitModel::read(volume, &piney_desktop::assets::SceneFile::read(&archive, stem).unwrap()).unwrap()
                 });
                 let mut hits = Hits::new(volume, models.clone());
                 let start = Start {
@@ -267,6 +306,10 @@ fn main() {
             // them). `party ...`: the party manager and the registry, then N calls (1
             // `AddMember`, 2 `DelMember`, 3 `expulsionSpc`) on chara/party.rs's `Spcs`.
             Some("party") => println!("{}", party_probe(&w[1..])),
+            // `gcmnload LOGIN`: gcmn's bss as a load of GCMN.PRG leaves it
+            // (the carry's `GcmnBss::loaded`), then with log in's
+            // `Initialise` and `InitParty` when LOGIN is 1.
+            Some("gcmnload") => println!("{}", gcmn_load_probe(n(1) != 0)),
             // `gtclear AREA AREAPREV DTYPE`: ccClearGtHack's rule;
             // `ghoid AREA AREAPREV FIELDTYPE DUNGEON FIELD GT`:
             // ccAddRequestFileListSpc's gateHackingOutID (null: not looked
@@ -315,6 +358,8 @@ fn main() {
 #[derive(Default)]
 struct Props {
     towns: [Option<piney_world::town::Town>; 2],
+    /// What each town's steps carry (its water's scroll), from power-on.
+    kept: [Option<Box<piney_desktop::SaveState>>; 2],
     gate: Option<piney_world::event::gate::Gate>,
 }
 
@@ -340,10 +385,14 @@ fn props_command(
     }
     match cmd {
         "town" => {
+            let mut kept =
+                props.kept[n(1) as usize].take().unwrap_or_else(|| Box::new(piney_desktop::SaveState::fresh()));
             let t = town(props, archive, volume, n(1));
             let eye = piney_world::camera::Cam { pos: [n(2), n(3), n(4), ee::ONE], ..Default::default() };
             let cams = piney_world::camera::CamList::new(volume, eye);
-            t.step(&piney_world::systems::MapView::new(&cams, &piney_world::systems::NO_SCREEN));
+            // Mac Anu draws nothing from fieldrand.
+            let carried = &mut piney_world::systems::Carried::of(&mut kept);
+            t.step(&piney_world::systems::MapView::new(&cams, &piney_world::systems::NO_SCREEN), carried);
             let s = t.systems();
             let (sky, water) = (s.get::<Sky>().unwrap(), s.get::<Water>().unwrap());
             let (models, objects) = (s.get::<StaticModels>().unwrap(), s.get::<StaticObjects>().unwrap());
@@ -376,6 +425,7 @@ fn props_command(
                 bg,
                 out.join(", ")
             );
+            props.kept[n(1) as usize] = Some(kept);
         }
         "townobj" => {
             let t = town(props, archive, volume, n(1));
@@ -386,6 +436,7 @@ fn props_command(
         }
         "townreset" => {
             props.towns = [None, None];
+            props.kept = [None, None];
             println!("{{}}");
         }
         "gate" => {
@@ -635,11 +686,11 @@ struct PcRun {
 
 #[derive(Default)]
 struct Pcs {
-    town01: Option<SceneFile>,
+    town01: Option<piney_data::keyed::Keyed<SceneFile>>,
     models: Option<Vec<HitModel>>,
     /// The battle's tables and Kite's body, for his `ccPlayer`.
-    data: Option<std::rc::Rc<piney_world::combat::BattleData>>,
-    body: Option<std::rc::Rc<piney_world::chara::body::Body>>,
+    data: Option<piney_data::keyed::Keyed<piney_world::combat::BattleData>>,
+    body: Option<piney_data::keyed::Shared<piney_world::chara::body::Body>>,
     run: Option<PcRun>,
 }
 
@@ -779,8 +830,7 @@ fn pcs_command(cmd: &str, w: &[&str], archive: &Arc<Archive>, iso: &mut Iso, pcs
     let volume = iso.volume().unwrap();
     if pcs.town01.is_none() {
         pcs.town01 = Some(SceneFile::read(archive, "town01").unwrap());
-        let c = Ccs::parse(archive.inflate_named("town01").unwrap()).unwrap();
-        pcs.models = Some(HitModel::read(volume, &c).unwrap());
+        pcs.models = Some(HitModel::read(volume, pcs.town01.as_ref().unwrap()).unwrap());
         pcs.data = Some(kite_run::data(iso));
         pcs.body = Some(kite_run::body(archive));
     }
@@ -802,8 +852,7 @@ fn pcs_command(cmd: &str, w: &[&str], archive: &Arc<Archive>, iso: &mut Iso, pcs
             let mut regist = n(2) as i32;
             let pool = pc_pool(volume, n(3), n(4));
             let mut spcs = piney_world::chara::party::Spcs::new_game();
-            for k in 0..5 {
-                let r = &mut spcs.registry[k];
+            for (k, r) in spcs.registry.iter_mut().enumerate().take(5) {
                 (r.id, r.boot_param) = (n(6 + k) as i32, n(11 + k) as i32);
             }
             spcs.registry_num = n(5) as i32;
@@ -811,7 +860,7 @@ fn pcs_command(cmd: &str, w: &[&str], archive: &Arc<Archive>, iso: &mut Iso, pcs
             for (k, e) in entries.iter_mut().enumerate() {
                 *e = [n(16 + 3 * k) as i16, n(17 + 3 * k) as i16, 0, n(18 + 3 * k) as i16];
             }
-            regist += piney_world::world::town_npc_entries(&entries);
+            regist += entries.iter().filter(|e| piney_event::vm::is_town_npc(e)).count() as i32;
             let rows =
                 piney_world::world::register_event_npcs(&mut spcs, &mut regist, &entries, &mut mt, Some(pool)).unwrap();
             let next = piney_battle::rand::Rng::rand(&mut mt);
@@ -984,7 +1033,7 @@ fn pcs_command(cmd: &str, w: &[&str], archive: &Arc<Archive>, iso: &mut Iso, pcs
                     player_dirc: kite_dirc,
                     cams: &mut r.kite.camera.list,
                     hits: &mut r.hits,
-                    rand: &mut r.kite.combat.rand,
+                    rand: &mut r.kite.gens.rand,
                     cc: &mut r.cc,
                     save: &mut r.save,
                     race: None,
@@ -996,6 +1045,32 @@ fn pcs_command(cmd: &str, w: &[&str], archive: &Arc<Archive>, iso: &mut Iso, pcs
         _ => return false,
     }
     true
+}
+
+/// The `gcmnload` request: the registry's (id, partyFlag, bootParam) rows,
+/// `registryNum`, `memberChar` as registry slots (-1 null), `memberID`,
+/// `num`, the stored conditions' count and whether `StartPos` is zero.
+fn gcmn_load_probe(log_in: bool) -> String {
+    let mut c = piney_world::carry::Carry::power_on(piney_data::volume::Volume::Inf);
+    c.load_gcmn();
+    if log_in {
+        c.log_in();
+    }
+    let s = &c.gcmn.spcs;
+    let reg: Vec<String> =
+        s.registry.iter().map(|r| format!("[{}, {}, {}]", r.id, r.party_flag, r.boot_param)).collect();
+    let mc =
+        s.member_char.map(|m| m.and_then(|id| s.registry.iter().position(|r| r.id == id)).map_or(-1, |k| k as i32));
+    format!(
+        "{{\"reg\": [{}], \"reg_num\": {}, \"mc\": {:?}, \"mid\": {:?}, \"num\": {}, \"stored\": {}, \"start_zero\": {}}}",
+        reg.join(", "),
+        s.registry_num,
+        mc,
+        s.member_id,
+        s.num,
+        s.store.iter().filter(|r| **r != piney_world::chara::party::StoredCondition::ZERO).count(),
+        c.gcmn.start_pos == Default::default(),
+    )
 }
 
 /// The `party` request ([`piney_world::chara::party::Spcs`] against `ccParty` and
@@ -1171,8 +1246,8 @@ fn gate_probe(w: &[&str], volume: piney_data::volume::Volume) -> String {
         if a != 0xffff_ffff {
             act = a as i32 as i16;
         }
-        for m in 0..3 {
-            cam.markers[m] = [next(), next(), next(), ee::ONE];
+        for mk in cam.markers.iter_mut().take(3) {
+            *mk = [next(), next(), next(), ee::ONE];
         }
         let k = Kite {
             pos: &mut pos,

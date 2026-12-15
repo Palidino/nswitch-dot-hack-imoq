@@ -20,8 +20,8 @@ use piney_world::systems::scrolls::Scrolls;
 use piney_world::systems::sky::Sky;
 use piney_world::systems::statics::{StaticModels, StaticObjects};
 use piney_world::systems::water::Water;
+use piney_world::systems::{Carried, MapView, NO_SCREEN};
 use piney_world::systems::{Drawn, Kind, Piece};
-use piney_world::systems::{MapView, NO_SCREEN};
 use piney_world::town::dun_loireag::{CLOUD_SKY, SUN};
 use piney_world::town::{Town, water_st};
 
@@ -107,6 +107,8 @@ fn main() {
     let volume = iso.volume().unwrap();
     let archive = Arc::new(Archive::new(iso.read_path("DATA/DATA.BIN").unwrap()).unwrap());
     let mut town: Option<Town> = None;
+    let mut rng = Rng::POWER_ON;
+    let mut kept = piney_desktop::SaveState::fresh();
     let mut waters: [Option<piney_world::town::WaterZero>; 2] = [None, None];
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
@@ -116,8 +118,9 @@ fn main() {
         let v4 = |i: usize| -> V4 { [n(i), n(i + 1), n(i + 2), n(i + 3)] };
         match w.first().copied() {
             Some("new") => {
-                let mut t = Town::open(&archive, volume, 1, n(1) != 0).unwrap();
-                t.set_field_rand(Rng::new(n(2)));
+                let t = Town::open_with(&archive, volume, 1, n(1) != 0, &mut rng).unwrap();
+                rng = Rng::new(n(2));
+                kept = piney_desktop::SaveState::fresh();
                 println!("{}", state(&t));
                 town = Some(t);
             }
@@ -130,7 +133,7 @@ fn main() {
                 let cam = Cam { pos: eye, view, rot, rot3: rot2, kind, ..Cam::default() };
                 let cams = CamList::new(volume, cam);
                 let v = MapView { player, puppet_show: puppet, ..MapView::new(&cams, &NO_SCREEN) };
-                t.step(&v);
+                t.step(&v, &mut Carried::with_rng(&mut rng, &mut kept));
                 let s = t.systems();
                 let (sky, water, clouds) =
                     (s.get::<Sky>().unwrap(), s.get::<Water>().unwrap(), s.get::<Clouds>().unwrap());
@@ -184,8 +187,8 @@ fn main() {
                     water.uv,
                     list([scrolls.uv(0), scrolls.uv(1)]),
                     bg,
-                    t.core.field_rand.map_or(0, |r| r.seed),
-                    water.u,
+                    rng.seed,
+                    kept.main.statics.town02_water,
                     list(&scrolls.v)
                 );
             }

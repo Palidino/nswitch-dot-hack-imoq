@@ -26,7 +26,7 @@ const ONE: F = 0x3f80_0000;
 const PI: F = 0x4049_0fdb;
 /// The fourth fight's own particle rows, `distSW` off but for the smoke,
 /// the beams' bursts and the ball's gathering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Make {
     /// `InitWallGpStart`: each place's walls (`WallGp`, `WallGp2`) and its
     /// rising light (`CoreAppGp`, `CoreAppGp2`); the fourth place's rows
@@ -97,7 +97,7 @@ impl Make {
 
 /// `ccBossKyvia04`'s own members (Infection's DWARF; Quarantine's
 /// +0x29614 and +0x29618 the rebirth's flag and count) beside its places.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Fourth {
     /// `FightFlg`: the EX turn on.
     pub fight_flg: u8,
@@ -118,7 +118,7 @@ impl Fourth {
 
 /// The fourth fight's places, the disc's stages there: where each core
 /// rises, the walls and gates between them, and how far Kite has come.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Places {
     /// +0x29351: Kite at the core's place, its rise running.
     pub rising: u8,
@@ -230,8 +230,8 @@ fn init_wall_gp_start(f: &mut Places, cx: &mut Cx) {
     let at = add(f.core_appear_pos[3], up);
     let to = add(f.wall_pos2[3], up);
     particles(cx, Gen::Fourth(Make::Wall2(3)), Place::Line(at, to), Some(Held::Wall2(3)));
-    for k in 0..4 {
-        f.made[k][3] = true;
+    for m in &mut f.made {
+        m[3] = true;
     }
     for k in 1..4u8 {
         for h in [Held::Wall(k), Held::Wall2(k), Held::CoreApp(k), Held::CoreApp2(k)] {

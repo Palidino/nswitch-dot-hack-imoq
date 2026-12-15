@@ -16,6 +16,7 @@ use crate::skill::check_type_of;
 use crate::tables::Tables;
 
 /// What an affect needs from outside the characters.
+#[derive(Clone)]
 pub struct AffectCtx<'a> {
     pub party: &'a Party,
     /// `ccMenu` exists (it does in the field): the party panel can shake.
@@ -276,7 +277,7 @@ fn store(ch: &mut Char, hp: i16, sp: i16) {
 }
 
 /// Which character, Kite or a party member the AI drives.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Kind {
     Player,
     Fellow,

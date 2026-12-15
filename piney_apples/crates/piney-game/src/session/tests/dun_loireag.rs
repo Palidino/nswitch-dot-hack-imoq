@@ -159,11 +159,12 @@ fn the_gate_warps_to_dun_loireag_and_back() {
     let mut d = Iso::open(&iso).unwrap();
     let mut state = crate::world::new_game_state(&mut d).unwrap();
     state.save.set_i16(offset::TOWN_MOVE_FLAG, 0b11);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, None, scene, None).unwrap();
     let f = warp(&mut s, 1, 4000).unwrap_or_else(|| panic!("not in Dun Loireag: {}", Mode::title(&s)));
     eprintln!("Dun Loireag after {f} frames: {}", Mode::title(&s));
-    assert_eq!((s.scene.area, s.scene.town, s.scene.server), (0, 1, 1));
+    let scene = s.scene();
+    assert_eq!((scene.area, scene.town, scene.server), (0, 1, 1));
     let Stage::Area(w) = &s.stage else { unreachable!() };
     if !w.in_town() {
         unreachable!()
@@ -175,7 +176,8 @@ fn the_gate_warps_to_dun_loireag_and_back() {
     assert_eq!((p[0], p[1]), (0.0, 3500.0));
     let f = warp(&mut s, 0, 4000).unwrap_or_else(|| panic!("not back in Mac Anu: {}", Mode::title(&s)));
     eprintln!("Mac Anu after {f} frames: {}", Mode::title(&s));
-    assert_eq!((s.scene.area, s.scene.town, s.scene.town_prev), (0, 0, 1));
+    let scene = s.scene();
+    assert_eq!((scene.area, scene.town, scene.town_prev), (0, 0, 1));
 }
 
 /// The gate menu opening in Mac Anu flashes the screen: `GateMenu`'s
@@ -187,7 +189,7 @@ fn the_gate_menu_flashes() {
     let mut d = Iso::open(&iso).unwrap();
     let mut state = crate::world::new_game_state(&mut d).unwrap();
     state.save.set_i16(offset::TOWN_MOVE_FLAG, 0b11);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, None, scene, None).unwrap();
     let mut pad = Pad::default();
     for f in 0..4000u64 {
@@ -250,7 +252,7 @@ fn story_22_reaches_dun_loireag() {
         panic!("left the town")
     }
     assert_eq!(w.world().scene().town, 1);
-    let vm = w.leave().1.unwrap();
+    let vm = w.leave().0.unwrap();
     let played: Vec<(i32, i32)> = vm
         .trace
         .iter()
@@ -283,7 +285,7 @@ fn dun_loireag_shots() {
     let mut d = Iso::open(&iso).unwrap();
     let mut state = crate::world::new_game_state(&mut d).unwrap();
     state.save.set_u8(offset::LAST_TOWN, 1);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive.clone(), None, state, None, scene, None).unwrap();
     let mut gs = piney_gs::Gs::headless(piney_gs::Assets::new(archive)).unwrap();
     let mut pad = Pad::default();
@@ -347,7 +349,7 @@ fn the_dogs_walk_their_routes_and_sit_to_talk() {
     let mut d = Iso::open(&iso).unwrap();
     let mut state = crate::world::new_game_state(&mut d).unwrap();
     state.save.set_u8(offset::LAST_TOWN, 1);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, None, scene, None).unwrap();
     let mut pad = Pad::default();
     let mut step = |s: &mut Session, b: Buttons| {
@@ -454,7 +456,7 @@ fn a_dogs_talk_line_draws_the_towns_ccrand() {
     let mut d = Iso::open(&iso).unwrap();
     let mut state = crate::world::new_game_state(&mut d).unwrap();
     state.save.set_u8(offset::LAST_TOWN, 1);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, None, scene, None).unwrap();
     let mut pad = Pad::default();
     let mut step = |s: &mut Session, b: Buttons| {
@@ -466,7 +468,7 @@ fn a_dogs_talk_line_draws_the_towns_ccrand() {
         step(&mut s, Buttons::NONE);
     }
     let town_cc = |s: &Session| match &s.stage {
-        Stage::Area(w) if w.in_town() => w.world().combat().cc.clone(),
+        Stage::Area(w) if w.in_town() => w.world().state().main.gens.cc.clone(),
         _ => panic!("left the town"),
     };
     // Kite south of dog 143 until NorainuMenu (44) opens: its first step
@@ -562,7 +564,7 @@ fn the_grunty_eats_and_grows() {
     let mut state = crate::world::new_game_state(&mut d).unwrap();
     state.save.set_u8(offset::LAST_TOWN, 1);
     state.save.set_u8(0x0cfc + 26, 3);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, None, scene, None).unwrap();
     let mut pad = Pad::default();
     let step = |s: &mut Session, pad: &mut Pad, b: Buttons| {
@@ -705,7 +707,7 @@ fn a_grown_grunty_talks_and_trades_as_its_kind() {
     let rec = piney_world::grunty::SAVE_GROWTH + 0x18;
     state.save.set_i16(rec, 3);
     state.save.set_i16(rec + 2, 28);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, None, scene, None).unwrap();
     let mut pad = Pad::default();
     let step = |s: &mut Session, pad: &mut Pad, b: Buttons| {
@@ -820,7 +822,7 @@ fn grunty_shots() {
     let mut state = crate::world::new_game_state(&mut d).unwrap();
     state.save.set_u8(offset::LAST_TOWN, 1);
     state.save.set_u8(0x0cfc + 26, 3);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive.clone(), None, state, None, scene, None).unwrap();
     let mut gs = piney_gs::Gs::headless(piney_gs::Assets::new(archive)).unwrap();
     let mut pad = Pad::default();
@@ -943,7 +945,7 @@ fn the_grown_grunty_talks() {
     state.save.set_u8(offset::LAST_TOWN, 1);
     let g = piney_world::grunty::Growth { level: 4, size: 40, ty: [1, 0, 0], food_num: -1, ..Default::default() };
     g.write(&mut state.save, 1);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, None, scene, None).unwrap();
     let mut pad = Pad::default();
     let step = |s: &mut Session, pad: &mut Pad, b: Buttons| {
@@ -1014,7 +1016,7 @@ fn a_walker_stands_through_its_talk() {
     let mut d = Iso::open(&iso).unwrap();
     let mut state = crate::world::new_game_state(&mut d).unwrap();
     state.save.set_u8(offset::LAST_TOWN, 0);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, None, scene, None).unwrap();
     let mut pad = Pad::default();
     let mut step = |s: &mut Session, b: Buttons| {
@@ -1108,7 +1110,7 @@ fn a_random_warp_counts_one_area() {
     let Some((iso, archive)) = disc() else { return };
     let mut d = Iso::open(&iso).unwrap();
     let mut state = crate::world::new_game_state(&mut d).unwrap();
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, None, scene, None).unwrap();
     let mut pad = Pad::default();
     for f in 0..8000u64 {

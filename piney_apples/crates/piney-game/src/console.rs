@@ -29,8 +29,8 @@ const HISTORY_KEEP: usize = 200;
 const LAYER: i16 = 250;
 const LINE_H: f32 = 18.0;
 /// The overlay's line height and margin, in window pixels at scale 1.
-const PX_LINE: u32 = 18;
-const PX_MARGIN: u32 = 6;
+pub(crate) const PX_LINE: u32 = 18;
+pub(crate) const PX_MARGIN: u32 = 6;
 /// A help line's second column at least, in pixels at scale 1 (further
 /// right when a command is wider), and the gap after the widest command.
 const HELP_COLUMN: u32 = 140;
@@ -129,7 +129,7 @@ impl Bar {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Console {
     pub open: bool,
     line: String,
@@ -158,6 +158,7 @@ pub struct Console {
 }
 
 /// What a key did to the console.
+#[derive(Clone)]
 pub enum Key {
     /// Nothing for the caller.
     None,
@@ -531,7 +532,7 @@ fn advance(fonts: &Fonts, c: u8) -> u32 {
     }
 }
 
-fn text_width(fonts: &Fonts, s: &[u8], scale: u32) -> u32 {
+pub(crate) fn text_width(fonts: &Fonts, s: &[u8], scale: u32) -> u32 {
     s.iter().map(|&c| advance(fonts, c) * scale).sum()
 }
 
@@ -571,7 +572,7 @@ fn wrap(fonts: &Fonts, s: &[u8], room: u32, scale: u32) -> Vec<Vec<u8>> {
 /// `s` at (x, y) in `colour`: each glyph's texels through `xasc00`'s
 /// palette (white and its black-to-white ramp), tinted, opaque; the
 /// clear index left alone. Glyphs past the right edge are dropped.
-fn text(fonts: &Fonts, o: &mut Overlay, mut x: u32, y: u32, s: &[u8], colour: [u8; 3], scale: u32) {
+pub(crate) fn text(fonts: &Fonts, o: &mut Overlay, mut x: u32, y: u32, s: &[u8], colour: [u8; 3], scale: u32) {
     for &c in s {
         let c = if (0x20..0x80).contains(&c) { c } else { b'?' };
         let adv = advance(fonts, c) * scale;
@@ -586,7 +587,7 @@ fn text(fonts: &Fonts, o: &mut Overlay, mut x: u32, y: u32, s: &[u8], colour: [u
                     if i == 0 || j as u32 >= w {
                         continue;
                     }
-                    let p = fonts.palette.get(usize::from(i)).map_or([255; 4], |c| c.0);
+                    let p = fonts.palette.as_deref().and_then(|p| p.0.get(usize::from(i))).map_or([255; 4], |c| c.0);
                     let lum = u32::from(p[0].max(p[1]).max(p[2]));
                     let px = colour.map(|k| (u32::from(k) * lum / 255) as u8);
                     for sy in 0..scale {
@@ -602,7 +603,7 @@ fn text(fonts: &Fonts, o: &mut Overlay, mut x: u32, y: u32, s: &[u8], colour: [u
     }
 }
 
-fn put(o: &mut Overlay, x: u32, y: u32, px: [u8; 4]) {
+pub(crate) fn put(o: &mut Overlay, x: u32, y: u32, px: [u8; 4]) {
     if x < o.width && y < o.height {
         let at = ((y * o.width + x) * 4) as usize;
         o.rgba[at..at + 4].copy_from_slice(&px);
@@ -700,15 +701,41 @@ mod tests {
             c.commands,
             [
                 "deflicker",
+                "fast_forward_button",
+                "fast_forward_key",
+                "fast_forward_mode",
+                "fast_forward_speed",
                 "fps_cap",
                 "fullscreen",
                 "hud_scale",
                 "import_card",
+                "load_state_button",
+                "load_state_key",
                 "memory",
+                "no_cheese_dungeons",
+                "old_worlds_mail",
                 "pad_log",
                 "pads",
                 "render_scale",
+                "rewind",
+                "rewind_button",
+                "rewind_key",
+                "rewind_memory",
+                "rewind_seconds",
+                "rewind_to",
+                "rule",
+                "rules",
+                "save_state_button",
+                "save_state_key",
                 "settings",
+                "state_button",
+                "state_load",
+                "state_save",
+                "state_slot",
+                "state_slot_next_button",
+                "state_slot_next_key",
+                "state_slot_previous_button",
+                "state_slot_previous_key",
                 "story",
                 "version",
                 "vsync"

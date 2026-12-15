@@ -25,7 +25,7 @@ use crate::ee::V4;
 
 /// A weapon's trail this frame (`dispCell`'s packets): the strips and the
 /// lines, each as `makePacket` was given them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Trail {
     pub polys: Vec<Pair>,
     pub lines: Vec<Pair>,
@@ -33,7 +33,7 @@ pub struct Trail {
 
 /// The enemies' weapon controllers by scene index, with the matrix each
 /// was last drawn at.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Weapons {
     pub ctrl: HashMap<usize, WeaponCtrl>,
     pub last: HashMap<usize, M4>,
@@ -47,6 +47,7 @@ pub struct Weapons {
 
 /// What the controller asks of the battle: an enemy's nodes, Kite's frame,
 /// the camera.
+#[derive(Clone)]
 struct World<'a> {
     actor: Option<&'a Actor>,
     matrix: Option<M4>,

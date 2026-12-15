@@ -10,8 +10,7 @@ mod draw;
 mod gif;
 mod vu1;
 
-use std::sync::Arc;
-
+use piney_data::keyed::KeyedSync;
 use piney_data::shadow::ShadowMesh;
 use piney_data::vu0::{F, M4, V4};
 use piney_draw::{Cmd, ShadowGroup, ShadowPass, ShadowVolume, VolumeMesh};
@@ -34,24 +33,25 @@ const ZURE: [[i32; 2]; 10] =
     [[0, 0], [16, 16], [-16, -16], [0, 14], [-14, -8], [14, -8], [16, 16], [-16, 16], [16, -16], [-16, -16]];
 
 /// A volume `AddPacket` took: its mesh and what `Draw` sent VU1.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Cast {
-    mesh: Arc<ShadowMesh>,
+    mesh: KeyedSync<ShadowMesh>,
     setup: Setup,
 }
 
 /// One alpha's volumes, in the order `AddPacket` chained them.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Group {
     alpha: u8,
     casts: Vec<Cast>,
-    /// [`crate::GPU_SHADOWS`]'s casts.
+    /// [`crate::GPU_SHADOWS`]'s casts. Draw-only: a save state holds none.
+    #[serde(skip)]
     volumes: Vec<ShadowVolume>,
 }
 
 /// `ccShadowPacket` (0x160 bytes, `docs/engine/shadow.md`): its buffer,
 /// darkness and layer, and this frame's volumes by shadow alpha.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShadowPacket {
     /// Its layer's priority.
     pub layer: i16,
@@ -170,7 +170,7 @@ impl ShadowPacket {
 /// The draw environment's shadow (`ccDrawEnv` +0x8c to +0xa4), the packets
 /// `WORLD_MAN::GO` made (`ccShadowPacket::root`), and the VU state the
 /// shadow draws leave for the next.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Shadows {
     pub packets: Vec<ShadowPacket>,
     /// +0x8c: the packet shadows go to; None casts nothing.
@@ -235,7 +235,7 @@ impl std::hash::Hasher for Spread {
     }
 }
 
-type Cache = std::collections::HashMap<usize, (Arc<ShadowMesh>, Arc<VolumeMesh>), std::hash::BuildHasherDefault<Spread>>;
+type Cache = std::collections::HashMap<usize, (KeyedSync<ShadowMesh>, std::sync::Arc<VolumeMesh>), std::hash::BuildHasherDefault<Spread>>;
 
 thread_local! {
     /// [`volume_mesh`]'s, by the mesh's address (the mesh kept with it, so
@@ -244,32 +244,32 @@ thread_local! {
 }
 
 /// A shadow mesh's [`VolumeMesh`], made once while the mesh lives.
-fn volume_mesh(mesh: &Arc<ShadowMesh>) -> Arc<VolumeMesh> {
+fn volume_mesh(mesh: &KeyedSync<ShadowMesh>) -> std::sync::Arc<VolumeMesh> {
     VOLUMES.with_borrow_mut(|cache| volume_mesh_in(cache, mesh))
 }
 
-fn volume_mesh_in(cache: &mut Cache, mesh: &Arc<ShadowMesh>) -> Arc<VolumeMesh> {
+fn volume_mesh_in(cache: &mut Cache, mesh: &KeyedSync<ShadowMesh>) -> std::sync::Arc<VolumeMesh> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let at = Arc::as_ptr(mesh) as usize;
+    let at = std::ptr::from_ref::<ShadowMesh>(mesh) as usize;
     if let Some((_, v)) = cache.get(&at) {
-        return Arc::clone(v);
+        return std::sync::Arc::clone(v);
     }
     // Meshes only the cache still holds go (their files were let go).
     if cache.len() >= 256 {
-        cache.retain(|_, (m, _)| Arc::strong_count(m) > 1);
+        cache.retain(|_, (m, _)| m.holders() > 1);
     }
     let unit = |n: [i32; 3]| {
         let v = glam::Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32);
         v.normalize_or_zero().to_array()
     };
-    let volume = Arc::new(VolumeMesh {
+    let volume = std::sync::Arc::new(VolumeMesh {
         key: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         positions: mesh.positions.iter().map(|p| p.map(|c| f32::from(c) / 4096.0)).collect(),
         faces: mesh.normals.iter().map(|&n| unit(n)).collect(),
         tris: mesh.tris.clone(),
         edges: mesh.edges.iter().map(|e| ([e.v0, e.v1], e.face_a, e.face_b)).collect(),
     });
-    cache.insert(at, (Arc::clone(mesh), Arc::clone(&volume)));
+    cache.insert(at, (mesh.clone(), std::sync::Arc::clone(&volume)));
     volume
 }
 
@@ -293,7 +293,7 @@ impl Shadows {
     /// The owner's `ccObj::Draw` up to its shadow ([`Prelude`]), then
     /// `ccShadowModel::Draw` of a shadow mesh at `local_world`, with the
     /// environment's alpha, length and light, into the active packet.
-    pub fn cast(&mut self, mesh: &Arc<ShadowMesh>, scale: F, local_world: M4, prelude: Prelude) {
+    pub fn cast(&mut self, mesh: &KeyedSync<ShadowMesh>, scale: F, local_world: M4, prelude: Prelude) {
         use std::sync::atomic::Ordering::Relaxed;
         if crate::GPU_SHADOWS.load(Relaxed) {
             self.cast_volume(mesh, scale, &local_world);
@@ -319,14 +319,14 @@ impl Shadows {
             th: pk.height.trailing_zeros() as u8,
         };
         if let Some(setup) = draw(mesh, &v, &p, alpha_blend(), &mut self.vf21) {
-            pk.add(self.alpha.min(128), Cast { mesh: Arc::clone(mesh), setup });
+            pk.add(self.alpha.min(128), Cast { mesh: mesh.clone(), setup });
         }
     }
 
     /// [`crate::GPU_SHADOWS`]'s cast: what `ccShadowModel::Draw` would send
     /// VU1, in host floats, into the active packet; no box check (the GPU
     /// clips).
-    fn cast_volume(&mut self, mesh: &Arc<ShadowMesh>, scale: F, local_world: &M4) {
+    fn cast_volume(&mut self, mesh: &KeyedSync<ShadowMesh>, scale: F, local_world: &M4) {
         if self.view.is_none() {
             return;
         }
@@ -403,7 +403,8 @@ mod tests {
             stretch: [0; 4],
             offset: [0; 2],
         };
-        Cast { mesh: Arc::new(ShadowMesh::default()), setup }
+        let key = piney_data::shadow::ShadowKey { file: Default::default(), object: 0 };
+        Cast { mesh: KeyedSync::made_by(key, |_| Ok(ShadowMesh::default())).unwrap(), setup }
     }
 
     /// `GetPacketList`: one group per alpha, kept in descending alpha; the

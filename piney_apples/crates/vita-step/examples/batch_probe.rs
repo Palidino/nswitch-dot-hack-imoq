@@ -112,7 +112,7 @@ fn main() {
         t.frames += 1;
         t.tris += batch.verts.len() / 3;
         t.uploads += frame.uploads.len();
-        t.upload_bytes += frame.uploads.iter().map(|u| u.pixels.len() + u.clut.len() * 4).sum::<usize>();
+        t.upload_bytes += frame.uploads.iter().map(|u| u.pixels.len() + u.colours().len() * 4).sum::<usize>();
         for c in &frame.cmds {
             match c {
                 Cmd::Prim(_) => t.prims += 1,

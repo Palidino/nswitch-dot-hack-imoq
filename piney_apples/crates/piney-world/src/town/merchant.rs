@@ -7,7 +7,6 @@
 //! the quiz man turn toward Kite (`breederInfluence`); Mac Anu's five never
 //! turn (docs/engine/field-game.md, "The merchants").
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use piney_battle::geom::{get_dirc, set_dirc};
@@ -117,7 +116,7 @@ pub fn anm_tbl(id: i32, town: i32) -> Option<[&'static str; 3]> {
 }
 
 /// What a merchant's `main` did in a frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MerchantFrame {
     /// Nearer than 4600 to Kite.
     pub near: bool,
@@ -130,7 +129,7 @@ pub struct MerchantFrame {
 }
 
 /// What the Administrator's `sysopeAct` starts, for the town to carry out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SysopEvent {
     /// `effTransfer(this)`: coming or going through the gate.
     Transfer,
@@ -143,7 +142,7 @@ pub enum SysopEvent {
 }
 
 /// One merchant.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Merchant {
     /// Its row (`npcID`, +0x1f0, the base parameters' name, type flags and
     /// message table: one `ccEvMsgData` list per server), character,
@@ -156,6 +155,7 @@ pub struct Merchant {
     /// +0x1fc `anmOld`.
     pub anm_old: i32,
     /// +0x204 `anmTbl`.
+    #[serde(with = "piney_data::keyed::names")]
     pub anm_tbl: [&'static str; 3],
     /// +0x208 `transrate`: what `main` sets the transparency to (1).
     pub transrate: F,
@@ -180,7 +180,7 @@ impl Merchant {
     /// anmTbl[0], Kite at `player`.
     pub fn new(
         row: &NpcRow,
-        body: Rc<Body>,
+        body: piney_data::keyed::Shared<Body>,
         town_file: &SceneFile,
         written: &mut Vec<(String, V4)>,
         hits: &mut Hits,
@@ -206,7 +206,7 @@ impl Merchant {
     /// place), through `entryObject` and `initObject` as [`Merchant::new`].
     pub fn at(
         row: &NpcRow,
-        body: Rc<Body>,
+        body: piney_data::keyed::Shared<Body>,
         pos: V4,
         dirc: V4,
         hits: &mut Hits,
@@ -632,7 +632,7 @@ pub fn set_merchants(
 ) -> Result<Vec<Merchant>> {
     let rows = TOWN_ROWS.get(town as usize).ok_or_else(|| Error::NotFound(format!("town {town}")))?.clone();
     let event_row = (volume != Volume::Inf && event_npc).then(|| *EVENT_NPC.start() as usize + town as usize);
-    let mut bodies: Vec<(String, Rc<Body>)> = Vec::new();
+    let mut bodies: Vec<(String, piney_data::keyed::Shared<Body>)> = Vec::new();
     let mut out = Vec::new();
     for r in rows.chain(event_row) {
         let row = NpcRow::of(volume, r)?;
@@ -640,7 +640,7 @@ pub fn set_merchants(
         let body = match bodies.iter().find(|(s, _)| *s == stem) {
             Some((_, b)) => b.clone(),
             None => {
-                let b = Rc::new(Body::read(archive, &stem, TRALL)?);
+                let b = piney_data::keyed::Shared::new(Body::read(archive, &stem, TRALL)?);
                 bodies.push((stem, b.clone()));
                 b
             }
@@ -663,7 +663,7 @@ pub fn event_merchant(
     player: V4,
     at: Option<(V4, V4)>,
 ) -> Result<Merchant> {
-    let body = Rc::new(Body::read(archive, &row.stem(), TRALL)?);
+    let body = piney_data::keyed::Shared::new(Body::read(archive, &row.stem(), TRALL)?);
     let mut m = Merchant::at(row, body, ee::VF0, ee::VF0, hits, town, player)?;
     if let Some((pos, dirc)) = at {
         (m.core.ch.pos, m.core.ch.dirc) = (pos, dirc);

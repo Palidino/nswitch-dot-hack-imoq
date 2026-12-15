@@ -8,19 +8,19 @@
 //! 0 together once V is past 1. The scroll, `u$4930` and `v$4933`, is the
 //! executable's (gp 0x00378d4c, 0x00378d54) and goes on from field to field.
 
+use piney_data::keyed::Keyed;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use piney_data::Result;
 use piney_desktop::assets::SceneFile;
 
 use super::haze::{sample, sampled};
-use super::{BuildCx, Carried, CarriedMut, DrawCx, Hook, Kind, MapSystem, Others, Piece, Request, StepCx};
+use super::{BuildCx, DrawCx, Hook, Kind, MapSystem, Others, Piece, Request, StepCx};
 use crate::chara::pose::Play;
 use crate::ee::{self, F, ONE, V4};
 use crate::field::ambient::Env;
-use crate::town::{WaterZero, scroll_statics};
+use crate::town::WaterZero;
 
 /// The lake's model whose texture is the picture under it, and the
 /// material whose U the scroll writes.
@@ -33,9 +33,9 @@ const STEP: F = 0x3ba3_d70a;
 /// alike and step together), the second's model as `waterUVModifi` leaves
 /// it, the scrolled materials, and where they stand (the lake object's
 /// place at height 0).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Water {
-    eff: Rc<SceneFile>,
+    eff: Keyed<SceneFile>,
     play: Play,
     mirror: WaterZero,
     u_mat: Option<u32>,
@@ -43,12 +43,11 @@ struct Water {
     at: V4,
 }
 
-/// The lake as the last `Draw` left it (no water without a lake object),
-/// and the scroll.
-#[derive(Clone)]
+/// The lake as the last `Draw` left it (no water without a lake object);
+/// its scroll is the executable's (`ExeStatics::world_lake`).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Lake {
     water: Option<Water>,
-    pub uv: [F; 2],
     /// What the last frame wrote into the materials.
     pub shown: [u16; 2],
     pub matrix: [V4; 4],
@@ -69,7 +68,7 @@ impl Lake {
             let at = [w.pos[0].to_bits(), w.pos[1].to_bits(), w.pos[2].to_bits(), ONE];
             Some(Water { eff, play, mirror, u_mat, v_mats, at })
         });
-        Ok(Lake { water, uv: [0; 2], shown: [0; 2], matrix: [[0; 4]; 4] })
+        Ok(Lake { water, shown: [0; 2], matrix: [[0; 4]; 4] })
     }
 
     /// Where the lake stands, None without one.
@@ -107,8 +106,8 @@ impl MapSystem for Lake {
         let Some(w) = &mut self.water else { return };
         match hook {
             Hook::Draw => {
-                self.shown = [ee::vftoi12(self.uv[0]), ee::vftoi12(self.uv[1])];
-                let env = Env::of(cx);
+                self.shown = cx.carried.statics.world_lake.map(ee::vftoi12);
+                let env = Env::of(cx.core, cx.view);
                 w.at = env.p2w(env.w2p(w.at));
                 self.matrix = [[ONE, 0, 0, 0], [0, ONE, 0, 0], [0, 0, ONE, 0], w.at];
                 self.matrix[3][3] = ONE;
@@ -116,9 +115,10 @@ impl MapSystem for Lake {
                 for k in [0, 2, 1] {
                     cx.put(Kind::Lake, Piece::Anim(k));
                 }
-                self.uv = self.uv.map(|x| ee::add(x, STEP));
-                if !ee::le(self.uv[1], ONE) {
-                    self.uv = [0, 0];
+                let uv = &mut cx.carried.statics.world_lake;
+                *uv = uv.map(|x| ee::add(x, STEP));
+                if !ee::le(uv[1], ONE) {
+                    *uv = [0, 0];
                 }
             }
             Hook::Again => {}
@@ -143,13 +143,5 @@ impl MapSystem for Lake {
             edit: mirror,
             shadow: None,
         })
-    }
-
-    fn take(&mut self, c: &Carried) {
-        scroll_statics::take(&mut self.uv, c.statics, scroll_statics::WORLD_LAKE);
-    }
-
-    fn put(&self, c: &mut CarriedMut) {
-        scroll_statics::put(&self.uv, c.statics, scroll_statics::WORLD_LAKE);
     }
 }

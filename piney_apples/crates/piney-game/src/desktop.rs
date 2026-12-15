@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use piney_data::archive::Archive;
 use piney_data::iso::Iso;
+use piney_data::keyed::KeyedSync;
 use piney_data::save::{SaveData, offset};
 use piney_desktop::card::FilesCard;
 use piney_desktop::message::MessageKind as Window;
@@ -38,12 +39,9 @@ const STATUS_DESKTOP: i32 = 2;
 /// opens its own story: event 100 done on Mutation, 200 on Outbreak, 300 on
 /// Quarantine).
 pub fn boot(iso: &mut Iso, state: &mut SaveState) -> Result<Vm, String> {
-    let volume = iso.volume().map_err(|e| e.to_string())?;
-    let mut events = piney_event::official::events(iso).map_err(|e| format!("event scripts: {e}"))?.to_vec();
-    // The port's own additions (piney_event::extras: Helba's mail).
-    piney_event::extras::apply(&mut events, volume);
-    let story = Arc::new(Announcements::from_disc(iso)?);
-    Ok(boot_with(volume, events, story, state))
+    let lib = Library::of_disc(iso).map_err(|e| format!("event scripts: {e}"))?;
+    let story = Announcements::from_disc(iso)?;
+    Ok(boot_with(lib, story, state))
 }
 
 /// [`boot`] on the scripts `events`: `ccEvent::Init`, then
@@ -51,13 +49,9 @@ pub fn boot(iso: &mut Iso, state: &mut SaveState) -> Result<Vm, String> {
 /// volume's replay of the earlier stories runs their gate instructions,
 /// which read the story areas (`gate_add`'s server and words,
 /// `virus_core`'s protect items: MUT main 0x001b1fe0 GetEventAreaInfo).
-pub(crate) fn boot_with(
-    volume: piney_data::volume::Volume,
-    events: Vec<piney_event::ir::Event>,
-    story: Arc<Announcements>,
-    state: &mut SaveState,
-) -> Vm {
-    let mut vm = Vm::new(Arc::new(Library::new(volume, events)));
+pub(crate) fn boot_with(lib: Library, story: KeyedSync<Announcements>, state: &mut SaveState) -> Vm {
+    let volume = lib.volume;
+    let mut vm = Vm::new(Arc::new(lib));
     vm.init();
     let mut st = HostState { announcements: Some(story), ..HostState::default() };
     let mut h = Bridge { target: Target::Setup(state, None), st: &mut st };
@@ -66,7 +60,7 @@ pub(crate) fn boot_with(
 }
 
 /// What the runtime answers the scripts with, apart from the save.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HostState {
     /// `ccGame.status` the scripts see: 2 on the desktop, 3 on the board.
     pub(crate) status: i32,
@@ -77,7 +71,9 @@ pub(crate) struct HostState {
     /// tests, which have their own check of it).
     pub(crate) skip_name_entry: bool,
     /// What name entry is built from.
+    #[serde(with = "piney_data::keyed::disc")]
     pub(crate) iso: PathBuf,
+    #[serde(with = "piney_data::keyed::archive_opt")]
     pub(crate) archive: Option<Arc<Archive>>,
     /// This frame's pad (`ccSys.pad[0]`).
     pub(crate) pad: Pad,
@@ -99,7 +95,7 @@ pub(crate) struct HostState {
     pub(crate) frame_rate: Option<u32>,
     /// The story areas the gate instructions read and the text of
     /// `DispInfo`'s announcements.
-    pub(crate) announcements: Option<Arc<Announcements>>,
+    pub(crate) announcements: Option<KeyedSync<Announcements>>,
     /// Every announcement's lines, as shown.
     pub(crate) announced: Vec<Vec<Vec<u8>>>,
     /// The `area` instruction's story area and its words, and the `scene`
@@ -108,6 +104,9 @@ pub(crate) struct HostState {
     pub(crate) change: Option<crate::field_host::SceneChange>,
     /// The scripts' last write to `game.pauseFlag` (`staff_roll`).
     pub(crate) pause_write: Option<bool>,
+    /// The scripts' `overlay 3` loaded GCMN.PRG since the session last
+    /// looked ([`crate::mode::Mode::take_gcmn_load`]).
+    pub(crate) gcmn_loaded: bool,
 }
 
 impl HostState {
@@ -126,10 +125,10 @@ impl HostState {
 }
 
 /// The announcements' text from the disc at `iso`, read once.
-pub(crate) fn announcements(iso: &std::path::Path) -> Option<Arc<Announcements>> {
+pub(crate) fn announcements(iso: &std::path::Path) -> Option<KeyedSync<Announcements>> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static READ: OnceLock<Mutex<HashMap<PathBuf, Arc<Announcements>>>> = OnceLock::new();
+    static READ: OnceLock<Mutex<HashMap<PathBuf, KeyedSync<Announcements>>>> = OnceLock::new();
     let mut read = READ.get_or_init(Default::default).lock().ok()?;
     if let Some(a) = read.get(iso) {
         return Some(a.clone());
@@ -138,7 +137,6 @@ pub(crate) fn announcements(iso: &std::path::Path) -> Option<Arc<Announcements>>
         crate::open_disc(iso).map_err(|e| e.to_string()).and_then(|mut disc| Announcements::from_disc(&mut disc));
     match made {
         Ok(a) => {
-            let a = Arc::new(a);
             read.insert(iso.to_path_buf(), a.clone());
             Some(a)
         }
@@ -185,7 +183,13 @@ impl Bridge<'_> {
     }
 
     fn state_mut(&mut self) -> &mut SaveState {
-        match &mut self.target {
+        self.target.state_mut()
+    }
+}
+
+impl Target<'_> {
+    fn state_mut(&mut self) -> &mut SaveState {
+        match self {
             Target::Setup(state, _) => state,
             Target::Desktop(d) => d.state_mut(),
             Target::TopPage(t) => t.state_mut(),
@@ -206,6 +210,11 @@ impl Host for Bridge<'_> {
             Target::Desktop(d) => &mut d.state_mut().save,
             Target::TopPage(t) => &mut t.state_mut().save,
         }
+    }
+
+    fn rules(&mut self) -> Option<(&mut piney_rules::Book, &mut SaveData)> {
+        let s = self.target.state_mut();
+        Some((&mut s.rules, &mut s.save))
     }
 
     fn game(&self) -> Game {
@@ -465,11 +474,12 @@ impl Host for Bridge<'_> {
     /// `overlay`: the game loads DEMO.PRG, DESKTOP.PRG, TOPPAGE.PRG or
     /// GCMN.PRG over its overlay region before a mode change. The port
     /// keeps every overlay's code at once; GCMN.PRG's load brings back its
-    /// data (nine scripts' `overlay 3` before their movies; event 314's
-    /// goes on into field 126 without a log in).
+    /// data and zeroes its bss (nine scripts' `overlay 3` before their
+    /// movies; event 314's goes on into field 126 without a log in).
     fn load_overlay(&mut self, which: piney_event::host::Overlay) {
         if which == piney_event::host::Overlay::Gcmn {
             self.state_mut().load_gcmn();
+            self.st.gcmn_loaded = true;
         }
     }
 
@@ -488,11 +498,11 @@ impl Host for Bridge<'_> {
     /// at a time. A stream not on this disc counts as played.
     fn stream(&mut self, num: i16) {
         let iso = self.st.iso.clone();
-        let save = self.state_ref().clone();
         let game = piney_audio::stream::StreamGame { status: self.st.status, field: 0 };
         let data = self.st.archive.clone();
+        let Bridge { target, st } = self;
         let started = usize::try_from(num).map_err(|_| format!("stream {num}")).and_then(|n| {
-            StreamPlayer::event(&iso, data.as_deref(), n, &save, game, FileList::Desktop, &mut self.st.events)
+            StreamPlayer::event(&iso, data.as_deref(), n, target.state_mut(), game, FileList::Desktop, &mut st.events)
         });
         match started {
             Ok(p) => self.st.stream = Some(p),
@@ -506,20 +516,18 @@ impl Host for Bridge<'_> {
         if w == Wait::StaffRoll {
             return self.desktop().is_some_and(|d| d.staff_roll_running());
         }
-        let st = &mut *self.st;
         if w != Wait::Stream {
             return false;
         }
+        let Bridge { target, st } = self;
         let Some(p) = &mut st.stream else { return false };
-        match p.step(&st.pad, &mut st.events) {
+        match p.step(&st.pad, &mut target.state_mut().main.gens.rand, &mut st.events) {
             Some(f) => {
                 st.stream_frame = Some(f);
                 true
             }
             None => {
-                let rand = p.rand();
                 st.stream = None;
-                self.state_mut().rand = rand;
                 false
             }
         }
@@ -545,6 +553,7 @@ impl Host for Bridge<'_> {
 }
 
 /// Where the mode is.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Stage {
     /// `ccSetupDesktop`'s waits: the event task's pass at `phase` (0, then
     /// 2) runs one event frame per game frame on the save until it settles.
@@ -560,6 +569,7 @@ enum Stage {
     Gone,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct DesktopMode {
     stage: Stage,
     /// The event scripts, when they run.
@@ -567,8 +577,11 @@ pub struct DesktopMode {
     st: HostState,
     frames: u64,
     /// What the desktop is built from when the setup ends.
+    #[serde(with = "piney_data::keyed::disc")]
     iso: PathBuf,
+    #[serde(with = "piney_data::keyed::archive")]
     archive: Arc<Archive>,
+    #[serde(with = "piney_data::keyed::card")]
     card: Option<PathBuf>,
     /// `ccSaveSys`'s port and file for the Data screen, when the title
     /// left them somewhere.
@@ -761,6 +774,27 @@ impl DesktopMode {
         }
     }
 
+    /// The save state the desktop holds: its set-up's, then its play's.
+    pub(crate) fn save_state_mut(&mut self) -> Option<&mut SaveState> {
+        match &mut self.stage {
+            Stage::Play(d) => Some(d.state_mut()),
+            Stage::Setup { save, .. } => Some(save),
+            Stage::Gone => None,
+        }
+    }
+
+    /// Not the game's: the rules' book beside the save.
+    pub fn rules_mut(&mut self) -> Option<&mut piney_rules::Book> {
+        self.save_state_mut().map(|s| &mut s.rules)
+    }
+
+    /// Not the game's: a hook the desktop's set-up tells the rules.
+    pub fn tell_rules(&mut self, volume: piney_data::volume::Volume, hook: &piney_rules::Hook) {
+        if let Some(s) = self.save_state_mut() {
+            s.rules.tell(volume, hook, &mut s.save);
+        }
+    }
+
     /// The save the desktop holds, for the main loop's play time.
     pub fn save_mut(&mut self) -> Option<&mut SaveData> {
         match &mut self.stage {
@@ -889,6 +923,10 @@ impl Mode for DesktopMode {
         sys.or(scripts)
     }
 
+    fn take_gcmn_load(&mut self) -> bool {
+        std::mem::take(&mut self.st.gcmn_loaded)
+    }
+
     fn step(&mut self, pad: &Pad) -> Frame {
         self.frames += 1;
         self.st.pad = *pad;
@@ -900,13 +938,12 @@ impl Mode for DesktopMode {
                 // The Audio screen's movie: the desktop and the event task
                 // sleep until it ends.
                 if let Some((m, slot)) = &mut self.movie {
-                    match m.step(pad, &mut self.st.events) {
+                    match m.step(pad, &mut desktop.state_mut().main.gens.rand, &mut self.st.events) {
                         Some(f) => break 'play f,
                         None => {
                             // `ccSndMoviePlayer(1, bgm)`: the music again
                             // from the start.
                             self.st.events.push(Event::SqPlay(*slot));
-                            desktop.state_mut().rand = m.rand();
                             self.movie = None;
                         }
                     }
@@ -948,10 +985,10 @@ impl Mode for DesktopMode {
                     // `SimplePlayStream`: the movie is a stream, played
                     // between `ccSndMoviePlayer(0, bgm)` and `(1, bgm)`.
                     Request::Movie { stream, bgm } => {
-                        let save = desktop.state().clone();
+                        let state = desktop.state_mut();
                         let started = usize::try_from(stream)
                             .map_err(|_| format!("stream {stream}"))
-                            .and_then(|n| StreamPlayer::movie(&self.iso, &self.archive, n, &save, &mut out));
+                            .and_then(|n| StreamPlayer::movie(&self.iso, &self.archive, n, state, &mut out));
                         match started {
                             Ok(p) => {
                                 let slot = movie_sq_slot(bgm);
@@ -1018,6 +1055,45 @@ mod tests {
         b.iter().fold(0x811c_9dc5u32, |h, &c| (h ^ u32::from(c)).wrapping_mul(0x0100_0193))
     }
 
+    static MAIL_LOG: piney_rules::Manifest = piney_rules::Manifest {
+        id: "mail_log",
+        name: "Mail log",
+        about: "a test's: every mail read, kept",
+        on_by_default: false,
+        carries: false,
+        hooks: &[piney_rules::HookKind::MailRead],
+        settings: &[],
+    };
+
+    /// A toy rule that keeps each mail read (its number, and whose for the
+    /// port's) in its saved state.
+    struct MailLog;
+
+    impl piney_rules::Rule for MailLog {
+        fn manifest(&self) -> &'static piney_rules::Manifest {
+            &MAIL_LOG
+        }
+
+        fn hook(
+            &self,
+            _: &piney_rules::Cx<'_>,
+            hook: &piney_rules::Hook,
+            state: &mut piney_rules::State,
+        ) -> Vec<piney_rules::Action> {
+            if let piney_rules::Hook::MailRead(r) = hook {
+                let mut heard: Vec<(u16, Option<String>)> = state.saved();
+                heard.push((r.mail, r.port.as_ref().map(|p| format!("{}/{}", p.rule, p.key))));
+                state.set_saved(&heard);
+            }
+            Vec::new()
+        }
+    }
+
+    fn mail_log() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| piney_rules::register(&MailLog).expect("the toy rule"));
+    }
+
     /// The Bridge as the harness's `Execute` sees the rest of the game: the
     /// desktop menu's type fixed, `ccMessage::Check` 0 until poll `poll`,
     /// every call logged with its frame.
@@ -1033,6 +1109,9 @@ mod tests {
     impl Host for Rec<'_> {
         fn save(&mut self) -> &mut SaveData {
             self.b.save()
+        }
+        fn rules(&mut self) -> Option<(&mut piney_rules::Book, &mut SaveData)> {
+            self.b.rules()
         }
         fn game(&self) -> Game {
             self.b.game()
@@ -1100,8 +1179,9 @@ mod tests {
         let init = piney_desktop::InitText::from_disc(&mut disc).unwrap();
         let mut base = SaveState::fresh_with(&init);
         piney_fieldui::newgame::new_game_on(&mut base, &mut disc, false).unwrap();
-        piney_desktop::extras::new_game(&mut base.save, volume);
-        let ann = Arc::new(Announcements::from_disc(&mut disc).unwrap());
+        let started = piney_rules::Hook::GameStarted(piney_rules::hook::GameStarted { carried: false });
+        base.rules.tell(volume, &started, &mut base.save);
+        let ann = Announcements::from_disc(&mut disc).unwrap();
         let mut n = 0;
         for line in text.lines().filter(|l| l.starts_with("announce ")) {
             let parts: Vec<Vec<&str>> = line.split(" | ").map(|p| p.split_whitespace().collect()).collect();
@@ -1402,6 +1482,9 @@ mod tests {
             assert!(setup < 2000, "the setup does not end");
         }
         assert!(setup > 61, "{setup} frames: the lines waited for no one");
+        fn helba_slot(book: &piney_rules::Book) -> u16 {
+            piney_rules::bundled::old_worlds::slot(book).expect("Helba's mail has a slot")
+        }
         fn desktop(m: &DesktopMode) -> &Desktop {
             match &m.stage {
                 Stage::Play(d) => d,
@@ -1430,7 +1513,12 @@ mod tests {
         run(&mut mode, 460..510, &[(460, Buttons::CROSS), (490, Buttons::CROSS)]);
         assert_eq!(desktop(&mode).menu_state().0, -1, "the window has closed");
         // Up to the mailer, open it and read the four mails (the game's
-        // three and the port's from Helba, piney_event::extras, on top).
+        // three and the port's from Helba, the Old Worlds rule's, on top),
+        // a toy rule hearing each read.
+        mail_log();
+        let mut config = piney_rules::Config::default();
+        config.apply_line(&piney_rules::Config::line(MAIL_LOG.id, true)).unwrap();
+        mode.rules_mut().expect("the desktop's rules").configure(&config);
         let (c, o, d) = (Buttons::CROSS, Buttons::CIRCLE, Buttons::DOWN);
         let reads = [
             (510, Buttons::UP),
@@ -1449,9 +1537,16 @@ mod tests {
             (920, o),
         ];
         run(&mut mode, 510..980, &reads);
-        let save = &desktop(&mode).state().save;
-        let helba = piney_event::extras::HELBA_MAIL as usize;
+        let state = desktop(&mode).state();
+        let save = &state.save;
+        let helba = helba_slot(&state.rules) as usize;
         assert!([4, 5, 320, helba].iter().all(|&m| save.mail(m) >= 4), "mail read");
+        let heard: Vec<(u16, Option<String>)> = state.rules.state(MAIL_LOG.id).unwrap().saved();
+        let mut mails: Vec<u16> = heard.iter().map(|h| h.0).collect();
+        mails.sort_unstable();
+        mails.dedup();
+        assert_eq!(mails, [4, 5, 320, helba as u16], "the reads the rule heard: {heard:?}");
+        assert!(heard.iter().all(|(m, port)| (*m == helba as u16) == (port.as_deref() == Some("old_worlds/helba"))));
         assert_eq!(mode.vm.as_ref().unwrap().operate(), 0, "locks released");
     }
 }

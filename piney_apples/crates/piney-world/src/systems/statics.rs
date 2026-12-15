@@ -2,10 +2,10 @@
 //! at its dummy, and `STATICOBJECT`s, the rows of its object table whose
 //! animation steps while the eye is within its clip (docs/engine/statics.md).
 
+use piney_data::keyed::Keyed;
 use std::borrow::Cow;
-use std::rc::Rc;
 
-use piney_data::light::{AnimLight, Light};
+use piney_data::light::Light;
 use piney_data::statics::{self, DrawPass, ObjTable};
 use piney_data::volume::Volume;
 use piney_data::vu0::UNIT;
@@ -19,7 +19,7 @@ use crate::draw;
 use crate::ee::{self, F, ONE, V4};
 
 /// The layer each draw pass's rows go on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PassLayers {
     pub other: i16,
     pub floor: i16,
@@ -52,7 +52,7 @@ impl PassLayers {
 #[derive(Clone, Copy, Debug)]
 pub struct ModelsDef {
     /// `RT_MODELTABLE00`, `EA_MODELTABLE02` ..: its symbol.
-    pub table: &'static str,
+    pub table: piney_data::keyed::Name,
     pub layers: PassLayers,
     pub fog: Fog,
     pub without_fog: &'static [usize],
@@ -68,7 +68,7 @@ impl ModelsDef {
 
 /// A `STATICMODEL` (0x40 bytes): `type` +0x00, its model +0x04, the
 /// dummy's position +0x10 (zero without one), `clip` +0x30.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Model {
     /// Its table row.
     pub row: usize,
@@ -80,10 +80,11 @@ pub struct Model {
 }
 
 /// The `STATICMODEL`s of a table, by row, over their file.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct StaticModels {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static ModelsDef,
-    file: Rc<SceneFile>,
+    file: Keyed<SceneFile>,
     models: Vec<Model>,
 }
 
@@ -245,7 +246,7 @@ impl MapSystem for StaticModels {
 #[derive(Clone, Copy, Debug)]
 pub struct ObjectsDef {
     /// `RT_OBJTABLE00`, `EA_OBJTABLE02` ..: its symbol.
-    pub table: &'static str,
+    pub table: piney_data::keyed::Name,
     pub anm_num: Option<usize>,
     pub layers: PassLayers,
     pub ride: &'static [usize],
@@ -261,7 +262,7 @@ impl ObjectsDef {
 /// One `STATICOBJECT` of an animation: its `ccAnm`, the root
 /// `SetMatrix_PosRotZYX(pos, rot)` gave it, the dummy's position (+0x10)
 /// and `clip` (+0x30).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Object {
     /// Its table row.
     pub row: usize,
@@ -276,20 +277,23 @@ pub struct Object {
 
 /// A light record of an object's animation and the light as the anm's
 /// last step left it.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ObjectLight {
     /// The object's index in [`StaticObjects::objects`].
     object: usize,
-    record: AnimLight,
+    /// Its record: the `index`th of its animation's.
+    records: piney_data::keyed::Keyed<crate::town::AnimLights>,
+    index: usize,
     light: Light,
 }
 
 /// The `STATICOBJECT`s of a table over their file: those whose row names
 /// an animation; and the light records of their animations.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct StaticObjects {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static ObjectsDef,
-    file: Rc<SceneFile>,
+    file: Keyed<SceneFile>,
     objects: Vec<Object>,
     lights: Vec<ObjectLight>,
 }
@@ -315,9 +319,10 @@ impl StaticObjects {
         // group, the anm their parent, as `SetAnm` leaves them.
         let mut lights = Vec::new();
         for (k, o) in objects.iter().enumerate() {
-            for record in crate::town::anim_lights(file, o.play.anim)?.1 {
+            let records = crate::town::AnimLights::of(file, o.play.anim)?;
+            for (index, record) in records.0.iter().enumerate() {
                 let light = record.at(o.play.posed, &o.root);
-                lights.push(ObjectLight { object: k, record, light });
+                lights.push(ObjectLight { object: k, records: records.clone(), index, light });
             }
         }
         Ok(StaticObjects { def, file: file.clone(), objects, lights })
@@ -366,7 +371,7 @@ impl StaticObjects {
                 o.play.forward(&self.file);
                 // `_AnimateForward`'s SetAnmCtrlWork moves its lights.
                 for l in self.lights.iter_mut().filter(|l| l.object == k) {
-                    l.light = l.record.at(o.play.posed, &o.root);
+                    l.light = l.records.0[l.index].at(o.play.posed, &o.root);
                 }
                 out.push(o.row);
             }
@@ -449,6 +454,10 @@ mod tests {
     /// `anmNum` 0), so every object the loader skips is one no class makes.
     #[test]
     fn every_built_object_row_names_an_animation() {
+        if !Volume::ALL.into_iter().all(piney_data::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         for v in Volume::ALL {
             for t in statics::of(v).1 {
                 for (row, r) in t.rows.iter().enumerate() {

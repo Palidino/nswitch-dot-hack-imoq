@@ -23,8 +23,8 @@ pub mod sky;
 #[doc(alias = "EVENTAREA01")]
 pub mod truths_core;
 
+use piney_data::keyed::Keyed;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::Mat4;
@@ -37,7 +37,6 @@ use piney_data::volume::Volume;
 use piney_data::{Error, Result};
 use piney_desktop::assets::SceneFile;
 use piney_desktop::layers::Layers;
-use piney_desktop::{MOVE_TEX_ROWS, SCROLL_STATICS};
 
 use crate::area::AreaCore;
 use crate::camera::Camera;
@@ -45,11 +44,10 @@ use crate::draw::Fogging;
 use crate::ee::{F, ONE, V4};
 use crate::hit::{HitModel, Hits};
 use crate::sprite::EffSprite;
-use crate::systems::MapView;
 use crate::systems::{
-    BuildCx, Carried, CarriedMut, DrawCx, Drawn, MapCx, PlaceCx, Report, Request, Signal, Step, SystemDef, Systems,
-    paint, shorten,
+    BuildCx, DrawCx, Drawn, MapCx, PlaceCx, Report, Request, Signal, Step, SystemDef, Systems, paint, shorten,
 };
+use crate::systems::{Carried, MapView};
 use crate::town::{FogParams, TownLights};
 
 /// `WORLD_MAN::GO(1)`'s bounds for a story map: -48000..48000 both ways.
@@ -76,20 +74,8 @@ pub mod layer {
     pub const REF: i16 = 30;
 }
 
-/// Where each class's `EA_moveTex` rows keep their scroll in
-/// `SaveState::move_tex`: gcmn's data, which lasts from `ccSetupNewGame`'s
-/// load of GCMN.PRG to the next, across visits.
-pub mod move_tex {
-    /// `EA_moveTex02`'s two rows.
-    pub const EA02: usize = 0;
-    pub const EA04: usize = 2;
-    pub const EA05: usize = 3;
-    pub const EA06: usize = 4;
-    /// `EA_moveTex07`'s two rows.
-    pub const EA07: usize = 5;
-}
-
 /// What `WORLD_MAN::Enter` does from a story map's door.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Enter {
     /// Nothing (the arenas).
     Stay,
@@ -100,7 +86,7 @@ pub enum Enter {
 }
 
 /// A door's way as `WORLD_MAN::Enter` takes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Door {
     Stay,
     Dungeon,
@@ -109,7 +95,7 @@ pub enum Door {
 }
 
 /// What a story map's own scene asks of the field and the game.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StoryRequest {
     /// `ccEvent::MenuBan` / `MenuClr` (the menus' part; the field does the
     /// camera's and the party's).
@@ -136,7 +122,7 @@ pub struct StoryFrame<'a> {
 /// Where `WORLD_MAN::SetCharPosition`'s event area branches put the two
 /// others beside the leader: `side` to either side, `back` along y (the
 /// third is always 300 along y).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StartSpread {
     pub side: F,
     pub back: F,
@@ -150,7 +136,7 @@ impl StartSpread {
 }
 
 /// How `SetCharPosition` stands the party in a map.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Spread {
     /// The others about the leader ([`party_starts`]).
     About(StartSpread),
@@ -181,7 +167,7 @@ pub enum Start {
     /// writes. A dummy the file lacks is an error, unless `or_keep`
     /// (`EVENTAREA07`'s block 1: the game reads through a null chunk).
     Marker {
-        name: &'static str,
+        name: piney_data::keyed::Name,
         lanes: [Option<F>; 4],
         or_keep: bool,
     },
@@ -220,7 +206,7 @@ impl Start {
 /// `skip_missing` (`eventareaB0Light`'s omni lights).
 #[derive(Clone, Copy, Debug)]
 pub struct LightsDef {
-    pub anim: &'static str,
+    pub anim: piney_data::keyed::Name,
     pub table: &'static [&'static str],
     pub skip_missing: bool,
 }
@@ -229,9 +215,9 @@ pub struct LightsDef {
 /// class of one): the file its names are in (None the class's), its
 /// lights, fog, start, systems, and its `Draw`'s steps, awake and through
 /// a frame the tasks sleep (None the same).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct BlockDef {
-    pub file: Option<&'static str>,
+    pub file: Option<piney_data::keyed::Name>,
     pub lights: Option<LightsDef>,
     pub fog: Option<FogParams>,
     pub start: Start,
@@ -247,7 +233,7 @@ pub const BASE_BLOCK: BlockDef =
 /// How the port draws a frame the field's tasks sleep through (the game's
 /// `Draw` does not run in it; the picture stays): from the block's sleeping
 /// steps, run on a copy of the map that is then dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Asleep {
     /// The pieces as the steps leave the copy.
     Stepped,
@@ -258,7 +244,7 @@ pub enum Asleep {
 
 /// A save byte that starts a map at another block (QUA gcmn 0x0030a170:
 /// field 8's last stage once Corbenik's third form has begun).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StageByte {
     pub volume: Volume,
     pub byte: usize,
@@ -272,17 +258,17 @@ pub struct StageByte {
 /// blocks, the constructor's own start after the first block, its systems
 /// beside the blocks', and what of it outlives the scene. One `static` a
 /// map, so a def is its address.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StoryMapDef {
     pub class: StoryMapGameClass,
     pub fields: &'static [i32],
     pub volumes: &'static [Volume],
     /// The stream (+0x1a4); empty for none (the ending's).
-    pub file: &'static str,
+    pub file: piney_data::keyed::Name,
     /// Infection's for the classes that read them on every disc, None the
     /// disc's own.
     pub tables: Option<Volume>,
-    pub stage: Option<&'static str>,
+    pub stage: Option<piney_data::keyed::Name>,
     /// `ccSys.bgColor` as the class leaves it.
     pub clear: [u8; 3],
     pub spread: Spread,
@@ -292,8 +278,6 @@ pub struct StoryMapDef {
     pub stage_byte: Option<StageByte>,
     pub systems: &'static [SystemDef],
     pub asleep: Asleep,
-    /// `WORLD_MAN::Quit` spares it for a field (area 15's).
-    pub kept: bool,
     /// `ccBossEntryStart` centres the boss on the map's start (the arenas'
     /// `DMY_center01`), not on the player.
     pub boss_at_start: bool,
@@ -325,7 +309,6 @@ pub const BASE_STORY_MAP: StoryMapDef = StoryMapDef {
     stage_byte: None,
     systems: &[],
     asleep: Asleep::Stepped,
-    kept: false,
     boss_at_start: false,
 };
 
@@ -382,64 +365,45 @@ pub struct MapEnv<'a> {
     pub save: &'a SaveData,
     /// `WORLD_MAN.eventStartPos` as the last map's `SetStartPos` left it.
     pub event_start: V4,
-    /// `fieldrand` as the scene before left it.
-    pub field_rand: Rng,
-    /// gcmn's `EA_moveTex` scrolls.
-    pub move_tex: [[u32; 2]; MOVE_TEX_ROWS],
-    /// The executable's scroll statics.
-    pub scroll_statics: [u32; SCROLL_STATICS],
+    /// `fieldrand` as the scene before left it, which the constructors
+    /// draw from in place.
+    pub field_rand: &'a mut Rng,
     /// The field's default sound (`DEF_SE`).
     pub def_se: u32,
-    /// What `WORLD_MAN::Quit` kept of the map before (area 15's).
-    pub kept: Option<Kept>,
+    /// `WORLD_MAN.eventmap` (+0x444) as the set-up's `Quit` left it (only
+    /// area 15's outlives a scene).
+    pub kept: &'a mut Option<Box<StoryArea>>,
     /// The game's `ccRand`, which `EVENTAREAB8`'s rocks draw from.
     pub cc: &'a mut dyn piney_battle::rand::Rng,
 }
 
-/// What `WORLD_MAN` keeps of an area between its scenes: the dungeons made
-/// on the way in (`WORLD_MAN.dungeon[n]`, with `lastRoom`), or the story
-/// map `WORLD_MAN::Quit` spares for a field (area 15's `eventmap`).
-pub enum Kept {
-    Dungeon(Box<crate::dungeon::Dungeons>),
-    Story(Box<StoryArea>),
-}
-
 /// `GO(1)`'s map for `env.field` (`eventAreaNumber`, whose
 /// `EVENTAREA_INFO.model` is `model`), or None for a generated field: the
-/// map `WORLD_MAN::Quit` kept, coming back from a field, else a new one,
-/// gcmn's scrolls carried into it.
+/// `eventmap` `WORLD_MAN::Quit` kept whatever its number (INF main
+/// 0x001a0874), else a new one, gcmn's scrolls carried into it.
 pub fn build(env: &mut MapEnv<'_>, model: i32) -> Result<Option<Box<StoryArea>>> {
     let Some(def) = StoryMapDef::of(env.field, env.volume).filter(|_| model != 0) else { return Ok(None) };
-    let statics = env.scroll_statics;
-    if def.kept {
-        let kept = match env.kept.take() {
-            Some(Kept::Story(a)) if a.def == def && env.area_prev == crate::area::kind::FIELD => Some(a),
-            _ => None,
-        };
-        if let Some(mut a) = kept {
-            a.take(&Carried { statics: &statics, move_tex: None, field: None });
-            return Ok(Some(a));
-        }
+    if let Some(a) = env.kept.take() {
+        return Ok(Some(a));
     }
-    let mut a = StoryArea::new(def, env)?;
-    let move_tex = env.move_tex;
-    a.take(&Carried { statics: &statics, move_tex: Some(&move_tex), field: None });
-    Ok(Some(Box::new(a)))
+    Ok(Some(Box::new(StoryArea::new(def, env)?)))
 }
 
 /// A story map as `WORLD_MAN.eventmap` holds it: its def, the core every
 /// area holds, its block, the blocks' own files, its systems and what its
 /// last `Draw` made.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct StoryArea {
+    #[serde(with = "piney_data::keyed::fixed")]
     pub def: &'static StoryMapDef,
-    /// The stream, the block's lights, the collision, `fieldrand` when a
-    /// system draws from it (None leaves the game's as the map found it),
-    /// `eventStartPos` as the last `SetStartPos` left it.
+    /// The stream, the block's lights, the collision, `eventStartPos` as
+    /// the last `SetStartPos` left it.
     pub core: AreaCore,
     /// `blk`: the block `ChangeBlock` made last.
     pub block: i32,
+    #[serde(with = "piney_data::keyed::archive")]
     archive: Arc<Archive>,
-    files: Vec<Option<Rc<SceneFile>>>,
+    files: Vec<Option<Keyed<SceneFile>>>,
     systems: Systems,
     frame: Vec<Drawn>,
 }
@@ -449,24 +413,17 @@ impl StoryArea {
     /// systems, the first block (or the save's), then its own start.
     pub fn new(def: &'static StoryMapDef, env: &mut MapEnv) -> Result<StoryArea> {
         let file = match def.file {
-            "" => Rc::new(SceneFile::empty()),
-            stem => Rc::new(SceneFile::read(env.archive, stem)?),
+            "" => SceneFile::empty(),
+            stem => SceneFile::read(env.archive, stem)?,
         };
         let files = def
             .blocks
             .iter()
-            .map(|b| b.file.map(|stem| SceneFile::read(env.archive, stem).map(Rc::new)).transpose())
+            .map(|b| b.file.map(|stem| SceneFile::read(env.archive, stem)).transpose())
             .collect::<Result<_>>()?;
         let lights = TownLights { volume: env.volume, ..TownLights::default() };
         let hits = event_hits(env.volume, env.def_se);
-        let core = AreaCore {
-            file: file.clone(),
-            hits,
-            lights,
-            field_rand: None,
-            start: env.event_start,
-            written: Vec::new(),
-        };
+        let core = AreaCore { file: file.clone(), hits, lights, start: env.event_start, written: Vec::new() };
         let mut a = StoryArea {
             def,
             core,
@@ -490,26 +447,23 @@ impl StoryArea {
             file: &file,
             stem: def.file,
             crisis: false,
-            rng: env.field_rand,
+            rng: &mut *env.field_rand,
             map: Some(map),
             cc: shorten(Some(&mut *env.cc)),
             field: None,
             made: Vec::new(),
             rooms: None,
         };
-        let systems = Systems::build(def.systems, &mut cx)?;
-        let mut rng = cx.rng;
-        a.systems = systems;
-        a.make_block(0, env.area_prev, &mut rng, map, shorten(Some(&mut *env.cc)))?;
+        a.systems = Systems::build(def.systems, &mut cx)?;
+        a.make_block(0, env.area_prev, env.field_rand, map, shorten(Some(&mut *env.cc)))?;
         if let Some(s) = def.stage_byte.filter(|s| s.volume == env.volume && env.save.record()[s.byte] != 0) {
-            a.make_block(s.block, env.area_prev, &mut rng, map, None)?;
+            a.make_block(s.block, env.area_prev, env.field_rand, map, None)?;
         }
         if let Some(start) = &def.start
             && let Some(at) = start.of(&a.core.file, env.area_prev)?
         {
             a.core.start = at;
         }
-        a.core.field_rand = def.uses_rand().then_some(rng);
         Ok(a)
     }
 
@@ -534,16 +488,14 @@ impl StoryArea {
             file: &file,
             stem: self.def.file,
             crisis: false,
-            rng: *rng,
+            rng: &mut *rng,
             map: Some(map),
             cc: shorten(cc),
             field: None,
             made: Vec::new(),
             rooms: None,
         };
-        let made = self.systems.build_block(block.systems, &mut cx);
-        *rng = cx.rng;
-        made?;
+        self.systems.build_block(block.systems, &mut cx)?;
         self.block = b as i32;
         self.core.lights = match &block.lights {
             Some(l) => {
@@ -556,7 +508,7 @@ impl StoryArea {
         if let Some(at) = block.start.of(&file, area_prev)? {
             self.core.start = at;
         }
-        let hit_models = HitModel::read(volume, &file.ccs)?;
+        let hit_models = HitModel::read(volume, &file)?;
         self.core.hits.models.clear();
         let mut place = PlaceCx { core: &mut self.core, hit_models: &hit_models, rng };
         self.systems.place(&mut place);
@@ -569,27 +521,22 @@ impl StoryArea {
     }
 
     /// `ChangeBlock(block)` from a door or a script, `game.areaPrev` being
-    /// `area_prev`.
-    pub fn change_block(&mut self, block: i32, area_prev: i32) -> Result<()> {
+    /// `area_prev`, its systems drawing from `fieldrand` (`rng`).
+    pub fn change_block(&mut self, block: i32, area_prev: i32, rng: &mut Rng) -> Result<()> {
         let b = (block.max(0) as usize).min(self.def.blocks.len() - 1);
-        let mut rng = self.core.field_rand.unwrap_or(Rng::POWER_ON);
         let map = MapCx { field: -1, field_prev: -1, server: -1, save: None, stage: self.def.stage };
-        self.make_block(b, area_prev, &mut rng, map, None)?;
-        if let Some(r) = &mut self.core.field_rand {
-            *r = rng;
-        }
-        Ok(())
+        self.make_block(b, area_prev, rng, map, None)
     }
 
     /// `WORLD_MAN::Enter` from `block` (the scene's), `game.areaPrev`
     /// being `area_prev`: its door from block 0 (or -1, the
     /// constructor's), else its other.
-    pub fn enter(&mut self, block: i32, area_prev: i32) -> Result<Enter> {
+    pub fn enter(&mut self, block: i32, area_prev: i32, rng: &mut Rng) -> Result<Enter> {
         Ok(match self.def.doors[usize::from(block != 0 && block != -1)] {
             Door::Stay => Enter::Stay,
             Door::Dungeon => Enter::Dungeon,
             Door::Block(b) => {
-                self.change_block(b, area_prev)?;
+                self.change_block(b, area_prev, rng)?;
                 Enter::Block(b)
             }
         })
@@ -656,16 +603,6 @@ impl StoryArea {
         (!self.def.file.is_empty()).then_some(&*self.core.file)
     }
 
-    /// `fieldrand` as the map's draws leave it, for a map that draws from
-    /// it; None leaves the game's as the map found it.
-    pub fn field_rand(&self) -> Option<&Rng> {
-        self.core.field_rand.as_ref()
-    }
-
-    pub fn field_rand_mut(&mut self) -> Option<&mut Rng> {
-        self.core.field_rand.as_mut()
-    }
-
     /// `WORLD_MAN::GetTransMode()` and `GetTransCenter`: the centre the
     /// party rides about, while the map carries it.
     pub fn trans_center(&self) -> Option<V4> {
@@ -679,21 +616,10 @@ impl StoryArea {
         self.def.boss_at_start.then_some([x, y, z, ONE])
     }
 
-    /// What outlives the scene, into the systems.
-    pub fn take(&mut self, c: &Carried) {
-        self.systems.take(c);
-    }
-
-    /// The systems' scroll statics and gcmn's scrolls written back.
-    pub fn put(&self, statics: &mut [u32; SCROLL_STATICS], move_tex: &mut [[u32; 2]; MOVE_TEX_ROWS]) {
-        self.systems.put(&mut CarriedMut { statics, move_tex: Some(move_tex), field: None });
-    }
-
     /// The battle's call on `WORLD_MAN.eventmap`.
-    pub fn signal(&mut self, s: Signal) {
-        let mut rng = self.core.field_rand.unwrap_or(Rng::POWER_ON);
+    pub fn signal(&mut self, s: Signal, rng: &mut Rng) {
         let hit_models = Vec::new();
-        let mut cx = PlaceCx { core: &mut self.core, hit_models: &hit_models, rng: &mut rng };
+        let mut cx = PlaceCx { core: &mut self.core, hit_models: &hit_models, rng };
         self.systems.signal(s, &mut cx);
     }
 
@@ -710,7 +636,13 @@ impl StoryArea {
     /// The block's `Draw` for this frame: its steps in order, into the
     /// frame; asleep, its sleeping steps, everything they moved put back
     /// after the frame is drawn ([`StoryArea::draw`]).
-    pub fn step(&mut self, v: &MapView, awake: bool, cc: Option<&mut dyn piney_battle::rand::Rng>) {
+    pub fn step(
+        &mut self,
+        v: &MapView,
+        awake: bool,
+        cc: Option<&mut dyn piney_battle::rand::Rng>,
+        carried: &mut Carried,
+    ) {
         let block = self.block_def();
         let steps = if awake { block.order } else { block.asleep.unwrap_or(block.order) };
         self.frame.clear();
@@ -718,7 +650,7 @@ impl StoryArea {
         // the area steps its objects' anms.
         self.systems.object_lights(&mut self.core.lights.objects);
         let mut events = Vec::new();
-        self.systems.run_rand(steps, &mut self.core, v, &mut self.frame, &mut events, cc);
+        self.systems.run_rand(steps, &mut self.core, carried, v, &mut self.frame, &mut events, cc);
     }
 
     /// What the last [`StoryArea::step`] put in the frame, in its order.
@@ -747,14 +679,17 @@ impl StoryArea {
         v: &MapView,
         awake: bool,
         cc: &mut dyn piney_battle::rand::Rng,
+        carried: &mut Carried,
     ) -> Vec<EffSprite> {
-        let before = (!awake).then(|| (self.systems.clone(), self.core.field_rand));
-        self.step(v, awake, Some(cc));
-        // Asleep the map is put back as it stood: before the draw
-        // (Standing: the stepped copy's pieces drawn from it), or after.
+        let before = (!awake).then(|| (self.systems.clone(), carried.snapshot()));
+        self.step(v, awake, Some(cc), carried);
+        // Asleep the map is put back as it stood, and what it stepped in
+        // the carry: before the draw (Standing: the stepped copy's pieces
+        // drawn from it), or after.
         let after = match (before, self.def.asleep) {
-            (Some((systems, rng)), Asleep::Standing) => {
-                (self.systems, self.core.field_rand) = (systems, rng);
+            (Some((systems, kept)), Asleep::Standing) => {
+                self.systems = systems;
+                carried.restore(kept);
                 None
             }
             (before, _) => before,
@@ -764,8 +699,9 @@ impl StoryArea {
         for r in self.requests(&rows) {
             paint(layers, to_screen, &r, &mut sprites);
         }
-        if let Some((systems, rng)) = after {
-            (self.systems, self.core.field_rand) = (systems, rng);
+        if let Some((systems, kept)) = after {
+            self.systems = systems;
+            carried.restore(kept);
         }
         sprites
     }
@@ -789,10 +725,6 @@ impl crate::area::AreaMap for StoryArea {
         Some(StoryArea::clear(self))
     }
 
-    fn put(&self, out: &mut piney_desktop::SaveState) {
-        StoryArea::put(self, &mut out.scroll_statics, &mut out.move_tex);
-    }
-
     /// The map's own scene (area 43's fly-over) while the tasks are awake,
     /// then its `Draw`.
     fn disp(&mut self, cx: &mut crate::area::Disp) {
@@ -808,7 +740,7 @@ impl crate::area::AreaMap for StoryArea {
             cx.story = x.out;
         }
         let v = MapView::of(cx.camera, cx.player, cx.odd);
-        let sprites = self.draw(cx.layers, cx.to_screen, &v, cx.awake, &mut *cx.cc);
+        let sprites = self.draw(cx.layers, cx.to_screen, &v, cx.awake, &mut *cx.cc, &mut cx.carried);
         cx.sprites.extend(sprites);
     }
 
@@ -825,7 +757,7 @@ impl crate::area::AreaMap for StoryArea {
     /// back to block 0); the arenas' Enter does nothing.
     fn enter(&mut self, cx: &mut crate::area::EnterCx) -> Option<crate::area::Exit> {
         use crate::area::Exit;
-        match StoryArea::enter(self, cx.scene.block, cx.scene.area_prev) {
+        match StoryArea::enter(self, cx.scene.block, cx.scene.area_prev, cx.field_rand) {
             Ok(Enter::Stay) => None,
             Ok(Enter::Dungeon) => Some(Exit::Area { area: crate::area::kind::DUNGEON, n: 0 }),
             Ok(Enter::Block(b)) => {
@@ -838,8 +770,8 @@ impl crate::area::AreaMap for StoryArea {
         }
     }
 
-    fn signal(&mut self, s: Signal) {
-        StoryArea::signal(self, s);
+    fn signal(&mut self, s: Signal, field_rand: &mut Rng) {
+        StoryArea::signal(self, s, field_rand);
     }
 
     fn report(&self) -> Report {
@@ -850,18 +782,9 @@ impl crate::area::AreaMap for StoryArea {
         StoryArea::boss_centre(self)
     }
 
-    /// `WORLD_MAN::Quit` deletes any story map but area 15's.
-    fn into_kept(self: Box<Self>, _dungeons: crate::dungeon::Dungeons) -> Option<Kept> {
-        self.def.kept.then_some(Kept::Story(self))
-    }
-}
-
-impl StoryMapDef {
-    /// Whether any of its systems draws from `fieldrand` (the map then
-    /// holds it).
-    fn uses_rand(&self) -> bool {
-        let block = self.blocks.iter().flat_map(|b| b.systems);
-        self.systems.iter().chain(block).any(SystemDef::field_rand)
+    /// Back into `WORLD_MAN`'s `eventmap` (+0x444).
+    fn keep(self: Box<Self>, maps: &mut crate::carry::KeptMaps) {
+        maps.event_map = Some(self);
     }
 }
 
@@ -892,9 +815,67 @@ pub fn light_group<S: AsRef<str>>(
     Ok((ambient.unwrap_or([0; 4]), group, objects))
 }
 
+/// A def is written as its place in the list of them.
+impl piney_data::keyed::Static for StoryMapDef {
+    fn all() -> Vec<&'static StoryMapDef> {
+        MAPS.to_vec()
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A made map with what outlives the scene as its build left it
+    /// (`fieldrand`, the statics, gcmn's scrolls), which its steps, draws
+    /// and signals go on from.
+    #[derive(Clone)]
+    pub(crate) struct Made {
+        pub area: StoryArea,
+        pub state: piney_desktop::SaveState,
+    }
+
+    impl std::ops::Deref for Made {
+        type Target = StoryArea;
+        fn deref(&self) -> &StoryArea {
+            &self.area
+        }
+    }
+
+    impl std::ops::DerefMut for Made {
+        fn deref_mut(&mut self) -> &mut StoryArea {
+            &mut self.area
+        }
+    }
+
+    impl Made {
+        pub(crate) fn step(&mut self, v: &MapView, awake: bool, cc: Option<&mut dyn piney_battle::rand::Rng>) {
+            self.area.step(v, awake, cc, &mut Carried::of(&mut self.state));
+        }
+
+        pub(crate) fn draw(
+            &mut self,
+            layers: &mut Layers,
+            to_screen: Mat4,
+            v: &MapView,
+            awake: bool,
+            cc: &mut dyn piney_battle::rand::Rng,
+        ) -> Vec<EffSprite> {
+            self.area.draw(layers, to_screen, v, awake, cc, &mut Carried::of(&mut self.state))
+        }
+
+        pub(crate) fn change_block(&mut self, block: i32, area_prev: i32) -> Result<()> {
+            self.area.change_block(block, area_prev, &mut self.state.main.field_rand)
+        }
+
+        pub(crate) fn enter(&mut self, block: i32, area_prev: i32) -> Result<Enter> {
+            self.area.enter(block, area_prev, &mut self.state.main.field_rand)
+        }
+
+        pub(crate) fn signal(&mut self, s: Signal) {
+            self.area.signal(s, &mut self.state.main.field_rand);
+        }
+    }
 
     /// `def` as `GO(1)` makes it on `volume` from a new save on server 1,
     /// `game.areaPrev` being `area_prev` and `fieldrand` seeded `seed`.
@@ -904,7 +885,7 @@ pub(crate) mod tests {
         def: &'static StoryMapDef,
         area_prev: i32,
         seed: u32,
-    ) -> StoryArea {
+    ) -> Made {
         made_with(archive, volume, def, area_prev, seed, &SaveData::default(), 1)
     }
 
@@ -917,8 +898,10 @@ pub(crate) mod tests {
         seed: u32,
         save: &SaveData,
         server: i32,
-    ) -> StoryArea {
+    ) -> Made {
         let mut cc = piney_battle::rand::Genrand::default();
+        let mut state = piney_desktop::SaveState::fresh();
+        state.main.field_rand = Rng::new(seed);
         let mut env = MapEnv {
             archive,
             volume,
@@ -928,13 +911,12 @@ pub(crate) mod tests {
             server,
             save,
             event_start: [0, 0, 0, ONE],
-            field_rand: Rng::new(seed),
-            move_tex: [[0; 2]; MOVE_TEX_ROWS],
-            scroll_statics: [0; SCROLL_STATICS],
+            field_rand: &mut state.main.field_rand,
             def_se: 0,
-            kept: None,
+            kept: &mut None,
             cc: &mut cc,
         };
-        StoryArea::new(def, &mut env).unwrap_or_else(|e| panic!("{:?}: {e}", def.class))
+        let area = StoryArea::new(def, &mut env).unwrap_or_else(|e| panic!("{:?}: {e}", def.class));
+        Made { area, state }
     }
 }

@@ -12,6 +12,7 @@ use piney_data::dungeon::Rng;
 use piney_data::statics::DrawPass;
 use piney_data::vu0;
 use piney_data::{Error, Result};
+use piney_desktop::ExeScroll;
 use piney_desktop::assets::SceneFile;
 
 use crate::chara::pose::Play;
@@ -26,7 +27,6 @@ use crate::systems::water::{WaterDef, WaterFile, WaterSpec};
 use crate::systems::{
     BuildCx, DRAW_BG, DrawCx, Fog, Hook, Kind, MapSystem, Others, Piece, Request, Step, StepCx, SystemDef,
 };
-use crate::town::scroll_statics as statics;
 use crate::town::{BASE_TOWN, FogParams, TownDef};
 
 /// `DrawBG`'s clumps and their layers: the sky's two and the mountains'
@@ -76,7 +76,7 @@ const FLOOR_ROWS: (usize, usize) = (0, 8);
 const CRISIS_MATS: [MatScroll; 2] = [MatScroll::u("MAT_sr3dat1_2", 1), MatScroll::uv("MAT_sr3dat1_3", 1)];
 
 static MODELS: ModelsDef = ModelsDef::on("RT_MODELTABLE03", OBJ2_LAYER);
-static SCROLLS: ScrollsDef = ScrollsDef::statics(&BG_STEP, statics::TOWN03_BG, &CRISIS_MATS);
+static SCROLLS: ScrollsDef = ScrollsDef::statics(&BG_STEP, ExeScroll::Town03Bg, &CRISIS_MATS);
 static SKY_CLUMPS: SkyDef = SkyDef {
     clumps: &[
         SkyClump::on(BACK[0].0, BACK[0].1),
@@ -97,7 +97,7 @@ static WATER_DEF: WaterDef = WaterDef {
     reach: WATER_REACH,
     root: [0, 0, 0, ONE],
     spec: WATER,
-    slot: statics::TOWN03_WATER,
+    slot: ExeScroll::Town03Water,
     drawn: &[0],
     layer: OBJ_LAYER,
     copy: true,
@@ -123,7 +123,7 @@ static MINIMAP: MinimapDef = MinimapDef {
     balloons: Balloons::Always,
     dim: None,
     hold_fade: false,
-    pulse: statics::TOWN03_PULSE,
+    pulse: 2,
 };
 
 /// `ROOTTOWN03` (`town03`, `town03d` in crisis): its `Draw` is water 0 and
@@ -206,7 +206,7 @@ pub mod ship {
 }
 
 /// The `AIRSHIP` (0xd0 bytes).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Airship {
     /// +0x04 the leg (0-5), +0x0c the turn's frames left, +0x10 the wait's,
     /// +0xb0 the leg's `t`, +0xb8 the frames to the next puffs.
@@ -349,9 +349,7 @@ impl MapSystem for Airship {
         if hook != Hook::Draw {
             return;
         }
-        if let Some(rng) = &mut cx.core.field_rand {
-            self.move_(&cx.core.file, rng, cx.events);
-        }
+        self.move_(&cx.core.file, cx.carried.field_rand, cx.events);
         cx.put(Kind::Airship, Piece::Anim(0));
     }
 
@@ -404,7 +402,8 @@ mod tests {
         let Some(mut t) = town() else { return };
         let cams = crate::camera::CamList::default();
         let v = MapView::new(&cams, &crate::systems::NO_SCREEN);
-        t.step(&v);
+        let mut state = piney_desktop::SaveState::fresh();
+        t.step(&v, &mut crate::systems::Carried::of(&mut state));
         let p = |k: Kind, piece: Piece| Drawn::Piece(k, piece);
         assert_eq!(
             &t.frame()[..7],
@@ -421,7 +420,7 @@ mod tests {
         assert_eq!(t.frame().last(), Some(&Drawn::Map));
         let mut frames = 1;
         while t.systems().get::<Airship>().unwrap().turn == 0 {
-            t.step(&v);
+            t.step(&v, &mut crate::systems::Carried::of(&mut state));
             frames += 1;
             assert!(frames < 2100, "the first leg did not end");
         }

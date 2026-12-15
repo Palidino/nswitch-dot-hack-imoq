@@ -29,7 +29,7 @@ fn in_area_23() -> Option<Session> {
         let save = &mut start.state.save;
         save.update_flags(25, |f| f | 0xffff);
         save.set_byte_at(offset::EVENT_STATUS, 80, 0, 1);
-        let mut scene = Scene::log_in(save);
+        let mut scene = Scene::first_log_in(volume_of(&iso), save);
         scene.go(piney_data::area::Go::ChangeScene([1, 1, 23, -1, -1, -1]), save);
         let wm = crate::area::ev_area_world_man(&iso, 23, scene.server, save).unwrap().expect("area 23's words");
         scene.change_area(kind::DUNGEON, 0, save);
@@ -134,7 +134,7 @@ fn walk_to_shrine(s: &mut Session, frames: u64, each: impl FnMut(&Session, &[Eve
 /// The walk's state between frames: the leg's stage and goal, where Kite
 /// stood at the last check, a waypoint around what stops him, the checks
 /// in this room that found him stopped.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Walker {
     stage: u8,
     room: Option<(i32, i32)>,
@@ -811,7 +811,7 @@ fn in_story_dungeon(n: i32, town: i32, area: i32, played: u64, room: (i32, i32))
     story_session_with(n, |start| {
         let save = &mut start.state.save;
         save.update_flags(n, |f| f | played);
-        let mut scene = Scene::log_in(save);
+        let mut scene = Scene::first_log_in(volume_of(&iso), save);
         scene.go(piney_data::area::Go::ChangeScene([1, town, area, -1, -1, -1]), save);
         let wm = crate::area::ev_area_world_man(&iso, area, scene.server, save).unwrap().expect("the area's words");
         scene.change_scene(2, -2, -2, 0, room.0, room.1, save);
@@ -1329,7 +1329,7 @@ fn target_cursor_shot() {
 }
 
 /// What [`open_an_object`] saw.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ObjRun {
     /// The menus in the order they opened.
     menus: Vec<i32>,
@@ -1340,7 +1340,7 @@ struct ObjRun {
     /// The item GetItemMenu (29) gave.
     item: Option<i32>,
     /// The area's `rand()` state on the frame the object's menu opened.
-    rand_at_open: Option<u64>,
+    rand_at_open: Option<piney_data::rand::Rand>,
 }
 
 /// The menu's `rand()` in [`open_an_object`].
@@ -1406,7 +1406,7 @@ fn open_an_object(as_obj: Option<AsObject>, rand: ObjRand, mut each: impl FnMut(
                 break;
             }
             if let ObjRand::Zero = rand {
-                a.ui_mut().ctrl.rng = piney_fieldui::ctrl::MenuRand::Fixed(Box::new(|| 0));
+                a.ui_mut().ctrl.rng = piney_fieldui::ctrl::MenuRand::Fixed(piney_fieldui::ctrl::Numbers::new(|| 0));
             }
             // The nearest breakable of the room.
             let near = {
@@ -1441,9 +1441,9 @@ fn open_an_object(as_obj: Option<AsObject>, rand: ObjRand, mut each: impl FnMut(
                 _ => None,
             });
             if (34..=39).contains(&a.ui().menu_type()) && run.rand_at_open.is_none() {
-                run.rand_at_open = Some(a.world().state_out().rand);
+                run.rand_at_open = Some(a.world().state().main.gens.rand);
                 if let ObjRand::SetAtOpen(r) = rand {
-                    a.world_mut().set_rand(r);
+                    a.world_mut().state_mut().main.gens.rand = piney_data::rand::Rand(r);
                 }
             }
             let w = a.world();
@@ -2027,7 +2027,7 @@ fn a_breakables_drop_moves_on_with_the_time_waited() {
         eprintln!("wait {wait}: rand {:?} menus {:?} item {:?}", run.rand_at_open, run.menus, run.item);
         assert!(run.menus.contains(&34), "ItemObjMenu opened: {:?}", run.menus);
         let r = run.rand_at_open.expect("the menu opened");
-        let comes = first_rand(r) % 3 == 0;
+        let comes = first_rand(r.0) % 3 == 0;
         assert_eq!(run.menus.contains(&29), comes, "wait {wait}: the item comes: {:?}", run.menus);
         runs.push((r, run.menus.contains(&29), run.item));
     }
@@ -2088,7 +2088,7 @@ fn a_rooms_menu_is_made_anew_after_its_passes() {
         if w.phase() == piney_world::Phase::Play(2) {
             first_disp.push(c.panel_alpha);
         }
-        last = Some(w.state_out().rand);
+        last = Some(w.state().main.gens.rand.0);
     }
     eprintln!("rooms {rooms:?} starts {starts:?} first Disp {first_disp:?}");
     assert!(starts.len() >= 2, "a room changed: {rooms:?}");

@@ -13,9 +13,10 @@ fn main() {
     let a = m.take_audio().expect("sound");
     println!("source: {} Hz, {} channels, {} samples", a.rate, a.channels, a.samples.len());
     let audio = piney_audio::Audio::headless(&disc).expect("audio");
+    audio.set_streamed(true);
     let n = (secs * 48_000.0) as usize * 2;
     let src: Vec<i16> = a.samples[..n.min(a.samples.len())].to_vec();
-    audio.movie_stream(a.samples.clone());
+    audio.movie_stream(piney_data::pcm::Pcm::movie("PSS/OPENING.PSS", a.samples.clone()));
     let mut pcm = vec![0i16; src.len()];
     for part in pcm.chunks_mut(2 * 800) {
         audio.render(part);

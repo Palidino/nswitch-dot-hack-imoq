@@ -4,7 +4,6 @@
 //! the scripts asked for; the instructions are in docs/engine/events.md.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use piney_data::save::{SaveData, offset};
 use piney_desktop::anm::Ctx;
@@ -22,14 +21,14 @@ pub const STATUS_WORLD: i32 = 5;
 /// number the event keeps, `eventMng.fadeNum`), `ContinueFade` (0x00160490)
 /// goes on from the old colour, `SendPacket` (0x0015fb80) draws and counts
 /// each (docs/engine/event-vm.md).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScFade {
     /// +0x00: nothing is sent while it is set.
     pub off: i32,
     pub elems: [FadeElem; 4],
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FadeElem {
     pub status: i16,
     pub cnt: i16,
@@ -183,7 +182,7 @@ impl ScFade {
 /// +0x30 `block`, the `*Prev` copies +0x34-+0x48, and the battle state
 /// `ChangeScene` resets (+0x58 `inBattle`, +0x5c `inBattleCnt`, +0x60
 /// `inBattleDist`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CcGame {
     pub status: i32,
     pub area: i32,
@@ -291,7 +290,7 @@ pub fn game_of(scene: &piney_world::area::Scene) -> CcGame {
 
 /// A mode change the scripts asked for, which the field does not follow
 /// yet: `ccGame::ChangeScene` and the `area` before it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SceneChange {
     /// area, town, field, dungeon, floor, block.
     pub scene: [i16; 6],
@@ -302,6 +301,7 @@ pub struct SceneChange {
 
 /// What the runtime answers the scripts with in The World, apart from the
 /// world and the UI.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct FieldState {
     /// This frame's pad (`ccSys.pad[0]`).
     pub pad: Pad,
@@ -332,7 +332,7 @@ pub struct FieldState {
     pub shown: Vec<(u16, i16)>,
     /// `DispInfo`'s gate-address and desktop-item lines, as the desktop
     /// composes them (None: those windows open empty).
-    pub announcements: Option<Arc<crate::story::Announcements>>,
+    pub announcements: Option<piney_data::keyed::KeyedSync<crate::story::Announcements>>,
     /// `ccSystem::SetFrameRate` from the scripts, over the town's own.
     pub frame_rate: Option<u32>,
     /// The frame's last write to `game.pauseFlag`: the scripts', the game

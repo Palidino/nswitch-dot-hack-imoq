@@ -24,7 +24,6 @@ pub mod town;
 pub mod weapon;
 
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use piney_battle::Char as BChar;
 use piney_battle::affect::{self, AffectCtx};
@@ -62,6 +61,7 @@ pub use stage::{Show, Stage, heard};
 /// What the battle's code reads from the disc: the rule tables, Kite's
 /// and the members' clips, the entry control's tables, the enemies'
 /// clips and sound categories.
+#[derive(Clone)]
 pub struct BattleData {
     /// The disc's volume, whose tables these are.
     pub volume: piney_data::volume::Volume,
@@ -70,6 +70,16 @@ pub struct BattleData {
     pub mt: MotionTables,
     pub st: SpawnTables,
     pub md: MotionData,
+}
+
+/// Disc data: the volume's, built again from it on a load.
+impl piney_data::keyed::Disc for BattleData {
+    type Key = piney_data::volume::Volume;
+
+    fn build(v: &piney_data::volume::Volume, from: &piney_data::keyed::Source<'_>) -> piney_data::Result<BattleData> {
+        let _ = v;
+        BattleData::read(&mut from.open_disc()?)
+    }
 }
 
 impl BattleData {
@@ -131,6 +141,14 @@ pub struct Tasks<'a> {
     /// game's globals): a member's remote command 5 leaves it here as in a
     /// town. None where no party is kept (the fights' harnesses).
     pub spcs: Option<&'a mut crate::chara::party::Spcs>,
+    /// The boss blur callbacks' function statics (main's memory, the
+    /// carry's).
+    pub blur: &'a mut piney_battle::boss::blur::Statics,
+    /// `ccThSpc`'s globals (main's memory, the carry's).
+    pub spc: &'a mut SpcThread,
+    /// The game's generators (main's memory), which the tasks draw from in
+    /// place.
+    pub gens: &'a mut piney_data::rand::Gens,
     /// The area's own characters, which the effects reach by
     /// [`crate::world::CharId::Npc`]'s handle (None where the area keeps
     /// none).
@@ -266,7 +284,7 @@ pub trait FxTasks {
 }
 
 /// A running attack spell as `ccSkill::Main` hands it to its system.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SpellRun {
     pub key: u32,
     pub sid: i32,
@@ -285,7 +303,7 @@ pub struct SpellRun {
 
 /// A damage call of a spell's system or element, in the game's words;
 /// `spell` names the run whose `acFlag` it takes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SpellDamage {
     /// `ccSkillDamage(attacker, target, sk, &acFlag, sid)`.
     Target { spell: u32, attacker: Option<usize>, target: Option<usize>, sid: i32 },
@@ -298,7 +316,7 @@ pub enum SpellDamage {
 /// What a spell's system left: its `endFlag`, `holdFlag` and `level`, and
 /// the casters it let act again (its damage calls are made at once,
 /// [`FxWorld::skill_damage`]).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct SpellOut {
     pub ran: bool,
     pub status: i8,
@@ -309,30 +327,34 @@ pub struct SpellOut {
 
 /// What a dungeon hands the entry control's set-up: the objects kept from
 /// the room before (`g_entryList`), and, the first time in the dungeon,
-/// what `EntryGimmick`'s setters place with the dungeon's `fieldrand`.
+/// what `EntryGimmick`'s setters place (drawing from `fieldrand`).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct DungeonEntries {
     pub kept: Option<entry::KeptEntries>,
     /// The kept objects' actors, in the kept lists' order.
     pub actors: Vec<Option<Actor>>,
     pub gims: Option<entry::DungeonGims>,
-    pub rng: piney_data::dungeon::Rng,
     /// The dungeon type's breakables' rows (none in the lakes) and the
     /// built room's breakables' dummies
     /// ([`crate::dungeon::DungeonArea::breakables_here`]).
     pub rows: Option<[i32; 4]>,
     pub breakables: Vec<(u8, V4)>,
+    /// Not the game's: the rules' hook for this room, when one listens
+    /// ([`crate::rules`]): its view, which the set-up finishes with what
+    /// the setters made.
+    pub hook: Option<piney_rules::hook::DungeonEntered>,
 }
 
 /// What a generated field hands the entry control's set-up for
 /// `WORLD_MAN::EntryGimmick`'s field setters (`WORLD::SetFood`,
-/// `SetMagicCircle`, `SetSpecialObj`, in that order), with the field's
-/// `fieldrand` as `Generate` left it: the objects and in-points
+/// `SetMagicCircle`, `SetSpecialObj`, in that order, each drawing from
+/// `fieldrand`): the objects and in-points
 /// ([`crate::field::area::FieldArea::field_gims`]), the map `SetMagicCircle`
 /// reads, `circleOfs`, `eventAreaNumber` and `fieldStartPos`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct FieldEntries {
     pub gims: entry::FieldGims,
-    pub map: std::rc::Rc<piney_data::field::Field>,
-    pub rng: piney_data::dungeon::Rng,
+    pub map: piney_data::keyed::Keyed<piney_data::field::Field>,
     pub circle_ofs: i32,
     pub event_area: i32,
     pub start: V4,
@@ -340,7 +362,7 @@ pub struct FieldEntries {
 
 /// What the area puts on the entry control as it sets up
 /// ([`crate::area::AreaMap::entries`]).
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct AreaEntries {
     pub dungeon: Option<DungeonEntries>,
     pub field: Option<FieldEntries>,
@@ -353,6 +375,7 @@ pub struct AreaEntries {
 /// the frame: Kite's index, the frame's first show, the party and the
 /// wipe as the frame began, the skill checks, the enemies' command list
 /// and the kills' experience.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct EntryDone {
     kite_i: usize,
     first_show: usize,
@@ -381,6 +404,7 @@ fn food_matrix(pos: V4, rot: V4, scale: V4) -> [V4; 4] {
 }
 
 /// No effects.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct NoFx;
 
 impl FxTasks for NoFx {}
@@ -401,8 +425,9 @@ fn enemy_cleared(
 }
 
 /// The fights of one area.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Combat {
-    pub data: Rc<BattleData>,
+    pub data: piney_data::keyed::Keyed<BattleData>,
     pub scene: Scene,
     pub foes: Vec<Option<Enemy>>,
     pub crew: Crew,
@@ -418,16 +443,11 @@ pub struct Combat {
     pub skills: RefCell<Skills>,
     pub ctrl: EntryCtrl,
     pub reg: Register,
-    pub spc: SpcThread,
     pub player: kite::Player,
-    /// newlib's `rand()`, `ccRand()` (MT19937), `ccRandS`'s state.
-    pub rand: Rand,
-    pub cc: Genrand,
     /// The globals as the world last gave them (the frame's, or a menu's
     /// at its `EntryAffect`), for a boss's `Affect` run from outside its
     /// own frame.
     pub env: Env,
-    pub rnds: u16,
     pub kite: Option<usize>,
     /// The party's characters: (registry id, scene index), Kite first.
     pub members: Vec<(i32, usize)>,
@@ -451,10 +471,13 @@ pub struct Combat {
     /// (`rand() & 15` into the infection's row of `dataDrainErosionTbl`,
     /// then the resistance roll `rand() % 1001`) instead of `rand`'s.
     pub force_side_draws: Option<[i32; 2]>,
-    /// The members' `ccUseItemRequest` calls of the frame (their AI's
-    /// `UseItem`, the ocarina command), for the runtime to carry out
-    /// ([`crate::world::world::World::take_member_items`]).
+    /// The rest of the members' `ccUseItemRequest` calls of the frame
+    /// (their AI's `UseItem`, the ocarina command), for the runtime to
+    /// carry out ([`crate::world::world::World::take_member_items`]).
     pub member_items: Vec<MemberItem>,
+    /// `saveData.parodyFlag` (+0x842b) as the frame began, which a
+    /// member's item use reads (the epitaphs' texts).
+    pub parody: bool,
     /// `ccGame`'s battle state (+0x58 `inBattle`, +0x5c `inBattleCnt`,
     /// +0x60 `inBattleDist`), which `ccThGameCtrl` keeps.
     pub battle: crate::event::talk::InBattle,
@@ -495,13 +518,10 @@ pub struct Combat {
     /// system still runs, as the effects last answered
     /// ([`FxTasks::boss_gens_alive`]); None without effects (all run).
     pub gens_alive: Option<std::collections::HashSet<u32>>,
-    /// The blur callbacks' function statics, which last until power-off
-    /// (the session carries them from area to area).
-    pub blur_statics: piney_battle::boss::blur::Statics,
     /// What `ccRestoreSpcCondition` puts back into the characters built
     /// next, by `charTbl` row: the party's `storeCondition` when the scene
     /// restores it ([`crate::chara::party::restores_condition`]), else none.
-    pub restore: [Option<crate::chara::party::StoredCondition>; 18],
+    pub restore: Option<[crate::chara::party::StoredCondition; 18]>,
     /// What the object menus ask of Kite from the menu task, played before
     /// his next frame (the menu task runs after the world's here).
     pub kite_menu: Vec<KiteMenuCall>,
@@ -517,7 +537,7 @@ pub struct Combat {
 }
 
 /// `plw`'s calls from the object menus (`ItemObjMenu`, `TrapObjMenu`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum KiteMenuCall {
     /// `ccPlayer::BreakSomething(0)`: act 25, held.
     Break,
@@ -528,7 +548,7 @@ pub enum KiteMenuCall {
 /// How the party comes into the area, as `ccPlayer::ccPlayer`,
 /// `ccFellow::Initialize` and `ccAI::ccAI` read `game` and `gtHackFlag`
 /// ([`gate_out`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Entrance {
     /// `ccAI::ccAI`'s `arrivalChatCnt` (+0x80): 150 in a town or arriving
     /// in a field from one, -1 after a gate hack or otherwise.
@@ -571,18 +591,41 @@ impl Entrance {
     }
 }
 
-/// A member's `ccUseItemRequest(me, target, code, arg)` (gcmn 0x0057aa80)
-/// from its AI: `me` uses item `code` on `target`. The AI has taken the
-/// item from the member's list already.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What is left of a member's `ccUseItemRequest` (gcmn 0x0057aa80) from
+/// its AI once the battle carried out the call's start ([`Stage`]'s
+/// `UseItemRequest`): `user`'s steps on `target` from the first the
+/// battle cannot take in its frame, for the runtime to play on.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MemberItem {
     pub user: usize,
     pub target: usize,
-    pub code: i32,
-    pub arg: i32,
+    pub steps: Vec<piney_battle::item::Step>,
+}
+
+/// What `ccUseItemRequest` reads of the world for `cp`'s use: the player,
+/// the party, the parody flag, `cp`'s control mode and system message id,
+/// and whether `cp` has a normal attack running.
+pub(crate) fn item_env(
+    kite: Option<usize>,
+    party: Party,
+    parody: bool,
+    crew: &Crew,
+    skills: &Skills,
+    cp: usize,
+) -> piney_battle::item::ItemEnv {
+    piney_battle::item::ItemEnv {
+        player: kite,
+        party,
+        parody,
+        control_mode: i32::from(kite::check_control_mode(crew, cp)),
+        sys_msg_id: crew.sys_msg_id(cp) as u16,
+        running_attack: skills.attack_running(cp),
+        ..Default::default()
+    }
 }
 
 /// A [`Runtime`] handing each call to the world in the cell.
+#[derive(Clone)]
 struct Own<'c, 'w, W: ?Sized>(&'c RefCell<&'w mut W>);
 
 impl<W: Runtime + ?Sized> Runtime for Own<'_, '_, W> {
@@ -601,6 +644,7 @@ impl<W: Runtime + ?Sized> Runtime for Own<'_, '_, W> {
 /// or a portal's: a gimmick made with its table row's base and doing
 /// nothing here. The NPC list is the world's ([`crate::systems::npcs`]),
 /// which `ccEntryEventMng`'s types 3 and 4 make ([`Combat::start_entries`]).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Objects;
 
 impl entry::Seam for Objects {
@@ -627,10 +671,8 @@ impl entry::Seam for Objects {
 /// `ccThBossEffect` and `bossFunc[code]` at priority 66, below the entry
 /// control's 64 (`GoThread` readies them without running them), so the boss
 /// is made in its task's first pass, after the whole of `ccEntryEventMng`.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Entered {
-    /// The field's `fieldrand` after its gimmicks.
-    pub field_rng: Option<piney_data::dungeon::Rng>,
     /// The code of the boss an `entry 7` started (one per event block).
     pub boss: Option<i32>,
 }
@@ -674,7 +716,7 @@ const WALL_MASK: u32 = 0x4000_0001;
 
 impl Combat {
     /// An area's fights, before the party is built.
-    pub fn new(data: Rc<BattleData>, seed: u64) -> Combat {
+    pub fn new(data: piney_data::keyed::Keyed<BattleData>) -> Combat {
         Combat {
             data,
             scene: Scene::default(),
@@ -689,12 +731,8 @@ impl Combat {
             skills: RefCell::new(Skills { xnote: true, ..Skills::default() }),
             ctrl: EntryCtrl::default(),
             reg: Register::default(),
-            spc: SpcThread::default(),
             player: kite::Player::default(),
-            rand: Rand::new(seed),
-            cc: Genrand::default(),
             env: Env::default(),
-            rnds: 0,
             kite: None,
             members: Vec::new(),
             stored: Vec::new(),
@@ -706,6 +744,7 @@ impl Combat {
             dust_rings: 0,
             force_side_draws: None,
             member_items: Vec::new(),
+            parody: false,
             battle: crate::event::talk::InBattle::default(),
             recovery: crate::event::talk::RecoveryReqs::default(),
             enter: false,
@@ -723,8 +762,7 @@ impl Combat {
             boss: None,
             heap_exit: boss::HEAP_EXIT,
             gens_alive: None,
-            blur_statics: Default::default(),
-            restore: [None; 18],
+            restore: None,
             gimmick_lights: Default::default(),
             walk_lights: Default::default(),
             symbol_fires: Vec::new(),
@@ -762,6 +800,7 @@ impl Combat {
     /// since (a boss's ccClearSpcCondition). The frame writes them back at
     /// its end ([`Combat::store_records`]).
     pub fn load_records(&mut self, save: &piney_data::save::SaveData) {
+        self.parody = save.u8(piney_data::save::offset::PARODY_FLAG) != 0;
         for &(id, m) in &self.members {
             if let Some(p) = self.scene.chars.get_mut(m).and_then(|c| c.spc_mut()) {
                 let saved = SpcParam::from_save(save, id as usize);
@@ -795,19 +834,19 @@ impl Combat {
         &mut self,
         x: &mut Tasks,
         restore: bool,
-        store: &[Option<crate::chara::party::StoredCondition>; 18],
+        store: &[crate::chara::party::StoredCondition; 18],
     ) {
         let bounds = Self::bounds(x.scene.area, x.hits);
         let mut ev = Vec::new();
         for &(id, who) in &self.members {
             let ch = &mut self.scene.chars[who];
-            if restore && let Some(st) = usize::try_from(id).ok().and_then(|i| store.get(i)).copied().flatten() {
+            if restore && let Some(st) = usize::try_from(id).ok().and_then(|i| store.get(i)) {
                 st.restore(ch);
             }
             affect::condition_adjustment(ch, piney_battle::event::Who::Char(who), &mut ev);
         }
         for e in ev {
-            self.consequence(e, x.hits, bounds, x.puppet_show);
+            self.consequence(x.gens, e, x.hits, bounds, x.puppet_show);
         }
     }
 
@@ -820,7 +859,7 @@ impl Combat {
         if ch.party_flag != 1 {
             return;
         }
-        let Some(st) = usize::try_from(id).ok().and_then(|i| self.restore.get(i)).copied().flatten() else { return };
+        let Some(st) = self.restore.as_ref().zip(usize::try_from(id).ok()).and_then(|(r, i)| r.get(i)) else { return };
         st.restore(ch);
         if ch.hp == 0 {
             ch.sp = 0;
@@ -854,13 +893,15 @@ impl Combat {
     #[allow(clippy::too_many_arguments)]
     pub fn add_kite(
         &mut self,
+        g: &mut piney_data::rand::Gens,
+        party_strategy: i32,
         save: &SaveData,
         pos: V4,
         rot: F,
         arriving: bool,
         boot: i32,
         party_flag: i8,
-        body: Rc<Body>,
+        body: piney_data::keyed::Shared<Body>,
         swaps: Vec<(u32, u32)>,
         hits: &mut Hits,
         area: i32,
@@ -868,7 +909,7 @@ impl Combat {
         let p = SpcParam::from_save(save, 0);
         let (width, height, velocity) = (p.base.width, p.base.height, p.velocity);
         // ccSpcChar::ccSpcChar (gcmn 0x0059d230): cycle = rand() >> 3.
-        let cycle = self.rand.rand() >> 3;
+        let cycle = g.rand.rand() >> 3;
         let mut ch = BChar::pc(p);
         ch.affect.func = AffectFunc::Player;
         ch.has_ai = true;
@@ -929,8 +970,7 @@ impl Combat {
         }
         r.write(&mut self.scene, &mut self.crew);
         let chat = if area == 0 { 150 } else { self.entrance.chat };
-        let strategy = self.spc.party_strategy as i16;
-        let mut ai = BAi::new(who, 0, strategy, chat, &mut self.rand);
+        let mut ai = BAi::new(who, 0, party_strategy as i16, chat, &mut g.rand);
         ai.level_old = self.scene.chars[who].level();
         self.crew.ais.insert(who, ai);
         let mut r = spc::SpcRec::read(&self.scene, &self.crew, who, self.kite, true);
@@ -961,13 +1001,15 @@ impl Combat {
     #[allow(clippy::too_many_arguments)]
     pub fn add_member(
         &mut self,
+        g: &mut piney_data::rand::Gens,
+        party_strategy: i32,
         save: &SaveData,
         id: i32,
         pos: V4,
         rot: F,
         boot: i32,
         party_flag: i8,
-        body: Rc<Body>,
+        body: piney_data::keyed::Shared<Body>,
         hits: &mut Hits,
         area: i32,
         list_num: i32,
@@ -977,8 +1019,8 @@ impl Combat {
         // ccSpcChar::ccSpcChar (gcmn 0x0059d230): cycle = rand() >> 3; then
         // ccFellow::Initialize (0x0041ae80): atkDellay = (rand() >> 3) & 31
         // before the arrival's transferLag.
-        let cycle = self.rand.rand() >> 3;
-        let atk_dellay = (self.rand.rand() >> 3) & 31;
+        let cycle = g.rand.rand() >> 3;
+        let atk_dellay = (g.rand.rand() >> 3) & 31;
         let mut ch = BChar::pc(p);
         ch.affect.func = AffectFunc::Fellow;
         ch.has_ai = true;
@@ -1006,7 +1048,7 @@ impl Combat {
         let dirc = [0, 0, rot, 0];
         // The transfer's lag is drawn in a town and in a field, not for a
         // dungeon's warp.
-        let lag = if transfer && area != crate::area::kind::DUNGEON { ((self.rand.rand() % 4) * 5) as i16 } else { 0 };
+        let lag = if transfer && area != crate::area::kind::DUNGEON { ((g.rand.rand() % 4) * 5) as i16 } else { 0 };
         let s = self.crew.spc.entry(who).or_default();
         s.dirc = dirc;
         s.speed = velocity;
@@ -1054,8 +1096,7 @@ impl Combat {
         }
         r.write(&mut self.scene, &mut self.crew);
         let chat = if area == 0 { 150 } else { self.entrance.chat };
-        let strategy = self.spc.party_strategy as i16;
-        let mut ai = BAi::new(who, id as usize, strategy, chat, &mut self.rand);
+        let mut ai = BAi::new(who, id as usize, party_strategy as i16, chat, &mut g.rand);
         ai.level_old = self.scene.chars[who].level();
         self.crew.ais.insert(who, ai);
         let mut r = spc::SpcRec::read(&self.scene, &self.crew, who, self.kite, true);
@@ -1130,7 +1171,9 @@ impl Combat {
         positions: &[entry::EvPos],
         dungeon: Option<DungeonEntries>,
         field: Option<FieldEntries>,
+        field_rand: &mut piney_data::dungeon::Rng,
         npc: &mut EnterNpc,
+        rules: &mut piney_rules::Book,
     ) -> Entered {
         if self.started {
             return Entered::default();
@@ -1140,7 +1183,7 @@ impl Combat {
         let game = self.entry_game(&x.scene, &x.wm);
         self.ctrl = EntryCtrl::new(&game);
         self.reg.register_event_mng(&d.t, &d.st, registry);
-        self.spc.start(x.save, self.battle.in_battle);
+        x.spc.start(x.save, self.battle.in_battle);
         let kite_pos = self.kite.map_or(ee::VF0, |k| self.scene.chars[k].pos);
         let bounds = Self::bounds(x.scene.area, x.hits);
         let mut outs = Vec::new();
@@ -1171,6 +1214,8 @@ impl Combat {
             chats: Vec::new(),
             manual: self.crew.manual_chars(),
             item_uses: &mut self.member_items,
+            party: self.party,
+            parody: self.parody,
             effect_sw: x.effect_sw,
         };
         // The entry control's context over the stage, made again around
@@ -1183,8 +1228,8 @@ impl Combat {
                     scene: &mut self.scene,
                     foes: &mut self.foes,
                     world: &mut stage,
-                    cc: &mut self.cc,
-                    rnds: &mut self.rnds,
+                    cc: &mut x.gens.cc,
+                    rnds: &mut x.gens.rand_s,
                     save: &mut *x.save,
                     game,
                     reg: &self.reg,
@@ -1205,8 +1250,12 @@ impl Combat {
                 let made = self.ctrl.restore_kept(&mut cx, kept);
                 restored = made.into_iter().zip(d.actors).collect();
             }
-            let mut rng = d.rng;
+            let rng = &mut *field_rand;
+            let mut before = Vec::new();
             if let Some(mut g) = d.gims {
+                if d.hook.is_some() {
+                    before = crate::rules::listed(&self.ctrl);
+                }
                 // What SetItemBox leaves in its entry, a story circle's w
                 // from Outbreak on.
                 let box_w = piney_battle::gimmick::item_box_w(&g);
@@ -1216,15 +1265,56 @@ impl Combat {
                 }
                 piney_battle::gimmick::set_idol(&mut self.ctrl, &mut cx, &mut seam, &mut g);
             }
+            // Not the game's: the rules' hook, after the setters (every draw
+            // made as the game makes it); a rule may take away again what
+            // they made and set the room's breakables.
+            let mut room = Vec::new();
+            if let Some(mut view) = d.hook {
+                use piney_rules::{Action, Hook, hook::Placed};
+                let mut made = Vec::new();
+                if let Some(f) = view.fresh.as_mut() {
+                    let new: Vec<usize> =
+                        crate::rules::listed(&self.ctrl).into_iter().filter(|w| !before.contains(w)).collect();
+                    made = crate::rules::placed(&self.ctrl, &new);
+                    let handle =
+                        |(i, &(_, _, thing)): (usize, &(entry::Kind, usize, _))| Placed { handle: i as u32, thing };
+                    f.placed = made.iter().enumerate().map(handle).collect();
+                }
+                let mut removed = Vec::new();
+                for a in rules.hook(cx.st.volume, &Hook::DungeonEntered(view), &mut *cx.save) {
+                    match a {
+                        Action::Remove(h) => match made.get(h as usize) {
+                            Some(&(kind, who, _)) if !removed.contains(&who) => {
+                                removed.push(who);
+                                match kind {
+                                    entry::Kind::Circle => self.ctrl.delete_magic_circle(&mut cx, who),
+                                    _ => self.ctrl.delete_gimmick(&mut cx, who),
+                                }
+                            }
+                            _ => tracing::warn!("a rule's Remove({h}): no such placed object"),
+                        },
+                        Action::Breakables(b) => room = b,
+                        a => tracing::warn!("{a:?} is not taken at a dungeon's entry"),
+                    }
+                }
+            }
             // DUNGEON::EntryBreakObject, every time: the room's breakables,
-            // gimmicks of entRoot 2 (deleted as the room is left).
+            // gimmicks of entRoot 2 (deleted as the room is left). A rule may
+            // give a dummy its row or leave it out, the draws made all the
+            // same.
             if let Some(rows) = d.rows {
-                for (family, pos) in d.breakables {
+                for (i, (family, pos)) in d.breakables.into_iter().enumerate() {
                     let pick = rows[rng.below(4) as usize];
+                    let id = match room.get(i).copied().unwrap_or(piney_rules::Breakable::Game) {
+                        piney_rules::Breakable::Broken => continue,
+                        piney_rules::Breakable::Stands(row) => row,
+                        piney_rules::Breakable::Game if family == 2 => pick,
+                        piney_rules::Breakable::Game => rows[usize::from(family - 4)],
+                    };
                     let mut ep = entry::entry_param_clear();
                     ep.pos = pos;
                     ep.ty = 1;
-                    ep.id = if family == 2 { pick } else { rows[usize::from(family - 4)] };
+                    ep.id = id;
                     ep.area = 2;
                     ep.area_num = game.dungeon;
                     ep.floor = game.floor;
@@ -1238,21 +1328,19 @@ impl Combat {
         // WORLD_MAN::EntryGimmick in a field: its foods (and a lake's
         // spring), its magic portals and enemies, the dungeon entrance's
         // swirls and the symbols, every time the field is entered.
-        let mut field_rng = None;
-        if let Some(mut f) = field {
-            entry::world_set_food(&mut self.ctrl, &mut cx, &mut seam, &f.gims, &mut f.rng);
+        if let Some(f) = field {
+            entry::world_set_food(&mut self.ctrl, &mut cx, &mut seam, &f.gims, field_rand);
             entry::world_set_magic_circle(
                 &mut self.ctrl,
                 &mut cx,
                 &mut seam,
                 &*f.map,
-                &mut f.rng,
+                field_rand,
                 f.circle_ofs,
                 f.event_area,
                 f.start,
             );
-            entry::world_set_special_obj(&mut self.ctrl, &mut cx, &mut seam, &f.gims, &mut f.rng);
-            field_rng = Some(f.rng);
+            entry::world_set_special_obj(&mut self.ctrl, &mut cx, &mut seam, &f.gims, field_rand);
         }
         // ccEntryEventMng (main 0x001b62e0): entry[] in its order
         // (0x001b6304-0x001b69a4), an enemy or object of type 5 or 6 through
@@ -1269,7 +1357,7 @@ impl Combat {
                         self.ctrl.entry_object_n(&mut cx, &mut seam, &mut ep, 1);
                     }
                 }
-                3 | 4 => npc(stage.hits, &mut self.cc, *e, event_npc_at(e[2], positions, kite_pos)),
+                3 | 4 => npc(stage.hits, &mut x.gens.cc, *e, event_npc_at(e[2], positions, kite_pos)),
                 7 => boss = Some(i32::from(e[1])),
                 _ => {}
             }
@@ -1302,7 +1390,7 @@ impl Combat {
         for o in outs {
             self.shows.push(Show::Entry(o));
         }
-        Entered { field_rng, boss }
+        Entered { boss }
     }
 
     /// `EntryObject(ep)` outside the entry control's frame, the object's
@@ -1380,6 +1468,8 @@ impl Combat {
             chats: Vec::new(),
             manual: self.crew.manual_chars(),
             item_uses: &mut self.member_items,
+            party: self.party,
+            parody: self.parody,
             effect_sw: x.effect_sw,
         };
         let mut cx = entry::Cx {
@@ -1388,8 +1478,8 @@ impl Combat {
             scene: &mut self.scene,
             foes: &mut self.foes,
             world: &mut stage,
-            cc: &mut self.cc,
-            rnds: &mut self.rnds,
+            cc: &mut x.gens.cc,
+            rnds: &mut x.gens.rand_s,
             save: x.save,
             game,
             reg: &self.reg,
@@ -1435,6 +1525,7 @@ impl Combat {
     /// an affect's line only picks, speaks and posts to the bus).
     pub fn drain_chats(
         &mut self,
+        g: &mut piney_data::rand::Gens,
         t: &piney_battle::tables::Tables,
         save: &mut piney_data::save::SaveData,
         party: &Party,
@@ -1456,16 +1547,8 @@ impl Combat {
         }
         let game = party_ai::Game { in_battle: self.battle.in_battle, ..party_ai::Game::default() };
         let mut rt = chat::Quiet;
-        let p = Parts {
-            t,
-            scene: &mut self.scene,
-            party,
-            save,
-            crew: &mut self.crew,
-            game: &game,
-            ents,
-            rng: &mut self.rand,
-        };
+        let p =
+            Parts { t, scene: &mut self.scene, party, save, crew: &mut self.crew, game: &game, ents, rng: &mut g.rand };
         let mut ctx = p.ctx(&mut rt);
         for e in &q {
             chat::run(&mut ctx, e);
@@ -1529,9 +1612,9 @@ impl Combat {
         // The lines the menus and events raised after last frame's tasks
         // (an item's heal on a member: ChatMessageThanksHeal), before this
         // frame's first draw.
-        self.drain_chats(t, x.save, &party, &[]);
+        self.drain_chats(x.gens, t, x.save, &party, &[]);
         // ccThSpc (48), ccThAISystem (48).
-        if let Some(SpcOut::Shout { operation }) = self.spc.frame(t, x.save, &party, area, in_battle, x.puppet_show) {
+        if let Some(SpcOut::Shout { operation }) = x.spc.frame(t, x.save, &party, area, in_battle, x.puppet_show) {
             self.shows.push(Show::Shout(operation));
         }
         self.crew.tick();
@@ -1556,8 +1639,8 @@ impl Combat {
             field_attr: 0,
             menu_type: x.menu_type,
             event_lock: i32::from(x.puppet_show),
-            spc_battle_condition: self.spc.battle_condition,
-            party_strategy: self.spc.party_strategy,
+            spc_battle_condition: x.spc.battle_condition,
+            party_strategy: x.spc.party_strategy,
             player: Some(kite_i),
             field_24: x.scene.field,
             pg_ride_flag: i32::from(self.ride.flag),
@@ -1598,6 +1681,8 @@ impl Combat {
             chats: Vec::new(),
             manual: self.crew.manual_chars(),
             item_uses: &mut self.member_items,
+            party: self.party,
+            parody: self.parody,
             effect_sw: x.effect_sw,
         };
         // SetPathFindingMap: the room's window of the 2D map into buf.
@@ -1639,7 +1724,7 @@ impl Combat {
                 env: &env,
                 input: &input,
                 p: &mut self.player,
-                rng: &mut self.rand,
+                rng: &mut x.gens.rand,
                 w: &mut host,
             };
             for call in menu_calls {
@@ -1669,7 +1754,7 @@ impl Combat {
             &mut self.scene,
             &mut self.crew,
             kite_i,
-            &mut self.rand,
+            &mut x.gens.rand,
             pad,
             area,
             &seek,
@@ -1690,7 +1775,7 @@ impl Combat {
                     skills: &self.skills,
                     hits: &mut *stage.hits,
                     kite: self.kite,
-                    rand: &mut self.rand,
+                    rand: &mut x.gens.rand,
                 };
                 r.apply(&e);
                 continue;
@@ -1703,7 +1788,7 @@ impl Combat {
                 crew: &mut self.crew,
                 game: &game,
                 ents: &ents,
-                rng: &mut self.rand,
+                rng: &mut x.gens.rand,
             };
             chat::run(&mut p.ctx(&mut stage), &e);
         }
@@ -1743,7 +1828,7 @@ impl Combat {
                     field: &field,
                     ents: &ents,
                     env: &env,
-                    rng: &mut self.rand,
+                    rng: &mut x.gens.rand,
                     world: &mut share,
                     rt: &mut rt,
                     menu: true,
@@ -1773,7 +1858,7 @@ impl Combat {
                             crew: &mut self.crew,
                             game: &game,
                             ents: &ents,
-                            rng: &mut self.rand,
+                            rng: &mut x.gens.rand,
                         };
                         chat::run(&mut p.ctx(&mut stage), &e);
                         stage.shows.push(Show::Member(m, fellow::Out::Rule(e)));
@@ -1826,8 +1911,8 @@ impl Combat {
                     player: Some(kite_i),
                     frame: &pframe,
                 },
-                rand: &mut self.rand,
-                cc: &mut self.cc,
+                rand: &mut x.gens.rand,
+                cc: &mut x.gens.cc,
                 out: Vec::new(),
             };
             for c in retarget {
@@ -1851,7 +1936,7 @@ impl Combat {
                 data: &d.md,
                 affect: &aff,
                 env: &env,
-                rand: &mut self.rand,
+                rand: &mut x.gens.rand,
                 frame: &pframe,
                 puppet_show: x.puppet_show,
                 ride: self.ride.flag,
@@ -1865,8 +1950,8 @@ impl Combat {
                 scene: &mut self.scene,
                 foes: &mut self.foes,
                 world: &mut stage,
-                cc: &mut self.cc,
-                rnds: &mut self.rnds,
+                cc: &mut x.gens.cc,
+                rnds: &mut x.gens.rand_s,
                 save: x.save,
                 game: game_e,
                 reg: &self.reg,
@@ -1887,7 +1972,7 @@ impl Combat {
                     skills: &self.skills,
                     hits: &mut *stage.hits,
                     kite: self.kite,
-                    rand: &mut self.rand,
+                    rand: &mut x.gens.rand,
                 };
                 r.apply(&e);
                 continue;
@@ -1900,7 +1985,7 @@ impl Combat {
                 crew: &mut self.crew,
                 game: &game,
                 ents: &ents,
-                rng: &mut self.rand,
+                rng: &mut x.gens.rand,
             };
             chat::run(&mut p.ctx(&mut stage), &e);
         }
@@ -2035,7 +2120,7 @@ impl Combat {
                     ONE,
                     piney_battle::damage::Roll::Draw,
                     listed,
-                    &mut self.rand,
+                    &mut x.gens.rand,
                     &env,
                     &mut ev,
                 );
@@ -2047,13 +2132,13 @@ impl Combat {
                     Some(who),
                     1,
                     [d.dmg as i16, 0, 0],
-                    &mut self.rand,
+                    &mut x.gens.rand,
                     &mut ev,
                 );
                 trap_events.extend(ev);
             } else {
                 let (_, req) =
-                    self.skills.borrow_mut().request(t, &mut self.scene, who, Some(tg), sid, 1, &mut self.rand);
+                    self.skills.borrow_mut().request(t, &mut self.scene, who, Some(tg), sid, 1, &mut x.gens.rand);
                 stage::skill_shows(stage.shows, who, Some(tg), sid, req.as_ref());
             }
         }
@@ -2080,9 +2165,9 @@ impl Combat {
         // source of events: shown here too, a trap's number or mark came
         // up twice.
         for e in trap_events {
-            self.consequence(e, x.hits, bounds, x.puppet_show);
+            self.consequence(x.gens, e, x.hits, bounds, x.puppet_show);
         }
-        self.drain_chats(t, x.save, &party, &ents);
+        self.drain_chats(x.gens, t, x.save, &party, &ents);
         Some(EntryDone { kite_i, first_show, party, annihilated, checks, ents, exps })
     }
 
@@ -2116,13 +2201,13 @@ impl Combat {
             };
             // The events of the boss's hits (ccBossSkillDamage's EntryAffect
             // on a member): consequence shows them, once.
-            for e in self.boss_frame(&env, world, &chk, x.hits, x.camera) {
-                self.consequence(e, x.hits, bounds, x.puppet_show);
+            for e in self.boss_frame(x.gens, &env, world, &chk, x.hits, x.camera, x.blur) {
+                self.consequence(x.gens, e, x.hits, bounds, x.puppet_show);
             }
             // The camera as the boss's task (its CamMain) left it, for the
             // sounds of the tasks after it.
             self.shows.push(Show::Ear(x.camera.list.ear()));
-            self.drain_chats(t, x.save, &party, &ents);
+            self.drain_chats(x.gens, t, x.save, &party, &ents);
             self.fx_call(x, bounds, |fx, w| fx.boss_shows(w), fx, None);
         }
         // The enemies' ccChar::Draw ran in dispEnemy, at the entry walk.
@@ -2189,9 +2274,9 @@ impl Combat {
                 let st = match &anim {
                     Some((done, notes)) => {
                         let f = flow::Frame { anim_done: *done, notes, ..base };
-                        run.main(t, &mut self.scene, &f, &mut self.rand, &mut ev, &mut out)
+                        run.main(t, &mut self.scene, &f, &mut x.gens.rand, &mut ev, &mut out)
                     }
-                    None => run.main(t, &mut self.scene, &base, &mut self.rand, &mut ev, &mut out),
+                    None => run.main(t, &mut self.scene, &base, &mut x.gens.rand, &mut ev, &mut out),
                 };
                 (run.key, st, out, run.creator, run.target_pos, (run.id, run.stype, run.ty))
             };
@@ -2230,11 +2315,11 @@ impl Combat {
         let checks = self.skill_checks();
         let chk = |c: usize| checks.get(c).copied().unwrap_or(0);
         let aff = AffectCtx { party: &party, menu: true, skill_check: &chk, boss: None, volume: self.data.volume };
-        let ev = affect::apply(t, &mut self.scene, &aff, ev, &mut self.rand);
+        let ev = affect::apply(t, &mut self.scene, &aff, ev, &mut x.gens.rand);
         for e in ev {
-            self.consequence(e, x.hits, bounds, x.puppet_show);
+            self.consequence(x.gens, e, x.hits, bounds, x.puppet_show);
         }
-        self.drain_chats(t, x.save, &party, &ents);
+        self.drain_chats(x.gens, t, x.save, &party, &ents);
         // The party's records back into the save (experience, levels).
         self.store_records(x.save);
         // ccThFieldDisp (96) draws the party: the hands the next frame's
@@ -2310,7 +2395,7 @@ impl Combat {
             let frame = stage::PlayerFrame { bounds, player: self.scene.chars[k].pos };
             self.weapon_pass(from, x.camera, &frame);
             let frame = stage::PlayerFrame { bounds, player: self.scene.chars[k].pos };
-            self.breath_pass(from, x.hits, &frame);
+            self.breath_pass(x.gens, from, x.hits, &frame);
         }
         self.fx_run(x, bounds, from, run, fx, damage);
         self.fx_seen = self.shows.len();
@@ -2337,8 +2422,8 @@ impl Combat {
             party: &self.party,
             kite: self.kite,
             members: &self.members,
-            rand: &mut self.rand,
-            cc: &mut self.cc,
+            rand: &mut x.gens.rand,
+            cc: &mut x.gens.cc,
             camera: x.camera,
             hits: x.hits,
             bounds,
@@ -2355,7 +2440,14 @@ impl Combat {
     /// applied: the calls with state made (a normal attack called off, a
     /// body switched, the AI bus's "down" and "up", a talk ended, an enemy
     /// retargeting); the rest shown.
-    fn consequence(&mut self, e: Event, hits: &mut Hits, bounds: MapBounds, puppet_show: bool) {
+    fn consequence(
+        &mut self,
+        g: &mut piney_data::rand::Gens,
+        e: Event,
+        hits: &mut Hits,
+        bounds: MapBounds,
+        puppet_show: bool,
+    ) {
         if chat::line_of(&e).is_some() {
             self.chat_queue.push(e);
             self.shows.push(Show::Rule(e));
@@ -2369,7 +2461,7 @@ impl Combat {
             skills: &self.skills,
             hits,
             kite: self.kite,
-            rand: &mut self.rand,
+            rand: &mut g.rand,
         };
         if parts.apply(&e) {
             return;
@@ -2391,8 +2483,8 @@ impl Combat {
                         player: Some(k),
                         frame: &pframe,
                     },
-                    rand: &mut self.rand,
-                    cc: &mut self.cc,
+                    rand: &mut g.rand,
+                    cc: &mut g.cc,
                     out: Vec::new(),
                 };
                 if ai.foes.get(c).is_some_and(Option::is_some) {
@@ -2449,6 +2541,7 @@ impl Combat {
             Who::Char(c) => Some(c),
             Who::Target | Who::Nobody => None,
         };
+        #[derive(Clone, serde::Serialize, serde::Deserialize)]
         enum Call {
             /// `DispConditionEffect`; `party` for Kite's and a member's,
             /// which their frames make only while they stand.
@@ -2502,6 +2595,7 @@ impl Combat {
     /// ([`crate::chara::arms::Arms`]) from its hands as its actor stands posed
     /// now. A character none called draws no trail this frame.
     fn arms_shown(&mut self, from: usize) {
+        #[derive(Clone, serde::Serialize, serde::Deserialize)]
         enum Call {
             Effect,
             Clear,
@@ -2561,7 +2655,7 @@ impl Combat {
     /// the frame after `hold`, the enemies of that type and id held, the
     /// goblins turned to Kite). The event's boss (`bossEntry`, `bossTscb`)
     /// is not kept, so type 7 holds nothing.
-    pub fn ev_hold_frame(&mut self, hits: &mut Hits, bounds: MapBounds) {
+    pub fn ev_hold_frame(&mut self, g: &mut piney_data::rand::Gens, hits: &mut Hits, bounds: MapBounds) {
         if self.ev_hold.is_none() {
             return;
         }
@@ -2581,11 +2675,11 @@ impl Combat {
             self.kite,
             evparty::Boss::default(),
             &aff,
-            &mut self.rand,
+            &mut g.rand,
             &mut ev,
         );
         for e in ev {
-            self.consequence(e, hits, bounds, false);
+            self.consequence(g, e, hits, bounds, false);
         }
     }
 
@@ -2648,6 +2742,8 @@ impl Combat {
             chats: Vec::new(),
             manual: self.crew.manual_chars(),
             item_uses: &mut self.member_items,
+            party: self.party,
+            parody: self.parody,
             effect_sw: self.cond_fx_shown,
         };
         let mut out = Vec::new();
@@ -2674,11 +2770,13 @@ impl Combat {
     #[allow(clippy::too_many_arguments)]
     pub fn with_ai<R>(
         &mut self,
+        g: &mut piney_data::rand::Gens,
         hits: &mut Hits,
         camera: &mut Camera,
         scene: &crate::area::Scene,
         save: &mut SaveData,
         in_battle: i32,
+        spc: &SpcThread,
         f: impl FnOnce(&mut party_ai::Ctx) -> R,
     ) -> R {
         let d = self.data.clone();
@@ -2691,8 +2789,8 @@ impl Combat {
             area,
             field: scene.dungeon,
             menu_type: -1,
-            spc_battle_condition: self.spc.battle_condition,
-            party_strategy: self.spc.party_strategy,
+            spc_battle_condition: spc.battle_condition,
+            party_strategy: spc.party_strategy,
             player: self.kite,
             field_24: scene.field,
             ..party_ai::Game::default()
@@ -2726,6 +2824,8 @@ impl Combat {
             chats: Vec::new(),
             manual: self.crew.manual_chars(),
             item_uses: &mut self.member_items,
+            party: self.party,
+            parody: self.parody,
             effect_sw: self.cond_fx_shown,
         };
         let mut ctx = party_ai::Ctx {
@@ -2736,7 +2836,7 @@ impl Combat {
             crew: &mut self.crew,
             game: &game,
             ents: &ents,
-            rng: &mut self.rand,
+            rng: &mut g.rand,
             rt: &mut stage,
         };
         f(&mut ctx)
@@ -2768,6 +2868,7 @@ impl Combat {
     /// the steps of the use, the scene already changed by it.
     pub fn use_item(
         &mut self,
+        g: &mut piney_data::rand::Gens,
         cp: usize,
         tp: usize,
         code: i32,
@@ -2775,16 +2876,8 @@ impl Combat {
         arg: i32,
     ) -> Vec<piney_battle::item::Step> {
         let t = &self.data.t;
-        let mut env = piney_battle::item::ItemEnv {
-            player: self.kite,
-            party: self.party,
-            parody,
-            control_mode: i32::from(kite::check_control_mode(&self.crew, cp)),
-            sys_msg_id: self.crew.sys_msg_id(cp) as u16,
-            running_attack: self.skills.borrow().attack_running(cp),
-            ..Default::default()
-        };
-        piney_battle::item::use_item_request(t, &mut self.scene, &mut env, cp, tp, code, arg, &mut self.rand)
+        let mut env = item_env(self.kite, self.party, parody, &self.crew, &self.skills.borrow(), cp);
+        piney_battle::item::use_item_request(t, &mut self.scene, &mut env, cp, tp, code, arg, &mut g.rand)
     }
 
     /// An item's skill (`ccItemSkillRequest` and its variants, as
@@ -2799,16 +2892,18 @@ impl Combat {
 
     /// `ccSkillRequest(plw, target, sid)` from the menus and the action
     /// button (stype 0).
-    pub fn skill_request(&mut self, me: usize, target: Option<usize>, sid: i32) {
+    pub fn skill_request(&mut self, g: &mut piney_data::rand::Gens, me: usize, target: Option<usize>, sid: i32) {
         let t = &self.data.t;
-        let (_, req) = self.skills.borrow_mut().request(t, &mut self.scene, me, target, sid, 0, &mut self.rand);
+        let (_, req) = self.skills.borrow_mut().request(t, &mut self.scene, me, target, sid, 0, &mut g.rand);
         stage::skill_shows(&mut self.shows, me, target, sid, req.as_ref());
     }
 
     /// `EntryAffect(on, by, kind, 0, 0, 0)` as the menus and the events
     /// call it, with what it leads to.
+    #[allow(clippy::too_many_arguments)]
     pub fn entry_affect(
         &mut self,
+        g: &mut piney_data::rand::Gens,
         on: usize,
         by: Option<usize>,
         kind: i16,
@@ -2816,7 +2911,7 @@ impl Combat {
         bounds: MapBounds,
         camera: &mut Camera,
     ) {
-        self.entry_affect_with(on, by, kind, [0; 3], hits, bounds, camera);
+        self.entry_affect_with(g, on, by, kind, [0; 3], hits, bounds, camera);
     }
 
     /// `EntryAffect` from outside the frame (the menus, the scripts), with
@@ -2828,6 +2923,7 @@ impl Combat {
     #[allow(clippy::too_many_arguments)]
     pub fn affect_now(
         &mut self,
+        g: &mut piney_data::rand::Gens,
         on: usize,
         by: Option<usize>,
         kind: i16,
@@ -2838,10 +2934,10 @@ impl Combat {
         ents: &[usize],
         camera: &mut Camera,
     ) {
-        self.entry_affect_with(on, by, kind, p, hits, bounds, camera);
+        self.entry_affect_with(g, on, by, kind, p, hits, bounds, camera);
         let d = self.data.clone();
         let party = self.party;
-        self.drain_chats(&d.t, save, &party, ents);
+        self.drain_chats(g, &d.t, save, &party, ents);
     }
 
     /// `EntryAffect(on, by, kind, p0, p1, p2)`, with what it leads to; a
@@ -2849,6 +2945,7 @@ impl Combat {
     #[allow(clippy::too_many_arguments)]
     pub fn entry_affect_with(
         &mut self,
+        g: &mut piney_data::rand::Gens,
         on: usize,
         by: Option<usize>,
         kind: i16,
@@ -2865,7 +2962,7 @@ impl Combat {
         // (QUA gcmn 0x0047f2e0), with the fight's ccRand.
         let clips = self.boss.as_ref().filter(|r| !r.exit).map(|r| r.clips.clone());
         let clip = |name: &str| clips.as_ref().and_then(|c| c.get(name).copied());
-        let cc = RefCell::new(std::mem::take(&mut self.cc));
+        let cc = RefCell::new(std::mem::take(&mut g.cc));
         let cams = boss::take_cams(camera);
         let benv = clips.is_some().then(|| piney_battle::boss::BossEnv {
             t: &d.t,
@@ -2877,11 +2974,11 @@ impl Combat {
         });
         let aff = AffectCtx { party: &party, menu: true, skill_check: &chk, boss: benv.as_ref(), volume: d.volume };
         let mut ev = Events::new();
-        affect::entry_affect(&d.t, &mut self.scene, &aff, on, by, kind, p, &mut self.rand, &mut ev);
+        affect::entry_affect(&d.t, &mut self.scene, &aff, on, by, kind, p, &mut g.rand, &mut ev);
         boss::put_cams(camera, cams);
-        self.cc = cc.into_inner();
+        g.cc = cc.into_inner();
         for e in ev {
-            self.consequence(e, hits, bounds, false);
+            self.consequence(g, e, hits, bounds, false);
         }
     }
 
@@ -2892,12 +2989,13 @@ impl Combat {
     /// menu's own request, before the movie.
     pub fn data_drain(
         &mut self,
+        g: &mut piney_data::rand::Gens,
         tp: usize,
         sid: i32,
         save: &mut piney_data::save::SaveData,
     ) -> piney_battle::drain::Drain {
         let Some(k) = self.kite else { return piney_battle::drain::Drain::default() };
-        let d = piney_battle::drain::drain(&self.data.t, &self.scene, save, k, tp, sid, &mut self.rand);
+        let d = piney_battle::drain::drain(&self.data.t, &self.scene, save, k, tp, sid, &mut g.rand);
         if d.remove_target {
             fellow::delete_cmnd(&mut self.scene, tp);
         }
@@ -2907,15 +3005,19 @@ impl Combat {
     /// Data Drain's side effect on the party (step 10,
     /// [`piney_battle::drain::side_effect`]), and what it starts
     /// ([`Show::DrainSide`], in the game's order).
-    pub fn drain_side_effect(&mut self, save: &mut piney_data::save::SaveData) -> piney_battle::drain::SideEffect {
+    pub fn drain_side_effect(
+        &mut self,
+        g: &mut piney_data::rand::Gens,
+        save: &mut piney_data::save::SaveData,
+    ) -> piney_battle::drain::SideEffect {
         let Some(k) = self.kite else { return piney_battle::drain::SideEffect::default() };
         let party = self.party;
         let s = match self.force_side_draws.take() {
             Some(first) => {
-                let mut rng = Primed { first: first.into_iter(), rest: &mut self.rand };
+                let mut rng = Primed { first: first.into_iter(), rest: &mut g.rand };
                 piney_battle::drain::side_effect(&self.data.t, &mut self.scene, &party, k, save, &mut rng)
             }
-            None => piney_battle::drain::side_effect(&self.data.t, &mut self.scene, &party, k, save, &mut self.rand),
+            None => piney_battle::drain::side_effect(&self.data.t, &mut self.scene, &party, k, save, &mut g.rand),
         };
         self.shows.extend(s.starts.iter().map(|&st| Show::DrainSide(st)));
         s

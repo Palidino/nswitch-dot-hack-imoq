@@ -7,9 +7,9 @@
 //! (`movecur`, `switch`, `neutral`, `fade`, `animate`, `play*`, `newgame`,
 //! `draw`, `main`, `logo`, `boot`, `thread`, `load`, `loadgame`, `lit`, ...).
 
+use piney_data::keyed::Keyed;
 use std::collections::HashMap;
 use std::io::BufRead;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
@@ -25,7 +25,6 @@ use piney_demo::{Control, Phase, Request, task};
 use piney_desktop::anm::{Ctx, trace};
 use piney_desktop::assets::SceneFile;
 use piney_desktop::card::FilesCard;
-use piney_desktop::kanji::Fonts;
 use piney_desktop::savesys::{OPERATE_TITLE, SaveSys};
 use piney_desktop::view::View;
 use piney_input::{Buttons, Pad};
@@ -105,7 +104,7 @@ fn tps(o: &Opening) -> String {
 
 /// A fresh control of volume `vol` (its `title<vol>`) with SetNeutral
 /// run, and the trace started.
-fn fresh(files: &[Rc<SceneFile>], vol: i16, paro: bool, fwd: HashMap<&'static str, bool>) -> Opening {
+fn fresh(files: &[Keyed<SceneFile>], vol: i16, paro: bool, fwd: HashMap<&'static str, bool>) -> Opening {
     let mut o = Opening::new(files[(vol.clamp(1, 4) - 1) as usize].clone());
     o.now_vol = vol;
     o.paro_flg = paro;
@@ -217,20 +216,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let disc = iso.volume()?;
     let _ = DISC.set(disc);
     let archive = Arc::new(Archive::new(iso.read_path("DATA/DATA.BIN")?)?);
-    let file = Rc::new(SceneFile::read(&archive, piney_demo::names::TITLE_FILE)?);
+    let file = SceneFile::read(&archive, piney_demo::names::TITLE_FILE)?;
     // Each volume's title (Infection's archive has all four), and the
     // volume the requests after a `vol N` line run as.
     let mut files = vec![file];
     for v in [piney_data::volume::Volume::Mut, piney_data::volume::Volume::Out, piney_data::volume::Volume::Qua] {
-        files.push(Rc::new(SceneFile::read(&archive, piney_demo::names::title_file(v))?));
+        files.push(SceneFile::read(&archive, piney_demo::names::title_file(v))?);
     }
     let mut vol = disc.number() as i16;
     let tables = NewGameTables::of(disc);
-    let font = piney_data::ccs::Ccs::parse(archive.inflate_named(piney_desktop::assets::FONT_FILE)?)?;
-    let (_, cluts) = piney_data::texture::read(&font)?;
-    let clut = font.find_object("CLT_xasc00").and_then(|o| cluts.get(&o)).ok_or("CLT_xasc00")?;
     // The load screens' texts and fonts: the disc's own.
-    let fonts = Fonts::of(disc, clut.colours.iter().map(|c| piney_draw::Rgba(*c)).collect());
+    let fonts = piney_desktop::assets::read_fonts(disc, &archive)?;
     let assets = DialogAssets::read(disc, fonts, &files[(disc.number() - 1) as usize])?;
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
@@ -704,9 +700,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     dl.init_next(&mut sys);
                 }
                 // The title's save before the load: the port's fresh one.
-                let mut save = piney_desktop::SaveState::fresh_with(&piney_desktop::InitText::of(disc)).save;
-                let out = load_frames(&mut lines, &mut dl, &mut card, &mut sys, &mut save, &assets)?;
-                let hex: String = save.slot_bytes(disc).iter().map(|b| format!("{b:02x}")).collect();
+                let mut state = piney_desktop::SaveState::fresh_with(&piney_desktop::InitText::of(disc));
+                let out = load_frames(&mut lines, &mut dl, &mut card, &mut sys, &mut state, &assets)?;
+                let hex: String = state.save.slot_bytes(disc).iter().map(|b| format!("{b:02x}")).collect();
                 println!("{{\"frames\":[{}],\"save\":\"{hex}\"}}", out.join(","));
             }
             "loadgame" => {
@@ -739,7 +735,7 @@ fn load_frames(
     dl: &mut DataLoad,
     card: &mut FilesCard,
     sys: &mut SaveSys,
-    save: &mut piney_data::save::SaveData,
+    state: &mut piney_desktop::SaveState,
     assets: &DialogAssets,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     sys.start_req(OPERATE_TITLE);
@@ -752,7 +748,8 @@ fn load_frames(
             break;
         }
         let p = nums(&mut l.split_whitespace().skip(1).collect::<Vec<_>>().join(" ").split_whitespace());
-        task.frame(sys, card, save);
+        task.frame(sys, card, state);
+        let save = &state.save;
         let (ok, cancel) = (u32::from(save.assign_pad_ok()), u32::from(save.assign_pad_cancel()));
         let pd = pad(p[0] as u32, p[1] as u32, p[2] as u32);
         let mut ctx = Ctx::new(View::default());

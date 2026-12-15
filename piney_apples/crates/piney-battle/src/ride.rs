@@ -141,13 +141,14 @@ pub struct RideTables {
 
 /// The search's tables (`tables::combat`'s `ride_seek_*`, MUT gcmn
 /// 0x0061d180, 0x0061d1a8, 0x00684b50-0x00684be0).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SeekTables {
     /// The type by kind: 0 Grunty foods, 1 the dungeon, 2 magic portals.
     pub types: Vec<i32>,
     /// How near counts as there, by type.
     pub ranges: Vec<F>,
     /// The Grunty's lines by kind: found, none, cancelled, near.
+    #[serde(with = "piney_data::keyed::wired")]
     pub lines: [Vec<&'static str>; 4],
 }
 
@@ -166,7 +167,7 @@ impl SeekTables {
 }
 
 /// What the Grunty says of its search.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Say {
     Found,
     None,
@@ -178,7 +179,7 @@ pub enum Say {
 /// +0x1d0, +0x1e0, +0x24c): the Grunty sniffs out the nearest thing of its
 /// kind's type, says so and leads Kite there (docs/engine/grunty-ride.md,
 /// "The search").
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Seek {
     /// +0x158: 0 the stick drives; else the Grunty leads ([`seek_move`]),
     /// 1 the stick may take over, more a count down to 1.
@@ -192,12 +193,13 @@ pub struct Seek {
     pub range: F,
     /// +0x24c: the thing's base name for a line's `#a`; none for the
     /// dungeon (the lines then put Kite's).
-    pub name: Option<&'static str>,
+    #[serde(with = "piney_data::keyed::name_opt")]
+    pub name: Option<piney_data::keyed::Name>,
 }
 
 /// `g_entCtrl`'s list the search walks: gimmicks (+0x28) or magic circles
 /// (+0x1c).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SeekList {
     Gimmicks,
     Circles,
@@ -205,13 +207,24 @@ pub enum SeekList {
 
 /// What the search reads of an entry: its place, its base's type flags and
 /// name, `objFlag` and `destFlag` (+0xe0 bits 0 and 5).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SeekEntry {
     pub pos: V4,
     pub ty: i32,
-    pub name: Option<&'static str>,
+    #[serde(with = "piney_data::keyed::name_opt")]
+    pub name: Option<piney_data::keyed::Name>,
     pub active: bool,
     pub going: bool,
+}
+
+/// Disc data: the volume's, built again from it on a load.
+impl piney_data::keyed::Disc for RideTables {
+    type Key = piney_data::volume::Volume;
+
+    fn build(v: &piney_data::volume::Volume, from: &piney_data::keyed::Source<'_>) -> piney_data::Result<RideTables> {
+        let _ = from;
+        Ok(RideTables::of(*v))
+    }
 }
 
 impl RideTables {
@@ -290,14 +303,14 @@ pub fn adult_check(save: &piney_data::save::SaveData, server: i32, slot: i32) ->
 
 /// Which of the ride's two players: Kite's (+0xd4 over `ctu1body`) or the
 /// Grunty's (+0x1c8 over the kind's file).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RideAnm {
     Kite,
     Pg,
 }
 
 /// `ccPucciguso`'s members.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Ride {
     /// +0x40 `pos`, +0x50 `posP` (only z written: the ground), +0x60 `rot`.
     pub pos: V4,
@@ -345,19 +358,20 @@ pub struct Ride {
     /// From Mutation on, the field search, and +0xe1 the balloon's line
     /// ([`flag::CHAT`] while it waits).
     pub seek: Seek,
+    #[serde(with = "piney_data::keyed::array")]
     pub chat: [u8; CHAT_LEN],
 }
 
 /// `pgR` (0x00378c28) and `pgDIN` (0x00378c2c): riding, and a dungeon's
 /// way in stepped on while riding (the ride ends with the scene).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Globals {
     pub pg_r: i32,
     pub pg_din: i32,
 }
 
 /// What the frame reads of the rest of the game.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Input {
     /// `ccSys->pad[0]`'s left stick.
     pub pad: Pad,
@@ -383,7 +397,7 @@ pub struct Input {
 /// The Flag Race's handling of the Grunty ridden (MUT gcmn race object
 /// +0x64-+0x70, from the race's tables by the Grunty's kind): the top
 /// speed, the acceleration, and the move's easing leaning and not.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RaceRide {
     pub max: F,
     pub accel: F,
@@ -392,7 +406,7 @@ pub struct RaceRide {
 }
 
 /// What the ride hands the rest of the game, in the game's order.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Out {
     /// `WORLD_MAN::AddCenter(x, y)`: the field's streaming follows it.
     AddCenter { x: F, y: F },
@@ -419,7 +433,7 @@ pub enum Out {
     EntryCmnd,
     /// `ccChatMsg::OpenChat(ccChat, this, +0xe1)`: the Grunty's line over
     /// it, to its NUL (MUT gcmn 0x00530dd0).
-    Chat([u8; CHAT_LEN]),
+    Chat(#[serde(with = "piney_data::keyed::array")] [u8; CHAT_LEN]),
 }
 
 /// What the ride asks of the world. Each method is the game function it
@@ -1391,6 +1405,10 @@ mod tests {
     /// longest gimmick name fits the balloon's 79-character cut.
     #[test]
     fn the_search_lines_put_only_names() {
+        if !Volume::ALL.into_iter().all(piney_data::store::has_tables) {
+            eprintln!("skipped: no tables");
+            return;
+        }
         for v in [Volume::Mut, Volume::Out, Volume::Qua] {
             let t = RideTables::of(v);
             let s = t.seek.expect("the search's tables");

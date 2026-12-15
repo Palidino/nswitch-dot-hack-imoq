@@ -121,6 +121,30 @@ game ends.
 
 ![Find discs in Game Mode](docs/images/launcher/deck-find-discs.png)
 
+### Save states, rewind and fast-forward on the Deck
+
+By default: hold the left stick pressed in (L3) and press R1 to save a
+state, L1 to load it, Left or Right on the D-pad to choose the slot, or
+hold L2 to rewind; hold the right stick pressed in (R3) to fast-forward.
+
+The back grips (L4, R4, L5, R5) are not part of the gamepad Steam gives
+the game, so the game cannot see them, but Steam Input can map each one
+to a keyboard key or a gamepad button for this game, in its controller
+settings in Steam. The easiest setup maps them to keys: **F5** (save),
+**F8** (load) and **R** (rewind, held), and the fourth to F6 or F7 (the
+slot) or Space (fast-forward). Those keys are the defaults and act on
+their own, so nothing else needs changing. To map grips to gamepad
+buttons instead, first clear **State hold button** on the Controls page
+(the save, load, slot and rewind buttons then act on their own), then
+set those rows to the buttons the grips give; L3 and R3 are the only
+ones the game never uses.
+
+Every button can be changed with the Deck's own controls: in the
+launcher's **Settings**, **Controls**, press A on a button row and then
+the button to put there (the one it already has keeps it); move right
+to **Clear** to take it off. See [Controls](#controls) and
+[docs/port/controls.md](docs/port/controls.md#the-steam-deck).
+
 ## Which discs work
 
 Disc images (`.iso`) of the four North American releases:
@@ -163,6 +187,12 @@ In the game:
 | Start / Select | Tab / Backspace | Options / Create (or Start / Back) |
 | left stick | (none) | left stick |
 | right stick (camera) | I / J / K / L | right stick |
+| fast-forward (not the game's) | Space (held) | R3 (held) |
+| save / load a state (not the game's) | F5 / F8 | L3 held, R1 / L1 |
+| state slot before / after | F6 / F7 | L3 held, Left / Right |
+| rewind (not the game's) | R (held) | L3 held, L2 |
+
+The last four rows' keys and buttons can all be changed (below).
 
 **Keys** can be changed on the launcher's **Settings** page, **Keyboard**:
 every button and both sticks' four directions, each with its key and a
@@ -185,6 +215,41 @@ its own sensitivity and an invert option; the pointer is held and hidden
 while the game has the window, and let go for the console, the quit
 prompt (Escape) or another window. At their defaults these change
 nothing.
+
+**Fast-forward**: hold Space, or press the right stick in and hold it, and
+the game runs 3 times as fast (`>> 3x` in the corner) for grinding,
+walking and long talks. It is the game as it always plays, only more of
+its frames for each one shown: nothing about how it plays changes, and a
+pad log made while fast-forwarding replays the same at normal speed. The
+sound comes at that speed. **Settings**, **Controls** sets it to toggle
+(a press turns it on, the next off), the speed (2x, 3x, 4x, or Max, as
+fast as your computer goes, silent), the key and the pad button (R3 by
+default; the game never uses the stick clicks, and loses any other button
+you choose). It waits while the console or the quit prompt is open.
+
+**Save states**: F5 (or L3 held and R1) keeps the whole running game,
+any moment, battle and cutscene included, in the slot chosen; F8 (L3
+held and L1) puts it back, and play goes on exactly as it would have.
+F6 and F7 (L3 held and Left or Right) choose the slot, 0 to 9. They are
+not the game's saves: each volume has its own ten, kept as files in the
+port's folder (`states/`), so they are there the next time you play; a
+state from another version of the port or another build of the data is
+refused, saying why. **Settings**, **Controls** changes the keys and
+every pad button: the hold button (L3) and the four it works with, each
+set by pressing it on the pad (A on the row, then the button; a button
+already used by another of these rows swaps with it). With no hold
+button, the save, load and slot buttons you set work on their own, and
+the game no longer gets those buttons; ones left at their defaults are
+not used then, so clearing the hold button takes nothing from the game.
+
+**Rewind**: hold R (or L3 and L2 on the pad) and the game runs backward
+through the last minute of play, `<< 2x` in the corner, faster the
+longer it is held, silent. Let go and it plays on from the picture
+shown, exactly as loading a state there would. **Settings**, **Controls**
+turns it off, sets how far back it goes and how much memory it may use
+(256 MB by default; a minute of play takes about 15 to 30 MB, a movie
+much more), and changes the key and the button (held with the state hold
+button, or on its own when there is none).
 
 **Fullscreen**: F11 or Alt+Enter switches the game between a window and
 the whole screen (borderless, on the screen the window is on). The picture
@@ -244,7 +309,7 @@ it, delete both.
   the voices' language), Controls (vibration, the camera controls, the
   field camera, each stick's sensitivity and dead zone, the mouse camera),
   Keyboard (a key for every button, how far the stick keys push), Gameplay (the movies' text, the Data Drain movie, the
-  town map, the loading time between areas), Saves and Updates. Each row
+  town map, the loading time between areas, dungeons that remember), Saves and Updates. Each row
   says what it does, with a switch, choices side by side, a slider or
   arrows. With a pad or the keys, up and down move between rows, left and
   right change the value, A switches it and B goes back to the pages.
@@ -278,9 +343,13 @@ Linux: `~/.config/PCSX2/memcards`, or the Flatpak's under
 folder beside piney apples or in Downloads, Desktop, Games or Documents.
 In Desktop Mode **Choose a file...** or **Choose a folder...** takes any
 other: a `.ps2` card, a folder memory card, one exported save folder such
-as `BASLUS-20267DOTHACK`, or a single slot file. Before anything is
-written it says what comes and which of your saves it replaces; those
-are kept in a `backup-...` folder beside the save folder. Only the North
+as `BASLUS-20267DOTHACK`, or a single slot file. The card's saves are
+then shown beside yours, slot by slot, with each one's name, level and
+play time: pick the ones to bring and the slot each goes to (A and
+Left/Right on a pad), or **Bring everything** to take the card's save
+folder in place of yours. Your other saves stay where they are. Before
+anything is written it says what comes and which of your saves it
+replaces; those are kept in a `backup-...` folder beside the save folder. Only the North
 American discs' saves are recognised, and only those of the parts you
 have built. Importing waits while a game or a build runs.
 
@@ -289,6 +358,18 @@ its entry in its folder's index file, so copying the file in by hand
 leaves it "unused"; the import writes that entry for it. A later part's
 slot file is imported from that part's Import saves (its size does not
 say which part it is).
+
+The **Saves** page edits a save. Pick a built part and one of its used
+slots: the save opens by section (the player's name, play time, gold and
+Kite's bracelet; each party member's level, stats and equipment; the bags,
+the storage and the key items; member addresses, Other Servers and
+keywords). Every value is picked from the game's own names and held to
+the range the game itself keeps, and a level, a piece of equipment or an
+item changes as the game changes it (a level up's stats, a weapon's
+skills). Nothing is written until **Save** lists the changes and you
+confirm; the slot as it was is kept in a `backup-...` folder beside the
+save folder, and **Revert** puts it back. Saving waits while a game or a
+build runs.
 
 The game's console (F1 or `` ` ``) imports too: type `import_card` and the
 path of any of these. Every part's saves on it come onto the card, and a
@@ -432,6 +513,14 @@ them and build on them. You do not have to patch a binary.
 
   The test suite plays the story this way and checks what the game draws
   and plays.
+- **Dungeons that remember** (Settings, Gameplay; off by default). A
+  random dungeon left before its Gott statue is opened keeps its opened
+  chests, broken objects and cleared portals for the next visit, so gating
+  out and back in no longer refills them. The memory is kept beside the
+  save, never in it: [docs/port/no-cheese.md](docs/port/no-cheese.md).
+  It is a rule on the port's rule hooks, as Helba's mail is
+  ([docs/port/rules.md](docs/port/rules.md)): the start of rules that mods
+  can add.
 - **A viewer** (`piney-viewer`) for every scene on the discs: models,
   animations, towns as they are assembled, and any dungeon or field from
   its seed.
@@ -478,6 +567,7 @@ The port is a Cargo workspace under [`crates/`](crates/):
 | `piney-toppage` | THE WORLD's top page: the board, the news and the log in |
 | `piney-mpeg` | the PSS movies: our own MPEG-2 decoder and the IPU's colour conversion, every picture exact against ffmpeg, and the movies' SPU2-format sound |
 | `piney-event` | the event scripts: our own instruction set and its text form, the scripts and messages read from the disc and converted without loss, and the interpreter checked against the game's own code |
+| `piney-rules` | the port's rules that may change play: hooks with plain views, actions back, each rule's state kept in a sidecar beside the save, in save states and the rewind; the bundled "Dungeons remember" and Helba's mail |
 | `piney-stream` | the in-engine cut scenes (`ccRequestLoadStream`): a stream's files read from `STREAM/*.BIN`, its scenes built and played frame by frame as the game's `InitScene` / `DecodeFrameSection` do them, pad in, draw list and PCM out |
 | `piney-launcher` | `piney-apples`, the player's program: a GPUI window over the builder and the game, one portable executable that keeps everything beside itself |
 | `piney-build` | one game from your discs: the disc images' files cut into chunks, each kept once and zstd-compressed, into a build `piney-game` finds by itself; the port's data generated from the discs into it |

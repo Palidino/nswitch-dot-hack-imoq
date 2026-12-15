@@ -44,6 +44,7 @@ const WALLPAPER_STEP: u8 = 10;
 
 /// Case 147 (`staff_roll`) as each volume's executable has it (INF
 /// 0x001b1ca4, MUT 0x001c7070, OUT 0x001bd430, QUA 0x001c4a88).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct RollCase {
     /// `ccThStaffRoll` started and waited for, then 30 frames.
     roll: bool,
@@ -281,14 +282,14 @@ impl Vm {
                 }
             }
             Op::BbsRemove { thread, post } => host.save().set_bbs_state(thread as i32, post as i32, 0),
-            Op::Mail { mail } => deliver(host, play, mail),
+            Op::Mail { mail } => deliver(host, play, mail, self.lib.volume),
             Op::MailVol { mail } => {
                 // This event's volume index (event / 100) against the volumes cleared.
                 let vol = n / 50 / 2;
                 let s = host.save();
                 let skip = (play && s.mail_state(mail as i32) != 0) || vol < s.clear_flag() as i32;
                 if !skip {
-                    deliver(host, play, mail);
+                    deliver(host, play, mail, self.lib.volume);
                 }
             }
             Op::MailMember { mail, pc } => {
@@ -296,7 +297,7 @@ impl Vm {
                 let skip = (play && s.mail_state(mail as i32) != 0)
                     || s.member_word(off::PARTY_MEMBER_SAVE) & bit32(pc as i32) == 0;
                 if !skip {
-                    deliver(host, play, mail);
+                    deliver(host, play, mail, self.lib.volume);
                 }
             }
             Op::MailRemove { mail } => host.save().set_byte_at(off::MAIL_LIST, 512, mail as i32, 0),
@@ -1210,7 +1211,7 @@ fn got_item(pc: i16, category: i16, id: i16, num: i16) {
     piney_events::raise(piney_events::Event::GotItem { item, n, from: piney_events::Source::Event });
 }
 
-fn deliver<H: Host + ?Sized>(host: &mut H, play: bool, mail: i16) {
+fn deliver<H: Host + ?Sized>(host: &mut H, play: bool, mail: i16, volume: piney_data::volume::Volume) {
     let s = host.save();
     let Ok(m) = usize::try_from(mail) else { return };
     if play {
@@ -1219,6 +1220,11 @@ fn deliver<H: Host + ?Sized>(host: &mut H, play: bool, mail: i16) {
         }
     } else {
         s.read_new_mail(m);
+    }
+    // Not the game's: the rules hear what the scripts sent.
+    if let Some((rules, save)) = host.rules() {
+        let sent = piney_rules::hook::MailSent { mail, play };
+        rules.tell(volume, &piney_rules::Hook::MailSent(sent), save);
     }
 }
 
@@ -1242,6 +1248,7 @@ mod tests {
     use piney_data::save::SaveData;
 
     /// A host that keeps the entries each file list reload was handed.
+    #[derive(Clone)]
     struct Reloads {
         save: SaveData,
         game: Game,
@@ -1287,6 +1294,7 @@ mod tests {
 
     /// A host that keeps `game.pauseFlag`'s writes with their frame; the
     /// staff roll's task ends on its third check.
+    #[derive(Clone)]
     struct PauseWrites {
         save: SaveData,
         frame: u32,

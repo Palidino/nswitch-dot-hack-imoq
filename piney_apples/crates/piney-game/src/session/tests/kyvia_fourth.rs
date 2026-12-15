@@ -19,7 +19,7 @@ use super::*;
 /// effects' draws by frames, whether the EX turn came and the frame the
 /// body died and event 312 went on past its fight (block 17 done: Lia
 /// Fail, where its next scene waits for the player).
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Played {
     acts: BTreeSet<i16>,
     places: BTreeSet<i32>,
@@ -135,7 +135,7 @@ fn play(s: &mut Session, frames: u32, mut each: impl FnMut(&Session, &Frame, u32
             p.acts.insert(b.base.act_num);
         }
         p.music += u32::from(music);
-        let mut names = census.boss_draws.clone();
+        let mut names = census.boss_draws;
         names.dedup();
         for d in names {
             *p.drawn.entry(d).or_default() += 1;

@@ -1880,7 +1880,7 @@ mod tests {
             height: 448,
             format: piney_draw::UploadFormat::Psmct32,
             pixels: vec![n; 640 * 448 * 4],
-            clut: Vec::new(),
+            clut: None,
         };
         let line = piney_draw::Upload {
             id: 2,
@@ -1888,7 +1888,7 @@ mod tests {
             height: 16,
             format: piney_draw::UploadFormat::Psmct32,
             pixels: vec![0x80; 16 * 16 * 4],
-            clut: Vec::new(),
+            clut: None,
         };
         let uploads = |gs: &Gs| gs.textures.keys().filter(|k| matches!(k, TexKey::Upload(_))).count();
         let mut frame = Frame::new();
@@ -1916,7 +1916,7 @@ mod tests {
             height: 448,
             format: piney_draw::UploadFormat::Psmct32,
             pixels: vec![n; 640 * 448 * 4],
-            clut: Vec::new(),
+            clut: None,
         };
         let mut frame = Frame::new();
         let mut run = |gs: &mut Gs, frames: std::ops::Range<u32>| {

@@ -26,7 +26,7 @@ fn area_27() -> Option<Session> {
     let f = state.save.event_flag(30);
     state.save.set_event_flag(30, f | ((1 << 17) - 1));
     state.save.set_u8(offset::EVENT_STATUS, 4);
-    let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let wm = crate::area::story_world_man(&mut d, 27, false).unwrap();
     scene.change_scene(1, 1, 27, -1, -1, -1, &mut state.save);
     let mut s = Session::in_world(iso, archive, None, state, Some(start.vm), scene, Some(wm)).unwrap();
@@ -45,6 +45,7 @@ fn area_27() -> Option<Session> {
 
 /// What a frame of the bracelet scene shows: the rays drawn (their count),
 /// their light in the group, Kite's right hand and the rays' first point.
+#[derive(Clone)]
 struct Look {
     rays: usize,
     lit: bool,

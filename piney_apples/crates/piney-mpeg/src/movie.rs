@@ -86,9 +86,14 @@ enum Source {
     /// A worker decoding ahead ([`WORKER_SETUP`]): its pictures, and the
     /// count it made once it has reached the end (`u32::MAX` before).
     Worker { rx: std::sync::mpsc::Receiver<Result<Picture>>, made: std::sync::Arc<std::sync::atomic::AtomicU32> },
+    /// A copy of a worker's movie: it makes no more pictures.
+    Copied,
 }
 
-/// A PSS movie, decoded as it is played.
+/// A PSS movie, decoded as it is played. A copy of one decoded here is
+/// whole; a copy of one a worker decodes or of a streamed one makes no
+/// more pictures (a save state holds a movie by where it is, and a load
+/// opens it again: see piney-game's `movie::At`).
 pub struct Movie {
     decoder: Source,
     sequence: Sequence,
@@ -99,6 +104,42 @@ pub struct Movie {
     /// A streamed movie's reading ([`Movie::stream`]).
     feed: Option<std::sync::Arc<std::sync::Mutex<Feed>>>,
 }
+
+impl Clone for Movie {
+    fn clone(&self) -> Self {
+        let decoder = match &self.decoder {
+            Source::Here(d) => Source::Here(d.clone()),
+            _ => Source::Copied,
+        };
+        let ended = self.ended || !matches!(decoder, Source::Here(_)) || self.feed.is_some();
+        Movie {
+            decoder,
+            sequence: self.sequence.clone(),
+            ahead: self.ahead.clone(),
+            ended,
+            shown: self.shown,
+            audio: self.audio.clone(),
+            feed: None,
+        }
+    }
+}
+
+impl PartialEq for Movie {
+    fn eq(&self, o: &Self) -> bool {
+        let same_source = match (&self.decoder, &o.decoder) {
+            (Source::Here(a), Source::Here(b)) => a == b,
+            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+        };
+        same_source
+            && self.sequence == o.sequence
+            && self.ahead == o.ahead
+            && self.ended == o.ended
+            && self.shown == o.shown
+            && self.audio == o.audio
+    }
+}
+
+impl Eq for Movie {}
 
 impl Movie {
     /// Open the movie at `path` on the disc (`PSS/OPENING.PSS`; see
@@ -184,6 +225,7 @@ impl Movie {
             Source::Worker { made, .. } => {
                 (self.shown + AHEAD as u32).min(made.load(std::sync::atomic::Ordering::Acquire))
             }
+            Source::Copied => self.shown + self.ahead.len() as u32,
         }
     }
 
@@ -216,9 +258,25 @@ impl Movie {
                 Ok(p) => Some(p?),
                 Err(_) => None,
             },
+            Source::Copied => self.ahead.pop_front(),
         };
         self.shown += p.is_some() as u32;
         Ok(p)
+    }
+
+    /// A movie just opened put where its next [`Movie::next_picture`]
+    /// returns picture `n` (from 0) and leaves it as `n + 1` calls would
+    /// have: the pictures before are not made ([`Decoder::skip_to`]).
+    pub fn seek(&mut self, n: u32) -> Result<()> {
+        if self.shown != 0 || !self.ahead.is_empty() {
+            return Err(Error::Format("a seek in a movie already playing".into()));
+        }
+        let Source::Here(d) = &mut self.decoder else {
+            return Err(Error::Format("a seek in a movie not decoded here".into()));
+        };
+        d.skip_to(n)?;
+        self.shown = n;
+        Ok(())
     }
 
     /// The next picture as the frame the runtime draws ([`draw`]).
@@ -458,7 +516,7 @@ pub fn draw(picture: &Picture) -> Frame {
         height: h,
         format,
         pixels,
-        clut: Vec::new(),
+        clut: None,
     });
     let state = DrawState {
         blend: None,

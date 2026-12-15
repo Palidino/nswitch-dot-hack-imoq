@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::Mat4;
-use piney_data::archive::Archive;
+use piney_data::archive::{Archive, FileKey};
 use piney_data::classes::TownGameClass;
 use piney_data::dungeon::Rng;
 use piney_data::light::{AnimLight, Light};
@@ -47,7 +47,7 @@ use crate::chara::pose::Play;
 use crate::draw::{self, Draw, OBJ_LAYER};
 use crate::ee::{self, F, ONE, V4};
 use crate::map::town::MinimapDef;
-use crate::systems::{BuildCx, Carried, CarriedMut, DrawCx, Drawn, Request, Step, SystemDef, Systems};
+use crate::systems::{BuildCx, Carried, DrawCx, Drawn, Request, Step, SystemDef, Systems};
 use crate::systems::{MapEvent, MapView};
 
 /// `vftoi12`'s 4096.
@@ -55,7 +55,7 @@ const K4096: F = 0x4580_0000;
 
 /// `cc3d->SetFog(near, far, near rate, far rate, colour)` as a town's
 /// constructor calls it: no fog at `near`, `far_rate` percent at `far`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FogParams {
     pub near: f32,
     pub far: f32,
@@ -74,7 +74,7 @@ impl FogParams {
 
 /// The light group a draw environment holds (`ccDrawEnv`'s group at +0x80,
 /// its ambient at +0x30) and the fog it draws with.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TownLights {
     /// The ambient (`SetAmbient`; w unused).
     pub ambient: V4,
@@ -107,6 +107,63 @@ impl TownLights {
 pub fn anim_lights(file: &SceneFile, anim: usize) -> Result<(Option<V4>, Vec<AnimLight>)> {
     let (packed, lights) = piney_data::light::anim_lights(&file.ccs.data, file.anims[anim].offset)?;
     Ok((packed.map(piney_data::light::ambient), lights))
+}
+
+/// One model of a file: disc data, held by the file's stem and its `MDL_`
+/// object.
+#[derive(Clone, Debug)]
+pub struct FileModel(pub piney_data::model::Model);
+
+impl piney_data::keyed::Disc for FileModel {
+    type Key = (FileKey, u32);
+
+    fn build(key: &(FileKey, u32), from: &piney_data::keyed::Source<'_>) -> Result<FileModel> {
+        FileModel::read(&*from.with_archive(&key.0.from, |a| SceneFile::read(a, &key.0.stem))?, key.1)
+    }
+}
+
+impl FileModel {
+    fn read(file: &SceneFile, object: u32) -> Result<FileModel> {
+        let found = piney_data::model::models(&file.ccs)?.into_iter().find(|m| m.object == object);
+        found.map(FileModel).ok_or_else(|| Error::NotFound(format!("{}'s model {object:#x}", file.stem)))
+    }
+
+    /// `file`'s model of `MDL_` object `object`, held by key.
+    pub fn of(file: &SceneFile, object: u32) -> Result<piney_data::keyed::Keyed<FileModel>> {
+        piney_data::keyed::Keyed::made_by((file.file_key(), object), |_| FileModel::read(file, object))
+    }
+}
+
+impl std::ops::Deref for FileModel {
+    type Target = piney_data::model::Model;
+
+    fn deref(&self) -> &piney_data::model::Model {
+        &self.0
+    }
+}
+
+/// An Anime chunk's light records as a holder keeps them: disc data, held
+/// by the file's stem and the chunk's index.
+#[derive(Clone, Debug)]
+pub struct AnimLights(pub Vec<AnimLight>);
+
+impl piney_data::keyed::Disc for AnimLights {
+    type Key = (FileKey, usize);
+
+    fn build(key: &(FileKey, usize), from: &piney_data::keyed::Source<'_>) -> Result<AnimLights> {
+        AnimLights::read(&*from.with_archive(&key.0.from, |a| SceneFile::read(a, &key.0.stem))?, key.1)
+    }
+}
+
+impl AnimLights {
+    fn read(file: &SceneFile, anim: usize) -> Result<AnimLights> {
+        Ok(AnimLights(anim_lights(file, anim)?.1))
+    }
+
+    /// [`anim_lights`]' records of `file`'s chunk `anim`, held by key.
+    pub fn of(file: &SceneFile, anim: usize) -> Result<piney_data::keyed::Keyed<AnimLights>> {
+        piney_data::keyed::Keyed::made_by((file.file_key(), anim), |_| AnimLights::read(file, anim))
+    }
 }
 
 /// An Anime chunk's lights at frame 1 (`SetAnm` then one `_AnimateForward`,
@@ -228,10 +285,10 @@ fn soft_fptoui(v: F) -> u32 {
 /// stay until the next), drawn with the picture so far as its texture
 /// (`ccModel::ChangeTex` of the texture `ccLayer::MakePacketDrawBuffTrans`
 /// fills each frame).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WaterZero {
     /// The water's model: `OBJ_wat00`'s (`wat1`) or `OBJ_sr2wat00`'s.
-    pub model: piney_data::model::Model,
+    pub model: piney_data::keyed::Keyed<FileModel>,
     /// What the last call within reach wrote.
     pub st: Option<Vec<[u16; 2]>>,
     /// 9000 in Mac Anu, 32000 in Dun Loireag.
@@ -241,11 +298,12 @@ pub struct WaterZero {
 impl WaterZero {
     pub(crate) fn new(file: &SceneFile, model: &str, reach: F) -> Result<WaterZero> {
         let o = file.ccs.find_object(model).ok_or_else(|| Error::NotFound(model.into()))?;
-        let model = piney_data::model::models(&file.ccs)?
-            .into_iter()
-            .find(|m| m.object == o)
-            .ok_or_else(|| Error::NotFound(model.into()))?;
-        Ok(WaterZero { model, st: None, reach })
+        Ok(WaterZero { model: FileModel::of(file, o)?, st: None, reach })
+    }
+
+    /// `model` written as `waterUVModifi` writes it: with no reach.
+    pub(crate) fn sampled(model: piney_data::keyed::Keyed<FileModel>) -> WaterZero {
+        WaterZero { model, st: None, reach: 0x7f7f_ffff }
     }
 
     /// `waterUVModifi2(obj, eye, reach)` with the object's world matrix and
@@ -267,106 +325,46 @@ impl WaterZero {
     }
 
     /// The model's texture coordinates and texture as the draw sends them.
-    pub(crate) fn edits(&self) -> std::sync::Arc<piney_draw::VertexEdits> {
+    pub(crate) fn edits(&self) -> piney_data::keyed::SharedSync<piney_draw::VertexEdits> {
         let st = self.st.iter().flatten().enumerate().map(|(i, &st)| (0, i as u32, st)).collect();
         // MakePacketDrawBuffTrans: the picture point-sampled into the
         // 128 x 128 texture the water samples (WORLD +0x53bc, a town's
         // +0x1d4).
         let tex = piney_draw::TexRef::SampledFrame { width: 128, height: 128 };
-        std::sync::Arc::new(piney_draw::VertexEdits { st, tex: Some(tex), ..Default::default() })
+        piney_data::keyed::SharedSync::new(piney_draw::VertexEdits { st, tex: Some(tex), ..Default::default() })
     }
 }
 
-/// Where each draw's scroll statics sit in `SaveState::scroll_statics`:
-/// statics of the executable's own small data (INF names; 0 at power-on),
-/// which no load sets again (docs/engine/root-towns.md).
-pub mod scroll_statics {
-    use piney_desktop::SCROLL_STATICS;
-
-    /// `ROOTTOWN01::DrawBG`'s `v$1334` (two), `Draw`'s `u$1841`.
-    pub const TOWN01_BG: usize = 0;
-    pub const TOWN01_WATER: usize = 2;
-    /// `ROOTTOWN02`'s `v$1346` (two), `v2$1347`, `u$1777`.
-    pub const TOWN02_BG: usize = 3;
-    pub const TOWN02_BG2: usize = 5;
-    pub const TOWN02_WATER: usize = 6;
-    /// `ROOTTOWN03`'s `v$1474` (two), `u$1875`.
-    pub const TOWN03_BG: usize = 7;
-    pub const TOWN03_WATER: usize = 9;
-    /// `ROOTTOWN04`'s `v$1269` (two); `ROOTTOWN05`'s `v$1244` (two) and
-    /// `v2$1245`; Quarantine's `ROOTTOWN06`'s three.
-    pub const TOWN04_BG: usize = 10;
-    pub const TOWN05_BG: usize = 12;
-    pub const TOWN06_BG: usize = 15;
-    /// `EVENTAREAB0::DrawBG`'s `v$1597`.
-    pub const ARENA_BG: usize = 18;
-    /// `DUNGEON::DrawWater`'s `u$8862`, `DrawBG`'s `v$8917`.
-    pub const DUNGEON_WATER: usize = 19;
-    pub const DUNGEON_LAKE: usize = 20;
-    /// `WORLD::DrawBG`'s sky `v$4519` (0 on its first use, `init$4520`).
-    pub const WORLD_BG: usize = 21;
-    /// `WORLD::Draw`'s lake scrolls, `u$4930` and `v$4933`.
-    pub const WORLD_LAKE: usize = 22;
-    /// `WORLD::DrawBG`'s turns, `rot2$4526.z` and `rot3$4527.z`.
-    pub const WORLD_BG_TURN: usize = 24;
-    /// `EVENTAREAB8::DrawBG`'s `v` (MUT gp 0x0038ba78) and its first-use
-    /// flag (0x0038ba7c): the first call sets it to 1.0.
-    pub const DISC_BG: usize = 26;
-    pub const DISC_BG_FIRST: usize = 27;
-    /// The minimaps' arrow pulses, `ccRotate`'s angles: `ROOTTOWN01`-`05`'s
-    /// `DrawMap` `r$1560`, `r$1488`, `r$1569`, `r$1407`, `r$1313` (INF
-    /// 0x00378b4c-0x00378ba0), `WORLD::DrawMiniMap`'s `r$3072` (0x00378d04)
-    /// and `DUNGEON::DrawMap`'s `r$8238` (0x00378d78). Infection's and
-    /// Mutation's first call sets each to 0 (`init$1561` ..), as it loads.
-    pub const TOWN01_PULSE: usize = 28;
-    pub const TOWN02_PULSE: usize = 29;
-    pub const TOWN03_PULSE: usize = 30;
-    pub const TOWN04_PULSE: usize = 31;
-    pub const TOWN05_PULSE: usize = 32;
-    pub const WORLD_PULSE: usize = 33;
-    pub const DUNGEON_PULSE: usize = 34;
-
-    /// The statics from `at` into `dst`.
-    pub fn take(dst: &mut [u32], src: &[u32; SCROLL_STATICS], at: usize) {
-        dst.copy_from_slice(&src[at..at + dst.len()]);
-    }
-
-    /// `src` into the statics from `at`.
-    pub fn put(src: &[u32], dst: &mut [u32; SCROLL_STATICS], at: usize) {
-        dst[at..at + src.len()].copy_from_slice(src);
-    }
-}
-
-/// What `WORLD_MAN::GO(0)` makes a town from: the disc, the save's crisis
-/// byte and `fieldrand`.
+/// What `WORLD_MAN::GO(0)` makes a town from: the disc and the save's
+/// crisis byte (its constructor draws `fieldrand` in place).
+#[derive(Clone)]
 pub struct TownEnv<'a> {
     pub archive: &'a Arc<Archive>,
     pub volume: Volume,
     pub crisis: bool,
-    pub rng: Rng,
 }
 
 /// What a Root Town is: its class, the discs that have it, its files
 /// (normal and crisis), its lights, fog and clear colour, where Kite
 /// starts, its systems as its constructor makes them and its `Draw`'s
 /// steps in the game's order. One `static` a town, so a def is its address.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TownDef {
     /// `game.town`: 0 Mac Anu .. 4 Lia Fail, 5 Quarantine's sixth.
     pub no: i32,
     pub class: TownGameClass,
     /// What the window's title calls it.
-    pub name: &'static str,
+    pub name: piney_data::keyed::Name,
     pub volumes: &'static [Volume],
-    pub file: &'static str,
+    pub file: piney_data::keyed::Name,
     /// `town0Nd`, loaded when the save's crisis byte is set.
-    pub crisis_file: Option<&'static str>,
+    pub crisis_file: Option<piney_data::keyed::Name>,
     /// Whose statics tables its rows are: Infection's for the first five
     /// on every disc, Quarantine's for the sixth.
     pub tables: Volume,
     /// The light animation and the class's light table (`town00Light`
     /// ..: the distant light, then the omnis).
-    pub light_anim: &'static str,
+    pub light_anim: piney_data::keyed::Name,
     pub lights: &'static [(i32, &'static str)],
     pub fog: FogParams,
     /// `ccSys.bgColor` as the constructor sets it: None keeps
@@ -431,7 +429,9 @@ impl TownDef {
 
 /// A Root Town as the field holds it: its def, the core every area holds,
 /// its systems and what its last `Draw` made.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Town {
+    #[serde(with = "piney_data::keyed::fixed")]
     pub def: &'static TownDef,
     /// The file (the crisis one in crisis), the lights, the collision, and
     /// `fieldrand` when a system draws from it.
@@ -454,20 +454,22 @@ impl Town {
     /// The town `WORLD_MAN::GO(0)` builds for `game.town` `no`, `crisis` the
     /// save's crisis byte.
     pub fn open(archive: &Arc<Archive>, volume: Volume, no: i32, crisis: bool) -> Result<Town> {
-        Town::open_with(archive, volume, no, crisis, Rng::POWER_ON)
+        let mut rng = Rng::POWER_ON;
+        Town::open_with(archive, volume, no, crisis, &mut rng)
     }
 
     /// [`Town::open`] with `fieldrand` as the game has it (`rng`), which
-    /// the systems' draws take from.
-    pub fn open_with(archive: &Arc<Archive>, volume: Volume, no: i32, crisis: bool, rng: Rng) -> Result<Town> {
+    /// the constructors draw from in place (`GO(0)`'s town branch, OUT main
+    /// 0x001ab39c-0x001ab3f4, neither saves nor sets it).
+    pub fn open_with(archive: &Arc<Archive>, volume: Volume, no: i32, crisis: bool, rng: &mut Rng) -> Result<Town> {
         let def = TownDef::of(no, volume).ok_or_else(|| Error::NotFound(format!("town {no}: {volume:?} has none")))?;
-        Town::build(def, &TownEnv { archive, volume, crisis, rng })
+        Town::build(def, &TownEnv { archive, volume, crisis }, rng)
     }
 
     /// `def`'s constructor: its file, the light animation's lights at
     /// frame 1, the collision mesh (the disc's square root), the fog, and
-    /// its systems.
-    pub fn build(def: &'static TownDef, env: &TownEnv) -> Result<Town> {
+    /// its systems, which draw from `fieldrand` (`rng`).
+    pub fn build(def: &'static TownDef, env: &TownEnv, rng: &mut Rng) -> Result<Town> {
         let stem = def.crisis_file.filter(|_| env.crisis).unwrap_or(def.file);
         let mut core = AreaCore::read(env.archive, def.tables, stem, def.light_anim, def.lights, def.fog)?;
         // The towns' tables are Infection's on every disc; the collision
@@ -482,7 +484,7 @@ impl Town {
             file: &file,
             stem: def.file,
             crisis: env.crisis,
-            rng: env.rng,
+            rng,
             map: None,
             cc: None,
             field: None,
@@ -490,7 +492,6 @@ impl Town {
             rooms: None,
         };
         let systems = Systems::build(def.systems, &mut cx)?;
-        core.field_rand = def.systems.iter().any(SystemDef::field_rand).then_some(env.rng);
         let rows = systems.rows(&core.file);
         let start = def.start.unwrap_or(([0; 4], [0; 4]));
         Ok(Town { def, core, start, map: None, systems, frame: Vec::new(), rows, events: Vec::new() })
@@ -510,36 +511,13 @@ impl Town {
         &self.systems
     }
 
-    /// `fieldrand` as the draws leave it; None for a town none of whose
-    /// systems draws from it.
-    pub fn field_rand(&self) -> Option<Rng> {
-        self.core.field_rand
-    }
-
-    /// `fieldrand` set from outside (a gate menu's `SimGenerateCode`).
-    pub fn set_field_rand(&mut self, rng: Rng) {
-        if let Some(r) = &mut self.core.field_rand {
-            *r = rng;
-        }
-    }
-
-    /// The scroll statics as the game holds them, into each system.
-    pub fn take_statics(&mut self, s: &[u32; piney_desktop::SCROLL_STATICS]) {
-        self.systems.take(&Carried { statics: s, move_tex: None, field: None });
-    }
-
-    /// Each system's scroll statics written back.
-    pub fn put_statics(&self, s: &mut [u32; piney_desktop::SCROLL_STATICS]) {
-        self.systems.put(&mut CarriedMut { statics: s, move_tex: None, field: None });
-    }
-
     /// The town's `Draw` for this frame: its def's steps in order.
-    pub fn step(&mut self, v: &MapView) {
+    pub fn step(&mut self, v: &MapView, carried: &mut Carried) {
         self.frame.clear();
         // The group as this frame's characters see it: they draw (49, 50,
         // 64) before the town (96) steps its objects' anms.
         self.systems.object_lights(&mut self.core.lights.objects);
-        self.systems.run(self.def.order, &mut self.core, v, &mut self.frame, &mut self.events);
+        self.systems.run(self.def.order, &mut self.core, carried, v, &mut self.frame, &mut self.events);
         self.rows = self.systems.rows(&self.core.file);
     }
 
@@ -588,18 +566,10 @@ impl AreaMap for Town {
         self.def.clear
     }
 
-    /// `fieldrand` as the draws leave it, and the scroll statics.
-    fn put(&self, out: &mut piney_desktop::SaveState) {
-        if let Some(r) = self.field_rand() {
-            out.field_rand = r;
-        }
-        self.put_statics(&mut out.scroll_statics);
-    }
-
     /// `ROOTTOWN0n::Draw`: its def's steps, its pieces painted, its
     /// `ccEff`s and what its steps started handed back.
     fn disp(&mut self, cx: &mut Disp) {
-        self.step(&MapView::of(cx.camera, cx.player, cx.odd));
+        self.step(&MapView::of(cx.camera, cx.player, cx.odd), &mut cx.carried);
         for r in self.requests() {
             crate::systems::paint(cx.layers, cx.to_screen, &r, &mut cx.sprites);
         }
@@ -747,6 +717,13 @@ pub fn anim_draw_blended(
         let lights = lights.filter(|_| lit).map(|l| l(world));
         let d = Draw { file, model, world, alpha, rows, lights, nodes: &[], morph: m, clut_swaps: Vec::new() };
         draw::model_blended(layers, layer, to_screen, &d, None, fog, &[], blend);
+    }
+}
+
+/// A def is written as its place in the list of them.
+impl piney_data::keyed::Static for TownDef {
+    fn all() -> Vec<&'static TownDef> {
+        TOWNS.to_vec()
     }
 }
 

@@ -2,7 +2,7 @@
 //! 15's `revAnm` (the church's lanterns upside down under its floor),
 //! field 12's `bodyanm`.
 
-use std::rc::Rc;
+use piney_data::keyed::Keyed;
 
 use piney_data::{Error, Result};
 use piney_desktop::assets::SceneFile;
@@ -16,25 +16,26 @@ use crate::ee::V4;
 /// fog.
 #[derive(Clone, Copy, Debug)]
 pub struct AnimDef {
-    pub anim: &'static str,
-    pub file: Option<&'static str>,
+    pub anim: piney_data::keyed::Name,
+    pub file: Option<piney_data::keyed::Name>,
     pub pos: V4,
     pub rot: V4,
     pub layer: i16,
 }
 
 /// The animation as the last `Draw` stepped it.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Anim {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static AnimDef,
-    file: Rc<SceneFile>,
+    file: Keyed<SceneFile>,
     pub play: Play,
 }
 
 impl Anim {
     pub fn new(def: &'static AnimDef, cx: &mut BuildCx) -> Result<Anim> {
         let file = match def.file {
-            Some(stem) => Rc::new(SceneFile::read(cx.archive, stem)?),
+            Some(stem) => SceneFile::read(cx.archive, stem)?,
             None => cx.file.clone(),
         };
         let play = Play::new(&file, def.anim).ok_or_else(|| Error::NotFound(def.anim.into()))?;

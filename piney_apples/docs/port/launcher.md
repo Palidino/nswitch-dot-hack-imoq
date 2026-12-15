@@ -2,8 +2,8 @@
 title: piney-apples, the player's launcher
 status: solid
 volumes: all
-covers: crates/piney-launcher (piney-apples, its AppImage, its Database page and its Recent tab), piney_data::home, piney_build::build, piney_build::disc, piney_build::stamp, piney_game::run, piney_game::settings (the settings' table, settings.toml, the flags), piney_game's fullscreen, piney_game::settings::keys (the Keyboard rows), piney-controls as the launcher reads it, the save import (piney_desktop::card::import, preview and holds; the launcher's pcsx2.rs and app/import.rs), the build's stamp.txt, the data folder's discs.txt, launcher.toml, playing.lock, building.lock, recent.jsonl and logs/
-worklog: 618, 619, 621, 623, 624, 625, 626, 627, 628, 630, 631, 632, 633, 634, 636, 637, 641
+covers: crates/piney-launcher (piney-apples, its AppImage, its Database page and its Recent tab, its Saves page: app/saves.rs and save_edit.rs), piney_desktop::card::read_save, rewrite_slot and restore_slot, piney_data::save's typed fields (save/fields.rs), piney_data::home, piney_build::build, piney_build::disc, piney_build::stamp, piney_game::run, piney_game::settings (the settings' table, settings.toml, the flags), piney_game's fullscreen, piney_game::settings::keys (the Keyboard rows), piney-controls as the launcher reads it, the save import (piney_desktop::card::import, import_moves, preview, preview_moves, offered, slots and holds; the launcher's pcsx2.rs and app/import.rs), the build's stamp.txt, the data folder's discs.txt, launcher.toml, playing.lock, building.lock, recent.jsonl and logs/
+worklog: 618, 619, 621, 623, 624, 625, 626, 627, 628, 630, 631, 632, 633, 634, 636, 637, 641, 642, 643, 644, 654
 ---
 
 # piney-apples, the player's launcher
@@ -17,10 +17,10 @@ discs' formats are elsewhere in the reference.
 ## One executable, three roles
 
 ```
-piney-apples                     the window (Library, Database, Settings, Logs and help)
+piney-apples                     the window (Library, Database, Saves, Settings, Logs and help)
 piney-apples --play ARGS...      game mode: piney_game::run(ARGS)
 piney-apples --add-disc ISO      a disc checked and remembered, then the window
-piney-apples --page NAME         the window on library, database, settings or help
+piney-apples --page NAME         the window on library, database, saves, settings or help
 piney-apples --status            each volume's state, and whether a rebuild is due
 piney-apples --build             the remembered discs built, progress printed
 piney-apples --start N [-- ARGS] volume N played as its row's Play does, waited for
@@ -107,6 +107,7 @@ the second and third. Inside the folder (`home::Places`):
 | `memcard/slot1/` | the memory card a build's game plays with | the game |
 | `settings.toml` | the options kept across the four parts | the game, the Settings page |
 | `padlogs/` | the console's `pad_log` recordings | the game |
+| `states/<volume>/slot<N>.state` | the save states, ten slots a volume (`infection/` .. `quarantine/`) | the game |
 | `console_history.txt` | the console's typed lines | the game |
 | `recent.jsonl` | the game's journal of what happens in play ([piney-events](events.md)), the newest 2000 entries | the game (a windowed run) |
 | `logs/` | `game-*.log`, `build-*.log`, `launcher-*.log` | piney-apples |
@@ -438,10 +439,27 @@ given (by the file, a flag or a page), the rest taking their defaults;
 | `left_stick_deadzone`, `right_stick_deadzone` | Controls | 0 to 0.5 by 0.05 | 0 | |
 | `mouse_camera`, `mouse_invert_y` | Controls | `true` or `false` | false | |
 | `mouse_sensitivity` | Controls | 0.1 to 4 by 0.1 | 1 | |
+| `fast_forward_mode` | Controls | 0 hold, 1 toggle | 0 | |
+| `fast_forward_speed` | Controls | 2, 3, 4 (frames a picture), 0 Max | 3 | |
+| `fast_forward_key` | Controls | a key, or `none` | `space` | |
+| `fast_forward_button` | Controls | a pad button, or `none` | `r3` | |
+| `save_state_key`, `load_state_key` | Controls | a key, or `none` | `f5`, `f8` | |
+| `state_slot_previous_key`, `state_slot_next_key` | Controls | a key, or `none` | `f6`, `f7` | |
+| `state_button` | Controls | a pad button, or `none` (the four below then act alone) | `l3` | |
+| `save_state_button`, `load_state_button` | Controls | a pad button, or `none` | `r1`, `l1` | |
+| `state_slot_previous_button`, `state_slot_next_button` | Controls | a pad button, or `none` | `left`, `right` | |
+| `rewind` | Controls | `true` or `false` | true | |
+| `rewind_seconds` | Controls | seconds of play kept (15 to 600 listed, any read) | 60 | |
+| `rewind_memory` | Controls | MB the ring may hold (64 to 2048 listed, any read) | 256 | |
+| `rewind_key` | Controls | a key, or `none` | `r` | |
+| `rewind_button` | Controls | a pad button, or `none` (held with `state_button`, alone without one) | `l2` | |
 | `message_window` | Gameplay | 1 on, 0 off (the Movie Text option) | 1 | |
 | `data_drain_movie` | Gameplay | 1 on, 0 off | 1 | |
 | `map_mode` | Gameplay | the towns' map: 0 shown, 1 hidden | 0 | |
 | `disc_speed` | Gameplay | 0 instant, else DVD 1x multiples (1 to 8 listed, any read) | 0 | `--dvd [SPEED]`, `--cdrom [SPEED]` |
+| `no_cheese_dungeons` | Gameplay | `true` or `false`: a random dungeon keeps what was opened, broken and cleared until its Gott statue is opened ([no-cheese.md](no-cheese.md)); the rule `dungeons_remember` | false | |
+| `old_worlds_mail` | Gameplay | `true` or `false`: a new game gets Helba's mail about the port; off, none arrives and one in the box stays; the rule `old_worlds` ([rules.md](rules.md)) | true | |
+| `rule.ID`, `rule.ID.SETTING` | (none) | `on` or `off`, or the setting's value: a rule without a row of its own ([rules.md](rules.md)) | the rule's | |
 | `key_up`, `key_down`, `key_left`, `key_right` | Keyboard | a key, or `none` | `up`, `down`, `left`, `right` | |
 | `key_cross`, `key_circle`, `key_square`, `key_triangle` | Keyboard | a key, or `none` | `enter`, `x`, `a`, `s` | |
 | `key_l1`, `key_r1`, `key_l2`, `key_r2`, `key_l3`, `key_r3` | Keyboard | a key, or `none` | `q`, `w`, `1`, `2`, `c`, `v` | |
@@ -460,6 +478,14 @@ with that printed on it in the player's layout (on AZERTY, `z` is the key
 marked Z). Escape, F1, F11 and `` ` `` are the game's own and cannot be
 bound. The mouse is not bound: the game uses it only for the console's
 scroll bar.
+
+**A pad button** (`piney_controls::PadButton`) is written by its name,
+quoted: `cross`, `circle`, `square`, `triangle`, `up`, `down`, `left`,
+`right`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3`, `start`, `select`, or
+`none`. The numbers earlier versions wrote for the three button rows (0
+none, 1 L2, 2 R2, 512 L3, 1024 R3) still read; their `state_button = 0`
+still turns the pad's states and rewind off
+([controls.md](controls.md#save-state-controls)).
 
 The thirteen kept in the save's option block (the volumes, output, screen,
 vibration, `controller_type`, voice, `message_window`, `data_drain_movie`,
@@ -485,8 +511,8 @@ closes (`window_width` and `window_height`, when the player resized it out
 of fullscreen and not maximised), and the launcher's Settings page. A flag
 gives its setting a value for that run only, over the file's, and is
 never written back; so do the console's commands (`fullscreen`,
-`render_scale`, `hud_scale`, `vsync`, `fps_cap`, `deflicker`, each
-refusing a value out of range, and `settings`, which lists every setting
+`render_scale`, `hud_scale`, `vsync`, `fps_cap`, `deflicker`, the four
+`fast_forward_*`, each refusing a value out of range, and `settings`, which lists every setting
 as the run has it). `--voice` goes through the game's voice override,
 over the save's own as well. A headless run (`--shot`, `--webp`) reads no
 file: the defaults, under its flags.
@@ -503,7 +529,17 @@ key ("Press a key", in the accent colour): the next key pressed is bound,
 Shift or Ctrl alone too; Escape, the pad's B, a click on another control or another
 page stops waiting; a key that cannot be bound says so and keeps waiting.
 A key already on another row swaps with it, and the notice says which
-row now has which key. Left and right change the row with the
+row now has which key. A pad button row (fast-forward's, the save
+states' and the rewind's) is the same box: A or a click waits for a
+button ("Press a button"), and the next button pressed on the pad is
+bound (`nav::Presses`: down now and not at the last poll, or tapped
+between two, so the A that started the wait is not taken). While it
+waits every button counts, B too, and the pad does nothing else; the
+row's line says that the button it has (or Escape) keeps it. A key
+pressed instead says the row wants a button. A button already on
+another of those rows swaps with it, and the notice says so; one the
+game reads, put where the game no longer gets it, is said too, as is
+clearing the hold button (the others then act alone). Left and right change the row with the
 focus (on a key row they move between the box and Clear), A flips a switch or takes the next choice round, B goes back to the
 column; the column shows "Left / Right change" while the pad is in use.
 Each section's heading has Reset to defaults, which asks first and is
@@ -548,18 +584,98 @@ file (a `.ps2` card or a slot file) and one for a folder (a folder card or
 an exported `BASLUS-...DOTHACK`): the XDG portal picks either files or
 folders, not both. Game Mode has only the cards found.
 
-Choosing a source previews it (`card::preview`, nothing written): what it
-brings, and which of the save folder's saves it replaces, kept first in a
-`backup-<secs>` folder beside the save folder. A, or Import, runs
-`card::import` on a thread (a panic, such as a disc whose tables cannot be
-read, becomes its error); the result line says what came and the backup
-folder's name. The window does not close while it writes.
+Choosing a source opens its saves beside the save folder's
+(`card::offered`, `card::slots`, nothing written): for the part (from a
+Library row) or for each part it holds (from Settings or Play .hack//), a
+heading and twelve rows, the card's slot on the left and the save
+folder's slot of the same number on the right, each save with its name,
+level and play time from its index record. A first line, **Bring
+everything**, brings the card's save folders whole, in place of the
+player's (`card::import`; a source of lone slot files puts each into its
+own slot). Under it the player picks saves: A, or a click, picks a save
+or leaves it out again; a picked save goes to its own slot number if that
+is empty in the save folder, else to the first empty slot, else to its
+own number over what is there. Left and Right, or the arrows beside it,
+step it to the next slot no other pick has, round the twelve; a click on
+a save folder slot sends the save the focus is on there. The right column
+shows each pick coming in, marked New, or Replaces and the save it
+writes over. Import (Down past the last save, or the button) asks before
+anything is written: `card::preview_moves` says what each pick brings and
+which of the save folder's saves it replaces; B goes back with the picks
+kept. Bring everything asks the same way through `card::preview`. A, or
+Import, runs `card::import_moves` (or `card::import`) on a thread (a
+panic, such as a disc whose tables cannot be read, becomes its error);
+the result line says what came and names the `backup-<secs>` folder
+beside the save folder that keeps what was replaced. The slots not picked
+are left as they were. The window does not close while it writes.
 
 The save directories are named by the discs' own tables (`mcDirName`), so
 the launcher registers the build's discs with the store whenever it reads
 the build (`Library::reload_build`, `store::use_disc`); without that the
 names would come from the tools' `work/`, which a player does not have
 (worklog 637). Only the parts built are recognised.
+
+## Saves
+
+The Saves page edits one slot's save of a built part. Its tabs are the
+parts built; under them the part's twelve slots, each used one with its
+name, level and play time from the index (`card::slots`). A, or a click,
+opens a used slot: `card::read_save` reads the file (it must be at least
+the part's slot size and its byte sum must be its record's, as the
+game's load checks), the part's tables are read on a thread
+(`Codex::open` on the built disc, then `save_edit::Rules::of`), and the
+editor opens. Nothing is opened while a game or a build runs.
+
+The editor (`save_edit::Edit`) changes the save only through the
+game's own steps, and holds each number to the range the game keeps it
+in:
+
+| tab | row | how it changes, and its range |
+| --- | --- | --- |
+| Player | name | at most 14 characters (`GAME_MAX`), each on the name entry's English grid (`eigo_block`), not only spaces, not a name `CheckName` refuses |
+| Player | play time | 0 to `PLAY_TIME_LIMIT - 1` frames (the index's own check), stepped a minute |
+| Player, Party | gold | 0 to 9,999,999 |
+| Player, Flags | Kite's bracelet | `plcol` and the Data Drain skill (2) in Kite's skills, as the event op `data_drain` sets both |
+| Player | Data Drains done | `drainCount`, 0 to 10000 (`DataDrainMenu` stops it there) |
+| Player | (part) cleared | `clearFlag` the part's number, or one below (`ccStartEvent` gives a new save the part's number less one) |
+| Party | level | `ccSetLevelParam` from the growth table, both ways: HP, SP and the 16 stats follow; 1 to 99, and level 99 keeps no experience |
+| Party | experience | 0 to 999 (1000 makes the next level; 0 only at 99) |
+| Party | max HP, max SP, the 16 stats | 1 to 9999, 1 to 999, 0 to 999 (`CheckLevelUp`, `ccAddParamElement`) |
+| Party | friendship | 0 to the part's cap (`AddFriendship`: 250, 500, 750, 1000) |
+| Party | head, body, arms, legs, weapon | the pieces of the slot's category the job wears up to its level (`job_weapon`, the Equipment menu's list), put on by `ccChangeEquipment`: the old piece's skills dropped, the new one's and a set's added |
+| Bag, Storage | an item's count | `AddItem` and `DelItem` (`AddPlItem`, `DelPlItem` for the storage), so the list stays in the game's order; 0 to 99, an item at 0 gone; Add an item offers the part's items `AddItem` keeps, while the list (40, or 99) has room |
+| Key items | each key item | `impItemList`, 0 to 99 |
+| Flags | member addresses | `partyMemberFlag` and `partyMemberExp` bits together, as `member_add` sets them |
+| Flags | Other Servers | `townMoveFlag`, a bit per town the gate reaches (Mac Anu always) |
+| Flags | keywords | `wordList`, a bit per keyword the part names |
+
+Names come from the part's own tables through the codex, as the Database
+page names them. The rest of the save (the event flags and statuses, the
+mail, the BBS, the trades, the Grunties, the options, the derived
+`drainEvolution`) is left as it is and not shown.
+
+Up and Down move through the tab's rows, Left and Right step the value
+(a member, a tab, a number, a yes or no), A opens an entry: digits for a
+number (Left and Right pick the digit, Up and Down change it, the keys
+type it), the name (typed, or Up and Down change the letter at the
+cursor), or a list to pick from (typed letters search it). The mouse does
+the same: a row opens its entry, its arrows step it, the tabs switch.
+Save (Down past the last row, or the button) lists every change
+(`Edit::changes`) before anything is written; B with changes asks before
+leaving. A writes (`card::rewrite_slot`): the slot file and the part's
+index are copied into a `backup-<secs>` folder beside the save folder,
+the slot is written, and its index record is rebuilt from the new bytes
+(`card::slot_record`: name, level, clear and parody flags, play time and
+the byte sum), the other records kept. A slot the game wrote over since
+it was opened is refused. Revert, after a save, puts back the slot file
+and its record from that backup (`card::restore_slot`). Saving and
+Revert are off while a game or a build runs.
+
+The slot carries no checksum of its own: the only check is the index
+record's 16-bit byte sum over the slot file, which the game's load
+compares (result 0x203f on a mismatch), so rebuilding the record keeps
+the edited save loadable. The tests load an edited save through
+`SaveSys`'s title load and see its new values.
 
 ## The game's window
 
@@ -572,6 +688,34 @@ bar, is open. The picture keeps its 4:3 shape in any window (piney-gs's
 presenter, black bars on the long sides). Escape still opens the quit
 prompt and does not leave fullscreen; the close button and the console
 work as in a window.
+
+**Fast-forward** (Space held, or the pad's R3, by default) runs 2, 3 or 4
+of the game's frames for each picture, or as many as 12 ms a picture
+holds (Max), and draws `>> 3x` (or `>> max`) in the window's top right
+corner. Every frame is the frame it is at normal speed: it reads the pad,
+goes into the pad log and hands its sound on; only how many run a picture
+changes, and only the last is drawn. The sound is heard at that speed
+(higher, every sample made), Max's not at all. Fast-forward stands still
+while the console or the quit prompt is open.
+[controls.md](controls.md#fast-forward) has the details; the four
+`fast_forward_*` rows are on the Settings page's Controls.
+
+**Save states** (F5 save, F8 load, F6 and F7 the slot; the pad's L3 held
+with R1, L1, Left and Right, by default) keep the whole running game in one of ten
+slots a volume and put it back, a line in the top left saying so. Each
+slot is a file under the folder's `states/`, so a state outlives the run;
+one made by another version of the port, another volume or another build
+of the data is refused with the reason. The nine `state_*` rows (four
+keys, the hold button and four buttons, any of the pad's) follow
+fast-forward's on Controls.
+[save-states.md](save-states.md) has the details.
+
+**Rewind** (R held, or the pad's L3 held with L2) runs the game back
+through the last minute of play, `<< 2x` in the top right, silent; let
+go, it plays on from the picture shown, as a load of it would. The five
+`rewind*` rows (on or off, how far back, the memory, the key and the
+button) follow the save states' on Controls.
+[rewind.md](rewind.md) has the details.
 
 **The save folder** is the memory card the game plays with, passed as
 `--card` to every game the launcher starts. By default it is
@@ -608,14 +752,19 @@ GitHub" opens the repository's new-issue page with the same text in its
 `crates/piney-launcher/appimage/build.sh` with appimagetool 1.9.1 and the
 type2 runtime 20251108 (both MIT, the AppImage project; release.yml checks
 their sha256). The AppDir holds the program (stripped), its `.desktop`
-file, the icon (drawn for the project, `piney-apples.svg` and a 256px PNG)
-and the licences, and nothing else. The release build (Ubuntu 22.04, libwebp
-static) needs only `libasound.so.2`, `libudev.so.1`, `libxkbcommon.so.0`,
-`libxkbcommon-x11.so.0`, `libgcc_s`, `libm` and `libc`, and opens the
-Vulkan loader, Wayland and the X11 libraries itself: all in SteamOS 3's
-base system, and none of them ones an AppImage should carry (glibc, the
-graphics loaders and drivers, the sound libraries). The AppImage is about
-17 MB.
+file (named Piney Apples), the icon (drawn for the project, `piney-apples.svg`
+and a 256px PNG) and the licences, and nothing else; its root is 0755 (mktemp's
+0700 left it closed to every user but root). The release build (Ubuntu 22.04,
+libwebp static) needs only `libasound.so.2`, `libudev.so.1`,
+`libxkbcommon.so.0`, `libxkbcommon-x11.so.0`, `libgcc_s`, `libm` and `libc`,
+and opens the Vulkan loader, Wayland and the X11 libraries itself: all in
+SteamOS 3's base system and on any desktop. 0.1.11 carried Ubuntu 22.04's
+libxkbcommon 1.4 for the AppImage catalog's test system, which has no
+`libxkbcommon-x11`; on a newer system that old copy reads the system's newer
+keyboard data (it reported the Compose file's `dead_hamza` as unknown), so
+0.1.12 takes the system's again. The catalog's test itself cannot pass: under
+its Xvfb the GPUI window is black, even on Mesa's lavapipe. The AppImage is
+about 17 MB.
 
 ## Unknown
 

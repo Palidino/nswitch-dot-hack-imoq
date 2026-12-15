@@ -26,7 +26,7 @@ use piney_world::systems::pieces::Pieces;
 use piney_world::systems::room_lights::RoomLights;
 use piney_world::systems::room_water::RoomWater;
 use piney_world::systems::sparks::Sparks;
-use piney_world::systems::{Hook, Kind, MapView, NO_SCREEN, Request, Step};
+use piney_world::systems::{Carried, Hook, Kind, MapView, NO_SCREEN, Request, Step};
 
 #[path = "common/kite_run.rs"]
 mod kite_run;
@@ -92,7 +92,7 @@ fn hit_list(d: &DungeonArea) -> String {
 
 /// What `SetRoom` stood in the room (the type's systems), and `fieldrand`
 /// after it.
-fn dress(d: &DungeonArea) -> String {
+fn dress(d: &DungeonArea, rng: piney_data::dungeon::Rng) -> String {
     let s = d.systems();
     let file = &d.rooms.file;
     let anm_name = |a: &piney_world::dungeon::Anm| -> String {
@@ -159,7 +159,6 @@ fn dress(d: &DungeonArea) -> String {
         .iter()
         .map(|f| format!("[{}, {}]", list(&f.base[..3]), f.pattern))
         .collect();
-    let rng = d.core.field_rand.unwrap_or(piney_data::dungeon::Rng::POWER_ON);
     format!(
         "{{\"water\": {water}, \"sparks\": [{}], \"lights\": [{}], \"objects\": [{}], \"anmobj\": {}, \
          \"anmobj2\": {}, \"clut\": {clut}, \"fireflies\": [{}], \"rng\": [{}, {}]}}",
@@ -195,14 +194,17 @@ fn main() {
     let archive = Arc::new(Archive::new(iso.read_path("DATA/DATA.BIN").unwrap()).unwrap());
     let volume = iso.volume().unwrap();
     let mut d: Option<DungeonArea> = None;
-    let mut scene = Scene::init();
+    let mut rng = piney_data::dungeon::Rng::POWER_ON;
+    let mut kept = piney_desktop::SaveState::fresh();
+    let mut scene = Scene::init(volume);
     let (data, body) = (kite_run::data(&mut iso), kite_run::body(&archive));
     // Kite and the camera in the dungeon.
     let mut run: Option<KiteRun> = None;
     // A new game's save: every area ban free (-1).
     let mut save = piney_data::save::SaveData::new();
-    // WORLD_MAN.lastRoom (+0x100), which a field type 4 area's stairs keep.
-    let mut last_room = 0;
+    // WORLD_MAN's lastRoom (+0x100) and entryFlag, which a field type 4
+    // area's stairs write.
+    let mut held = WorldMan::default();
     for k in 0..32 * 4 {
         save.set_u8(piney_data::save::offset::AREA_BAN + k, 0xff);
     }
@@ -236,14 +238,15 @@ fn main() {
                     words: [0; 3],
                     ..WorldMan::default()
                 };
-                scene = Scene::init();
+                scene = Scene::init(volume);
                 scene.area = 2;
                 scene.field = n(9) as i32;
                 scene.dungeon = n(10) as i32;
                 scene.floor = 0;
                 scene.block = 0;
                 scene.server = n(11) as i32;
-                match DungeonArea::new_banned(&archive, volume, &wm, &scene, piney_world::dungeon::NO_BANS) {
+                kept = piney_desktop::SaveState::fresh();
+                match DungeonArea::new_banned(&archive, volume, &wm, &scene, piney_world::dungeon::NO_BANS, &mut rng) {
                     Ok(a) => {
                         let floors: Vec<String> = a
                             .floors
@@ -295,7 +298,7 @@ fn main() {
                             list(&a.position),
                             floors.join(", "),
                             hit_list(&a),
-                            dress(&a)
+                            dress(&a, rng)
                         );
                         d = Some(a);
                     }
@@ -304,31 +307,43 @@ fn main() {
             }
             "room" => {
                 let a = d.as_mut().unwrap();
-                a.set_room(n(1) as usize, n(2) as usize);
-                println!("{{\"doors\": {}, \"hits\": {}, \"dress\": {}}}", a.doors.len(), hit_list(a), dress(a));
+                a.set_room(n(1) as usize, n(2) as usize, &mut rng);
+                println!("{{\"doors\": {}, \"hits\": {}, \"dress\": {}}}", a.doors.len(), hit_list(a), dress(a, rng));
             }
             "back" => {
                 // GO(2)'s way back up to a field type 4 area's lake.
                 let a = d.as_mut().unwrap();
-                a.come_back(n(1) as i32);
-                println!("{{\"position\": {}, \"hits\": {}}}", list(&a.position), hit_list(a));
+                a.come_back(n(1) as i32, &mut rng);
+                let r = rng;
+                println!(
+                    "{{\"position\": {}, \"hits\": {}, \"rng\": [{}, {}]}}",
+                    list(&a.position),
+                    hit_list(a),
+                    r.seed,
+                    r.count
+                );
             }
             "leaves" => {
                 // The owed ccRandF()s from sgenrand(seed)'s words.
                 let a = d.as_mut().unwrap();
                 let mut cc = piney_battle::rand::Genrand::seeded(n(1) as u32);
                 a.settle(&mut cc);
-                let r = *a.rng();
+                let r = rng;
                 println!("{{\"leaves\": {}, \"rng\": [{}, {}]}}", leaves(a), r.seed, r.count);
             }
             "leafeff" => {
                 let a = d.as_mut().unwrap();
                 let frames: Vec<String> = (0..n(1))
                     .map(|_| {
-                        a.run(LEAF_EFF, &MapView::new(&still, &NO_SCREEN), None);
+                        a.run(
+                            LEAF_EFF,
+                            &MapView::new(&still, &NO_SCREEN),
+                            None,
+                            &mut Carried::with_rng(&mut rng, &mut kept),
+                        );
                         let l = a.systems().get::<Leaves>();
                         let ms: Vec<String> = l.map_or(&[][..], |l| &l.matrices).iter().map(mat).collect();
-                        let r = *a.rng();
+                        let r = rng;
                         format!(
                             "{{\"leaves\": {}, \"matrices\": [{}], \"rng\": [{}, {}]}}",
                             leaves(a),
@@ -356,8 +371,18 @@ fn main() {
                 let player = (w.len() > 3).then(|| [hex(w[2]), hex(w[3]), 0, ee::ONE]);
                 for _ in 0..n(1) {
                     match player {
-                        Some(player) => a.run(DRAW_EFF, &MapView { player, ..MapView::new(&still, &NO_SCREEN) }, None),
-                        None => a.run(&DRAW_EFF[..2], &MapView::new(&still, &NO_SCREEN), None),
+                        Some(player) => a.run(
+                            DRAW_EFF,
+                            &MapView { player, ..MapView::new(&still, &NO_SCREEN) },
+                            None,
+                            &mut Carried::with_rng(&mut rng, &mut kept),
+                        ),
+                        None => a.run(
+                            &DRAW_EFF[..2],
+                            &MapView::new(&still, &NO_SCREEN),
+                            None,
+                            &mut Carried::with_rng(&mut rng, &mut kept),
+                        ),
                     }
                     let rows = std::collections::HashMap::new();
                     let sprites: Vec<String> = a
@@ -373,7 +398,7 @@ fn main() {
                     let room_lights = a.systems().get::<RoomLights>().map_or(&[][..], |x| &x.lights);
                     let lights: Vec<u32> =
                         room_lights.iter().map(|r| a.core.lights.lights[r.light].intensity).collect();
-                    let r = *a.rng();
+                    let r = rng;
                     frames.push(format!(
                         "{{\"sprites\": [{}], \"lights\": {}, \"rng\": [{}, {}]}}",
                         sprites.join(", "),
@@ -389,7 +414,12 @@ fn main() {
                 let here = Some(n(1) as usize);
                 let frames: Vec<String> = (0..n(2))
                     .map(|_| {
-                        a.run(DRAW_BG, &MapView::new(&still, &NO_SCREEN), here);
+                        a.run(
+                            DRAW_BG,
+                            &MapView::new(&still, &NO_SCREEN),
+                            here,
+                            &mut Carried::with_rng(&mut rng, &mut kept),
+                        );
                         let sky = a.systems().get::<LakeSky>();
                         let v = sky.filter(|s| s.material.is_some()).map_or(-1, |s| i64::from(s.shown));
                         let m = sky
@@ -402,14 +432,13 @@ fn main() {
                 println!("{{\"clumps\": {clumps}, \"frames\": [{}]}}", frames.join(", "));
             }
             "rng" => {
-                let a = d.as_mut().unwrap();
-                *a.rng() = piney_data::dungeon::Rng { seed: n(1) as u32, count: n(2) as u32 };
-                let r = *a.rng();
+                rng = piney_data::dungeon::Rng { seed: n(1) as u32, count: n(2) as u32 };
+                let r = rng;
                 println!("{{\"rng\": [{}, {}]}}", r.seed, r.count);
             }
             "select" => {
                 let a = d.as_mut().unwrap();
-                a.room_select(n(1) as usize, n(2) as usize, true);
+                a.room_select(n(1) as usize, n(2) as usize, true, &mut rng);
                 println!(
                     "{{\"position\": {}, \"level\": {}, \"enter\": {}, \"special\": {}, \"hits\": {}}}",
                     list(&a.position),
@@ -422,7 +451,7 @@ fn main() {
             "roomc" => {
                 let a = d.as_mut().unwrap();
                 a.level = n(1) as usize;
-                a.set_room_with(n(1) as usize, n(2) as usize, n(3) != 0);
+                a.set_room_with(n(1) as usize, n(2) as usize, n(3) != 0, &mut rng);
                 println!("{{{}}}", doors(a));
             }
             "movedoor" => {
@@ -576,7 +605,7 @@ fn main() {
                 a.level = n(4) as usize;
                 scene.floor = n(5) as i32;
                 scene.block = n(6) as i32;
-                let r = a.goto_next_room(now, &scene, &mut save);
+                let r = a.goto_next_room(now, &scene, &mut save, &mut rng);
                 let at = a.room_at.map_or("null".to_string(), |(f, i)| format!("[{f}, {i}]"));
                 println!(
                     "{{\"ret\": {r}, \"position\": {}, \"room_at\": {at}, \"special\": {}, \"enter\": {},                      \"hits\": {}}}",
@@ -592,7 +621,7 @@ fn main() {
                 a.level = n(4) as usize;
                 scene.floor = n(5) as i32;
                 scene.block = n(6) as i32;
-                let out = match a.enter(now, &scene, &|_, _| true, &mut save, &mut last_room) {
+                let out = match a.enter(now, &scene, &|_, _| true, &mut save, &mut held, &mut rng) {
                     Some(Exit::Scene { area, town, field, dungeon, floor, block }) => {
                         format!("[\"scene\", {area}, {town}, {field}, {dungeon}, {floor}, {block}]")
                     }
@@ -634,7 +663,7 @@ fn main() {
             }
             "fog" => {
                 let a = d.as_ref().unwrap();
-                let f = &a.room_fog;
+                let f = &a.room_fog();
                 let amb = a.core.lights.ambient;
                 println!(
                     "{{\"fog\": [{}, {}, 0, {}, {}], \"ambient\": [{}, {}, {}]}}",

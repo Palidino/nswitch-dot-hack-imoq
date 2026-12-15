@@ -10,6 +10,7 @@
 use piney_data::Result;
 use piney_data::classes::TownGameClass;
 use piney_data::statics::DrawPass;
+use piney_desktop::ExeScroll;
 
 use crate::draw::OBJ_LAYER;
 use crate::ee::{self, F, ONE, V4};
@@ -19,7 +20,6 @@ use crate::systems::sky::{SkyClump, SkyDef};
 use crate::systems::statics::{ModelsDef, ObjectsDef, StaticModels, StaticObjects};
 use crate::systems::water::{WaterDef, WaterFile, WaterSpec};
 use crate::systems::{BuildCx, DRAW_BG, Hook, Kind, MapSystem, Others, Piece, Step, StepCx, SystemDef};
-use crate::town::scroll_statics as statics;
 use crate::town::{BASE_TOWN, FogParams, TownDef};
 
 /// `wateranmname[0]`, `watername[0]`, and the model water 0 draws.
@@ -78,7 +78,7 @@ const CRISIS_MATS: [MatScroll; 2] = [MatScroll::u("MAT_sr1dat1_2", 1), MatScroll
 
 static MODELS: ModelsDef = ModelsDef::on("RT_MODELTABLE00", OBJ_LAYER);
 static OBJECTS: ObjectsDef = ObjectsDef::on("RT_OBJTABLE00", OBJ_LAYER);
-static SCROLLS: ScrollsDef = ScrollsDef::statics(&BG_STEP, statics::TOWN01_BG, &CRISIS_MATS);
+static SCROLLS: ScrollsDef = ScrollsDef::statics(&BG_STEP, ExeScroll::Town01Bg, &CRISIS_MATS);
 static SKY_CLUMPS: SkyDef = SkyDef {
     clumps: &[
         SkyClump::on(SKY, OBJ_LAYER),
@@ -95,7 +95,7 @@ static WATER_DEF: WaterDef = WaterDef {
     reach: WATER_REACH,
     root: [0, 0, 0, ONE],
     spec: WATER,
-    slot: statics::TOWN01_WATER,
+    slot: ExeScroll::Town01Water,
     drawn: &[2, 1, 0],
     layer: OBJ_LAYER,
     copy: false,
@@ -121,7 +121,7 @@ static MINIMAP: MinimapDef = MinimapDef {
     balloons: Balloons::Never,
     dim: None,
     hold_fade: false,
-    pulse: statics::TOWN01_PULSE,
+    pulse: 0,
 };
 
 /// `ROOTTOWN01` (`town01`, `town01d` in crisis): `ROOTTOWN01::Draw` is the
@@ -164,7 +164,7 @@ pub static MAC_ANU: TownDef = TownDef {
 /// Mac Anu's own: `clip[3]` (+0x1b0..+0x1b8) as the last `Draw` set them,
 /// and the rows and objects `DrawObj2`, `DrawObj` and `DrawFloor` draw by
 /// them.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Clip {
     pub clip: [i32; 3],
 }
@@ -308,7 +308,8 @@ mod tests {
             piney_data::volume::Volume::Inf,
             crate::camera::Cam { pos: eye, ..Default::default() },
         );
-        t.step(&MapView::new(&cams, &crate::systems::NO_SCREEN));
+        let mut state = piney_desktop::SaveState::fresh();
+        t.step(&MapView::new(&cams, &crate::systems::NO_SCREEN), &mut crate::systems::Carried::of(&mut state));
         let (m, o, w) = (Kind::Models, Kind::Objects, Kind::Water);
         let p = |k: Kind, piece: Piece| Drawn::Piece(k, piece);
         use Piece::{Anim, Clump, Model, Object};

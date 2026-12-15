@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
-use piney_data::ccs::Ccs;
 use piney_data::iso::Iso;
 use piney_draw::Cmd;
 use piney_input::{Pad, Raw};
@@ -56,8 +55,9 @@ fn step(world: &mut World, pad: &mut Pad, raw: Raw) -> piney_draw::Frame {
 fn mac_anu_collision_mesh() {
     let Some((_, archive)) = disc() else { return };
     for stem in ["town01", "town01d"] {
-        let c = Ccs::parse(archive.inflate_named(stem).unwrap()).unwrap();
-        let models = HitModel::read(piney_data::volume::Volume::Inf, &c).unwrap();
+        let f = piney_desktop::assets::SceneFile::read(&archive, stem).unwrap();
+        let c = &f.ccs;
+        let models = HitModel::read(piney_data::volume::Volume::Inf, &f).unwrap();
         assert_eq!(models.len(), 1, "{stem}");
         let polys = &models[0].polys;
         assert_eq!(polys.len(), 828);
@@ -144,9 +144,9 @@ fn arrival_then_walking() {
 #[test]
 fn walls_hold_him() {
     let Some((_, archive)) = disc() else { return };
-    let c = Ccs::parse(archive.inflate_named("town01").unwrap()).unwrap();
+    let f = piney_desktop::assets::SceneFile::read(&archive, "town01").unwrap();
     let mut hits =
-        Hits::new(piney_data::volume::Volume::Inf, HitModel::read(piney_data::volume::Volume::Inf, &c).unwrap());
+        Hits::new(piney_data::volume::Volume::Inf, HitModel::read(piney_data::volume::Volume::Inf, &f).unwrap());
     // Running east from the gate plaza for long enough to cross the town:
     // the plaza's walls stop him well short.
     let mut pos = piney_world::START_POS;
@@ -282,7 +282,9 @@ fn the_entry_controls_set_up() {
     assert!(world.event_entry([3, 40, 3, 0]));
     assert!(world.event_entry([4, 29, 5, 0]));
     assert!(!world.event_entry([4, 40, 5, 0]), "ccSetMerchant makes only 29 and 158");
-    world.set_regist_npc_num(3);
+    // ccRegisterEventMng(0) as the set-up's pass runs it, registNpcNum 3.
+    let none = [[-1i16, -1, -1, 0]; 16];
+    world.set_registry_entries((none, none), &mut 3);
     assert!(town(&world).npcs().merchants().next().is_none() && town(&world).npcs().walkers().next().is_none());
     let mut pad = Pad::default();
     for _ in 0..(FADE_FRAMES + HOLD_FRAMES + 1) {
@@ -615,4 +617,228 @@ fn the_controller_scheme_drives_the_camera() {
 /// The town's cast (tests read a cast's type through `<dyn Cast>::get`).
 fn town(w: &piney_world::world::World) -> &piney_world::town::cast::TownCast {
     w.cast().get().expect("a town's cast")
+}
+
+/// `eventMng` is made at boot and `ccEvent::Init` at each set-up ends only
+/// the camera's task: the event camera's control and `normalCamID` come
+/// through a change of scene in the carry, and so do camera.cpp's `tcam`
+/// and `memDircZ` for `cameraInit` to keep what it keeps.
+#[test]
+fn the_event_camera_and_tcam_outlive_the_scene() {
+    use piney_world::camera::evcam::Task;
+    let Some((mut iso, archive)) = disc() else { return };
+    let save = new_game(&mut iso);
+    let world = World::log_in(&mut iso, archive.clone(), save).unwrap();
+    let mut carry = world.leave();
+    carry.event_cam.ctrl.vp_ctrl = 5;
+    carry.event_cam.normal_cam_id = CamId::Event;
+    carry.event_cam.task = Task::Started;
+    carry.camera.mem_dirc_z = 0x1234;
+    carry.camera.tcam.reset_dirc = 0x4000_0000;
+    let world = World::enter(&mut iso, archive, carry, piney_world::Arrival::default()).map_err(|(e, _)| e).unwrap();
+    let ev = world.event_cam();
+    assert_eq!((ev.ctrl.vp_ctrl, ev.normal_cam_id, ev.task), (5, CamId::Event, Task::None));
+    let carry = world.leave();
+    assert_eq!((carry.event_cam.ctrl.vp_ctrl, carry.camera.mem_dirc_z), (5, 0x1234));
+    assert_eq!(carry.camera.tcam.reset_dirc, 0x4000_0000);
+}
+
+/// `WORLD_MAN::EntryGimmick` in a dungeon (INF main 0x001a1f74-
+/// 0x001a2094) draws from the one `fieldrand`: `SetItemBox` (gcmn
+/// 0x005bec6c) and `EntryBreakObjectMain` (0x005bfe50) call the global
+/// `fieldrand__FUi`, so the entry control's first slice, which runs alone
+/// on [`Phase::Play`] 0, moves the stream the room's next frames go on
+/// from. The port had drawn them on a copy it threw away.
+#[test]
+fn a_dungeons_gimmicks_draw_from_fieldrand() {
+    use piney_world::area::{Scene, WorldMan};
+    let Some((mut iso, archive)) = disc() else { return };
+    let save = new_game(&mut iso);
+    let world = World::log_in(&mut iso, archive.clone(), save).unwrap();
+    let mut carry = world.leave();
+    let seed = 0x1234_5677;
+    carry.world_man = WorldMan {
+        dungeon_seed: [seed, seed ^ 0x55, seed ^ 0xaa],
+        field_type: 2,
+        level_max: 3,
+        room_max: 7,
+        hack: 2,
+        ..WorldMan::default()
+    };
+    let mut scene = Scene::init(piney_data::volume::Volume::Inf);
+    (scene.area, scene.field, scene.dungeon, scene.floor, scene.block) = (2, 0, 0, 0, 0);
+    carry.scene = scene;
+    let mut world =
+        World::enter(&mut iso, archive, carry, piney_world::Arrival::default()).map_err(|(e, _)| e).unwrap();
+    let mut pad = Pad::default();
+    while world.phase() != Phase::Play(0) {
+        step(&mut world, &mut pad, Raw::default());
+    }
+    let before = world.state().main.field_rand;
+    step(&mut world, &mut pad, Raw::default());
+    let after = world.state().main.field_rand;
+    assert!(after.count > before.count, "the gimmicks drew nothing from fieldrand ({before:?})");
+}
+
+/// `WORLD::Init` calls `DrawSteam(0)` for a type 0 field (gcmn
+/// 0x005a6868-0x005a6884: asleep 0, `step` 0.5, `num` 0), and only a new
+/// `WORLD` runs `Init`: `GO(1)` goes on with the one `Quit` kept without it
+/// (INF main 0x001a0700), so the steam's counters, the function's statics,
+/// go on from where they stood. The port had reset them at every set-up.
+#[test]
+fn a_kept_fields_steam_goes_on() {
+    use piney_desktop::SteamStatics;
+    use piney_world::area::{Scene, WorldMan};
+    let Some((mut iso, archive)) = disc() else { return };
+    let save = new_game(&mut iso);
+    let world = World::log_in(&mut iso, archive.clone(), save).unwrap();
+    let mut carry = world.leave();
+    carry.world_man =
+        WorldMan { field_seed: 0x1234_5677, field_type: 0, ground: 1, object: 1, hack: 2, ..WorldMan::default() };
+    let mut scene = Scene::init(piney_data::volume::Volume::Inf);
+    (scene.area, scene.field) = (1, 0);
+    carry.scene = scene;
+    let steam = SteamStatics { life: 20, sleep: 7, step: 0, num: 3 };
+    carry.state.main.ambient.steam = steam;
+    let enter = |iso: &mut Iso, carry| {
+        World::enter(iso, archive.clone(), carry, piney_world::Arrival::default()).map_err(|(e, _)| e).unwrap()
+    };
+    let world = enter(&mut iso, carry);
+    let made = SteamStatics { sleep: 0, step: 0x3f00_0000, num: 0, ..steam };
+    assert_eq!(world.state().main.ambient.steam, made, "a new WORLD's Init");
+    let mut carry = world.leave();
+    assert!(carry.maps.field.is_some(), "Quit keeps the WORLD for a field");
+    carry.state.main.ambient.steam = steam;
+    let world = enter(&mut iso, carry);
+    assert_eq!(world.state().main.ambient.steam, steam, "the kept WORLD has no Init");
+}
+
+/// `ccThSpc`'s globals are main's (`partyStrategy` 0x00378ce0, `spcOpnCnt`
+/// 0x003782c0, `spcCheckInBattleOld` 0x00378cfc, `spcBattleCondition`
+/// 0x00378d00) and outlive the scene: Kite's AI, made at the set-up before
+/// `ccThSpc` first runs, takes the strategy the scene before left
+/// (`ccAI::ccAI`), and the frames write them where the carry holds them.
+#[test]
+fn the_spc_globals_outlive_the_scene() {
+    use piney_battle::frame::SpcThread;
+    let Some((mut iso, archive)) = disc() else { return };
+    let save = new_game(&mut iso);
+    let world = World::log_in(&mut iso, archive.clone(), save).unwrap();
+    let mut carry = world.leave();
+    carry.spc = SpcThread { in_battle_old: 0, opn_cnt: 7, battle_condition: 5, party_strategy: 2 };
+    let mut world =
+        World::enter(&mut iso, archive, carry, piney_world::Arrival::default()).map_err(|(e, _)| e).unwrap();
+    let mut pad = Pad::default();
+    let kite = loop {
+        if let Some(k) = world.combat().kite {
+            break k;
+        }
+        step(&mut world, &mut pad, Raw::default());
+    };
+    assert_eq!(world.combat().crew.ais[&kite].strategy, 2, "the scene before's partyStrategy");
+    for _ in 0..30 {
+        step(&mut world, &mut pad, Raw::default());
+    }
+    // In the Root Town ccSpcShoutOperationName puts spcOpnCnt back to 60,
+    // and ccSpcSetOperation takes the save's operation.
+    let carry = world.leave();
+    assert_eq!((carry.spc.opn_cnt, carry.spc.party_strategy, carry.spc.battle_condition), (60, 0, 0));
+}
+
+/// `ccRestoreSpcCondition` (gcmn 0x0056cfc0) copies the character's row of
+/// `storeCondition[18]` (gcmn bss 0x0072fb00) whatever it holds once its
+/// test passes (0x0056cfc0-0x0056d004: not in a town, not after log in, not
+/// field 13 under `eventStatus[39]`): a row never stored is the bss's
+/// zeros, so the party character it is restored into stands as a ghost
+/// with no HP. The port had kept a row unstored as None and restored
+/// nothing.
+#[test]
+fn a_row_never_stored_restores_its_zeros() {
+    use piney_world::area::{Scene, WorldMan};
+    use piney_world::chara::party::StoredCondition;
+    let Some((mut iso, archive)) = disc() else { return };
+    let save = new_game(&mut iso);
+    let world = World::log_in(&mut iso, archive.clone(), save).unwrap();
+    let mut carry = world.leave();
+    carry.gcmn.spcs.store[0] = StoredCondition::ZERO;
+    carry.world_man =
+        WorldMan { field_seed: 0x1234_5677, field_type: 2, ground: 1, object: 1, hack: 2, ..WorldMan::default() };
+    let mut scene = Scene::init(piney_data::volume::Volume::Inf);
+    (scene.area, scene.area_prev, scene.field) = (1, 0, 0);
+    carry.scene = scene;
+    let mut world =
+        World::enter(&mut iso, archive, carry, piney_world::Arrival::default()).map_err(|(e, _)| e).unwrap();
+    let mut pad = Pad::default();
+    let k = loop {
+        if let Some(k) = world.combat().kite {
+            break k;
+        }
+        step(&mut world, &mut pad, Raw::default());
+    };
+    let ch = &world.combat().scene.chars[k];
+    assert_eq!((ch.hp, ch.max_hp, ch.sp), (0, 0, 0));
+    assert_ne!(ch.spc_char.flags & piney_battle::chara::spc_flag::GHOST, 0, "a ghost");
+}
+
+/// What outlives a scene is plain owned data in the carry: a carry left at
+/// a scene change, its `Quit` keeping the field's `WORLD` or the dungeons,
+/// cloned, plays on the same from the clone as from itself, frame for
+/// frame and to the carry each leaves.
+#[test]
+fn a_cloned_carry_plays_on_the_same() {
+    use piney_data::area::{AreaTables, sim_generate_code};
+    use piney_data::store::Table;
+    use piney_world::area::{Scene, WorldMan};
+    use piney_world::carry::Carry;
+    let Some((mut iso, archive)) = disc() else { return };
+    let save = new_game(&mut iso);
+    let base = World::log_in(&mut iso, archive.clone(), save).unwrap().leave();
+    // The first random area of Delta's words (no story area).
+    let t = AreaTables::of(piney_data::volume::Volume::Inf);
+    let ids = |slot: usize| t.words.iter().filter(|w| w.slot == slot).map(|w| w.id).collect::<Vec<_>>();
+    let (a, b, c) = (ids(0), ids(1), ids(2));
+    let (a, b) = (&a, &b);
+    let words = c
+        .iter()
+        .flat_map(|&z| b.iter().flat_map(move |&y| a.iter().map(move |&x| [x, y, z])))
+        .find(|&[x, y, z]| sim_generate_code(t, x, y, z, 0, false).is_some_and(|code| code.event == 0))
+        .expect("a random area");
+    let mut play = |carry: Carry, frames: usize| {
+        let mut world = World::enter(&mut iso, archive.clone(), carry, piney_world::Arrival::default())
+            .map_err(|(e, _)| e)
+            .unwrap();
+        let mut pad = Pad::default();
+        let mut drawn = Vec::new();
+        while world.phase() != Phase::Play(0) {
+            drawn.push(step(&mut world, &mut pad, Raw::default()));
+        }
+        // Run ahead and turn, so the party, the camera and the area move.
+        for i in 0..frames {
+            let raw =
+                Raw { ly: if i % 40 < 30 { 0 } else { 128 }, lx: if i % 50 < 10 { 0 } else { 128 }, ..Raw::default() };
+            drawn.push(step(&mut world, &mut pad, raw));
+        }
+        (drawn, world.leave())
+    };
+    for (name, area) in [("field", 1), ("dungeon", 2)] {
+        let mut carry = base.clone();
+        let (wm, _) = WorldMan::set_generate_code(t, words, carry.scene.server, &carry.state.save).expect("the words");
+        carry.world_man = wm;
+        let mut scene: Scene = carry.scene;
+        scene.change_scene(1, scene.town, 0, -1, -1, -1, &mut carry.state.save);
+        scene.change_area(area, 0, &mut carry.state.save);
+        carry.scene = scene;
+        let (_, left) = play(carry, 60);
+        let kept = if area == 1 { left.maps.field.is_some() } else { left.maps.dungeons[0].is_some() };
+        assert!(kept, "{name}: Quit keeps the area");
+        let twin = left.clone();
+        let (frames, carry) = play(left, 90);
+        let (twin_frames, twin_carry) = play(twin, 90);
+        assert_eq!(frames.len(), twin_frames.len(), "{name}");
+        for (i, (a, b)) in frames.iter().zip(&twin_frames).enumerate() {
+            assert!(a == b, "{name}: frame {i} differs");
+        }
+        assert!(carry.state == twin_carry.state, "{name}: the state left differs");
+        assert_eq!((carry.scene, carry.world_man, carry.spc), (twin_carry.scene, twin_carry.world_man, twin_carry.spc));
+    }
 }

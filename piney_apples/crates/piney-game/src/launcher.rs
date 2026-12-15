@@ -7,8 +7,8 @@
 //! movies ([`LOGOS`]); under it, the disc's copyright and the port's credit
 //! ([`credit`], with the build it was made from).
 
+use piney_data::keyed::Keyed;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
@@ -80,15 +80,16 @@ pub fn version() -> String {
 /// title's "digits and copyright behind", `m_back[2]`), drawn as the title
 /// draws it, through `ANM_xdtcam00`, with the animation's other objects
 /// (the digits) off.
+#[derive(Clone)]
 struct Copyright {
-    file: Rc<SceneFile>,
+    file: Keyed<SceneFile>,
     anm: Anm,
     camera: Option<piney_desktop::camera::Camera>,
 }
 
 impl Copyright {
     fn read(archive: &piney_data::archive::Archive, volume: Volume) -> Option<Copyright> {
-        let file = Rc::new(SceneFile::read(archive, piney_demo::names::title_file(volume)).ok()?);
+        let file = SceneFile::read(archive, piney_demo::names::title_file(volume)).ok()?;
         let cop = file.ccs.find_object("OBJ_xdt_cop_00_")?;
         let mut anm = Anm::new();
         anm.set(&file, "ANM_xdt_ne09");
@@ -106,6 +107,7 @@ impl Copyright {
 /// Which build disc is which volume, None where the build lacks it.
 pub type Discs = [Option<PathBuf>; 4];
 
+#[derive(Clone)]
 pub struct LauncherMode {
     discs: Discs,
     /// The logo playing, and the next to play (all played: [`LOGOS`]'s
@@ -116,6 +118,9 @@ pub struct LauncherMode {
     memo: Option<PathBuf>,
     cursor: usize,
     selector: Option<StreamPlayer>,
+    /// Not the game's: the selector's own `rand()` (its scene starts no
+    /// effect task, so nothing draws from it).
+    rand: piney_data::rand::Rand,
     /// The fallback list's font, and the credit's.
     fonts: Option<Fonts>,
     copyright: Option<Copyright>,
@@ -157,6 +162,7 @@ impl LauncherMode {
             memo,
             cursor: remembered.unwrap_or(first),
             selector: None,
+            rand: piney_data::rand::Rand::default(),
             fonts,
             copyright: archive.and_then(|(a, v)| Copyright::read(a, v)),
             main_volume: None,
@@ -218,14 +224,15 @@ impl LauncherMode {
                 Event::MainVolume(i32::from(main)),
                 Event::SqPlay(0),
             ]);
-            self.selector =
-                self.discs[Volume::Out as usize].clone().and_then(|out| match selector(&out, &mut self.events) {
+            self.selector = self.discs[Volume::Out as usize].clone().and_then(|out| {
+                match selector(&out, &mut self.rand, &mut self.events) {
                     Ok(p) => Some(p),
                     Err(e) => {
                         tracing::warn!("launcher: {e}; a list instead");
                         None
                     }
-                });
+                }
+            });
             self.menu = self.selector.is_none();
         }
         None
@@ -383,7 +390,7 @@ impl LauncherMode {
 
 /// The selector's stream, from Outbreak's disc at `out`: held on its last
 /// frame.
-fn selector(out: &Path, events: &mut Vec<Event>) -> Result<StreamPlayer, String> {
+fn selector(out: &Path, rand: &mut piney_data::rand::Rand, events: &mut Vec<Event>) -> Result<StreamPlayer, String> {
     let mut disc = crate::open_disc(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let raw = disc.read_path(STRT).map_err(|e| format!("{STRT}: {e}"))?;
     let entries = piney_stream::load::scan(&raw).map_err(|e| format!("{STRT}: {e}"))?;
@@ -391,7 +398,7 @@ fn selector(out: &Path, events: &mut Vec<Event>) -> Result<StreamPlayer, String>
         .into_iter()
         .find(|s| s.iter().any(|e| e.name == SELECTOR))
         .ok_or_else(|| format!("{STRT}: no {SELECTOR}"))?;
-    let mut p = StreamPlayer::loose(out, STRT, stream, events)?;
+    let mut p = StreamPlayer::loose(out, STRT, stream, rand, events)?;
     p.stream_mut().hold_end(true);
     Ok(p)
 }
@@ -431,7 +438,7 @@ impl Mode for LauncherMode {
         self.dress();
         let Some(p) = self.selector.as_mut() else { return Frame::new() };
         // The stream sees no buttons: nothing skips it.
-        let mut frame = p.step(&Pad::default(), &mut self.events).unwrap_or_default();
+        let mut frame = p.step(&Pad::default(), &mut self.rand, &mut self.events).unwrap_or_default();
         self.credits(&mut frame);
         frame
     }
@@ -689,10 +696,10 @@ mod tests {
             eprintln!("outbreak.iso not present; skipped");
             return;
         }
-        let mut events = Vec::new();
-        let mut p = selector(&out, &mut events).unwrap();
+        let (mut events, mut rand) = (Vec::new(), piney_data::rand::Rand(1));
+        let mut p = selector(&out, &mut rand, &mut events).unwrap();
         // The scene starts on the first frame.
-        p.step(&Pad::default(), &mut events);
+        p.step(&Pad::default(), &mut rand, &mut events);
         p.stream_mut().fast_forward();
         assert!(p.stream_mut().scene_mut().unwrap().ended());
         let scene = p.stream_mut().scene_mut().unwrap();

@@ -6,7 +6,6 @@
 //! `ANM_xdggame0` (GAME OVER) on its own layer, and `ccOpenGameOverMenu`'s
 //! `ChangeRequest(1, 7)`: the soft reset to the title.
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec4};
@@ -38,7 +37,7 @@ const SYS_LAYER: i16 = 0;
 /// `ccGame::ChangeRequest(1, 7)`: the mother task's soft reset.
 pub const RESET: i32 = 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Phase {
     /// The frame of the signal (`ccThGameCtrl`'s first step, the host's).
     Signalled,
@@ -58,6 +57,7 @@ enum Phase {
 }
 
 /// `ccThGameOver` and what `ccThGameCtrl` does around it.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct GameOverTask {
     phase: Phase,
     noise: Option<GameOverNoise>,
@@ -65,10 +65,12 @@ pub struct GameOverTask {
     fade: ScFade,
     black: bool,
     over: Option<Anm>,
+    #[serde(with = "piney_data::keyed::archive_opt")]
     archive: Option<Arc<Archive>>,
 }
 
 /// What a frame of the game over asks of the area.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Step {
     /// sysLayer's view as the noise left it, to squeeze the field's frame.
     pub view: Option<ViewFrame>,
@@ -156,7 +158,7 @@ impl GameOverTask {
                     let file = self.archive.as_ref().and_then(|a| SceneFile::read(a, OVER_FILE).ok());
                     self.over = file.map(|f| {
                         let mut a = Anm::new();
-                        a.set(&Rc::new(f), OVER_ANM);
+                        a.set(&f, OVER_ANM);
                         a
                     });
                     self.phase = Phase::Over;

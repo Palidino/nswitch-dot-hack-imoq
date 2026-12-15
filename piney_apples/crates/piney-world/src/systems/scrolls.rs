@@ -9,13 +9,16 @@
 use std::collections::HashMap;
 
 use piney_data::Result;
+#[cfg(doc)]
+use piney_desktop::ExeStatics;
 use piney_desktop::assets::SceneFile;
+use piney_desktop::{ExeScroll, MoveTexTable};
 
-use super::{BuildCx, Carried, CarriedMut, Hook, MapSystem, Others, StepCx};
+use super::{BuildCx, Hook, MapSystem, Others, StepCx};
 use crate::ee::{self, F, ONE};
 
 /// How a scroll comes back once a step takes it past its end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Wrap {
     /// Above 1, back to 0 (`DrawBG`'s scrolls, `MoveTexture`).
     Past,
@@ -56,26 +59,26 @@ impl Wrap {
 /// Whether a material takes its lanes as the step leaves them or as it
 /// found them (`EVENTAREAB0::DrawBG` and `WORLD::DrawBG` write the sky's,
 /// then step).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Shown {
     After,
     Before,
 }
 
 /// Where the lanes live between visits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Carry {
-    /// Statics of the executable, from this slot on.
-    Statics(usize),
-    /// gcmn's `EA_moveTex` rows from this one on, a row's (u, v) two lanes.
-    MoveTex(usize),
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Home {
+    /// Statics of the executable.
+    Exe(ExeScroll),
+    /// A gcmn `EA_moveTex` table, a row's (u, v) two lanes.
+    MoveTex(MoveTexTable),
 }
 
 /// Which materials a [`MatScroll`] offsets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mat {
     /// The material of that name.
-    Named(&'static str),
+    Named(#[serde(with = "piney_data::keyed::name")] piney_data::keyed::Name),
     /// `WORLD::DrawBG`'s: the background row's sky material (`BgMatName`,
     /// `BgMatName2` hacked).
     Sky,
@@ -86,7 +89,7 @@ pub enum Mat {
 
 /// A material the scrolls offset: its U by one lane, its V by one (None
 /// leaves that offset 0), and when it takes them.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MatScroll {
     pub mat: Mat,
     pub u: Option<usize>,
@@ -122,24 +125,22 @@ impl MatScroll {
 }
 
 /// `WORLD::DrawBG`'s turns of its layers (`rot2$4526.z`, `rot3$4527.z`,
-/// statics of the executable from `slot`): the first up by `step`, past
-/// `max` to `-max`, the second down by it, below `-max` to `max`. Only the
-/// hacked drawing steps them (`stepped`); the sky's clumps turn by them
-/// either way.
-#[derive(Clone, Copy, Debug)]
+/// statics of the executable beside its scroll, [`ExeStatics::scroll_mut`]):
+/// the first up by `step`, past `max` to `-max`, the second down by it,
+/// below `-max` to `max`. Only the hacked drawing steps them (`stepped`);
+/// the sky's clumps turn by them either way.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Turns {
     pub step: F,
     pub max: F,
-    pub slot: usize,
     pub stepped: bool,
 }
 
 /// A static with a first-use guard: the first step sets the lanes to
-/// `value` and the flag, a static of its own at `flag`.
-#[derive(Clone, Copy, Debug)]
+/// `value` and the flag, a static of its own ([`ExeStatics::scroll_mut`]).
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct First {
     pub value: F,
-    pub flag: usize,
 }
 
 /// A map's scrolls: each lane's step a frame, how it wraps, where it lives
@@ -148,38 +149,69 @@ pub struct First {
 pub struct ScrollsDef {
     pub steps: &'static [F],
     pub wrap: Wrap,
-    pub carry: Option<Carry>,
+    pub home: Option<Home>,
     pub first: Option<First>,
     pub mats: &'static [MatScroll],
     pub turns: Option<Turns>,
 }
 
-impl ScrollsDef {
-    /// A town's `DrawBG`: its statics from `slot`, each above 1 back to 0.
-    pub const fn statics(steps: &'static [F], slot: usize, mats: &'static [MatScroll]) -> ScrollsDef {
-        let carry = Some(Carry::Statics(slot));
-        ScrollsDef { steps, wrap: Wrap::Past, carry, first: None, mats, turns: None }
-    }
-
-    /// A story map's `EA_moveTex` table, gcmn's rows from `row`: each
-    /// `MOVETEX`'s (u_step, v_step) in `steps`.
-    pub const fn move_tex(steps: &'static [F], row: usize, mats: &'static [MatScroll]) -> ScrollsDef {
-        let carry = Some(Carry::MoveTex(row));
-        ScrollsDef { steps, wrap: Wrap::Past, carry, first: None, mats, turns: None }
+impl Turns {
+    /// One frame's turn of `rot2.z` and `rot3.z`.
+    fn turn(self, [r2, r3]: &mut [F; 2]) {
+        *r2 = ee::add(*r2, self.step);
+        if !ee::le(*r2, self.max) {
+            *r2 = ee::neg(self.max);
+        }
+        *r3 = ee::sub(*r3, self.step);
+        if ee::lt(*r3, ee::neg(self.max)) {
+            *r3 = self.max;
+        }
     }
 }
 
-/// The scrolls as the last step left them.
-#[derive(Clone, Debug)]
+impl ScrollsDef {
+    /// One frame's step of `lanes`: the first use's value where the flag
+    /// is clear, the lanes as found into `before`, then each stepped and
+    /// wrapped.
+    fn step(&self, lanes: &mut [F], used: Option<&mut bool>, before: &mut Vec<F>) {
+        if let (Some(f), Some(used)) = (self.first, used)
+            && !*used
+        {
+            lanes.fill(f.value);
+            *used = true;
+        }
+        before.clear();
+        before.extend_from_slice(lanes);
+        for (x, &step) in lanes.iter_mut().zip(self.steps) {
+            *x = self.wrap.step(*x, step);
+        }
+    }
+
+    /// A town's `DrawBG`: the executable's statics `k`, each above 1 back
+    /// to 0.
+    pub const fn statics(steps: &'static [F], k: ExeScroll, mats: &'static [MatScroll]) -> ScrollsDef {
+        let home = Some(Home::Exe(k));
+        ScrollsDef { steps, wrap: Wrap::Past, home, first: None, mats, turns: None }
+    }
+
+    /// A story map's `EA_moveTex` table `t`, gcmn's: each `MOVETEX`'s
+    /// (u_step, v_step) in `steps`.
+    pub const fn move_tex(steps: &'static [F], t: MoveTexTable, mats: &'static [MatScroll]) -> ScrollsDef {
+        let home = Some(Home::MoveTex(t));
+        ScrollsDef { steps, wrap: Wrap::Past, home, first: None, mats, turns: None }
+    }
+}
+
+/// The scrolls as the last step left them: the lanes where they live
+/// (the carry's for a scroll with a home, else its own), and for the
+/// materials the lanes as the step left them and as it found them.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Scrolls {
+    #[serde(with = "piney_data::keyed::fixed")]
     def: &'static ScrollsDef,
     pub v: Vec<F>,
     /// The lanes as the last step found them.
     pub before: Vec<F>,
-    /// Its first use made (the def's `first` flag).
-    pub used: bool,
-    /// The turns (`rot2.z`, `rot3.z`), 0 without.
-    pub turn: [F; 2],
     /// Each material's names as the file has them.
     mats: Vec<Vec<String>>,
 }
@@ -188,7 +220,7 @@ impl Scrolls {
     pub fn new(def: &'static ScrollsDef, cx: &mut BuildCx) -> Result<Scrolls> {
         let v = vec![0; def.steps.len()];
         let mats = def.mats.iter().map(|m| mat_names(m.mat, cx)).collect();
-        Ok(Scrolls { def, before: v.clone(), v, used: false, turn: [0; 2], mats })
+        Ok(Scrolls { def, before: v.clone(), v, mats })
     }
 
     /// `vftoi12` of lane `k` as the last step left it.
@@ -225,68 +257,26 @@ fn mat_names(mat: Mat, cx: &BuildCx) -> Vec<String> {
 }
 
 impl MapSystem for Scrolls {
-    fn step(&mut self, hook: Hook, _: &mut StepCx, _: &mut Others) {
+    fn step(&mut self, hook: Hook, cx: &mut StepCx, _: &mut Others) {
         if hook != Hook::Draw {
             return;
         }
-        if let Some(t) = self.def.turns.filter(|t| t.stepped) {
-            let [r2, r3] = &mut self.turn;
-            *r2 = ee::add(*r2, t.step);
-            if !ee::le(*r2, t.max) {
-                *r2 = ee::neg(t.max);
-            }
-            *r3 = ee::sub(*r3, t.step);
-            if ee::lt(*r3, ee::neg(t.max)) {
-                *r3 = t.max;
-            }
-        }
-        if let Some(f) = self.def.first.filter(|_| !self.used) {
-            self.v.fill(f.value);
-            self.used = true;
-        }
-        self.before.clone_from(&self.v);
-        for (x, &step) in self.v.iter_mut().zip(self.def.steps) {
-            *x = self.def.wrap.step(*x, step);
-        }
-    }
-
-    fn take(&mut self, c: &Carried) {
-        match (self.def.carry, c.move_tex) {
-            (Some(Carry::Statics(at)), _) => {
-                let n = self.v.len();
-                self.v.copy_from_slice(&c.statics[at..at + n]);
-            }
-            (Some(Carry::MoveTex(at)), Some(rows)) => {
-                for (k, x) in self.v.iter_mut().enumerate() {
-                    *x = rows.get(at + k / 2).map_or(0, |r| r[k % 2]);
+        let def = self.def;
+        match def.home {
+            Some(Home::Exe(k)) => {
+                let s = cx.carried.statics.scroll_mut(k);
+                if let (Some(t), Some(turns)) = (def.turns.filter(|t| t.stepped), s.turns) {
+                    t.turn(turns);
                 }
+                def.step(s.lanes, s.used, &mut self.before);
+                self.v.copy_from_slice(s.lanes);
             }
-            _ => return,
-        }
-        if let Some(f) = self.def.first {
-            self.used = c.statics[f.flag] != 0;
-        }
-        if let Some(t) = self.def.turns {
-            self.turn.copy_from_slice(&c.statics[t.slot..t.slot + 2]);
-        }
-        self.before.clone_from(&self.v);
-    }
-
-    fn put(&self, c: &mut CarriedMut) {
-        match (self.def.carry, c.move_tex.as_deref_mut()) {
-            (Some(Carry::Statics(at)), _) => c.statics[at..at + self.v.len()].copy_from_slice(&self.v),
-            (Some(Carry::MoveTex(at)), Some(rows)) => {
-                for (k, &x) in self.v.iter().enumerate() {
-                    rows[at + k / 2][k % 2] = x;
-                }
+            Some(Home::MoveTex(t)) => {
+                let lanes = cx.carried.move_tex.rows_mut(t).as_flattened_mut();
+                def.step(lanes, None, &mut self.before);
+                self.v.copy_from_slice(lanes);
             }
-            _ => {}
-        }
-        if let Some(f) = self.def.first {
-            c.statics[f.flag] = u32::from(self.used);
-        }
-        if let Some(t) = self.def.turns {
-            c.statics[t.slot..t.slot + 2].copy_from_slice(&self.turn);
+            None => def.step(&mut self.v, None, &mut self.before),
         }
     }
 

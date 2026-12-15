@@ -1,7 +1,7 @@
 //! What a field's weather and ambient systems share: `WORLD_MAN`'s
 //! weather and time ([`Weather`]), the frame they read ([`Env`]), the
-//! sprites they make ([`Eff`]) and the drawing's statics as the executable
-//! starts them ([`BOOT_STATICS`]). Each picture is its own system under
+//! sprites they make ([`Eff`]); the drawing's statics are main memory's
+//! ([`piney_desktop::AmbientStatics`]). Each picture is its own system under
 //! [`crate::systems`] (snow, smoke, steam, haze, lake, rain, thunder, fires,
 //! fireflies, TOBJ, BIRD), made by `WORLD::Init` (gcmn 0x005a4cd0) and
 //! `WORLD::Generate` (0x005a6da0) and drawn by `WORLD::Draw` (0x005a97b0) and
@@ -10,10 +10,11 @@
 
 use piney_data::dungeon::Rng;
 
+use crate::area::AreaCore;
 use crate::ee::{self, F, ONE, V4};
 use crate::field::area::{p2w, w2p};
 use crate::sprite::{EffSprite, EffState};
-use crate::systems::{FieldStatics, StepCx};
+use crate::systems::MapView;
 
 /// `GetWeather()` of `WORLD_MAN` (main 0x0019f190): the weather of field
 /// type `ty` with background row `b`, as the type's def gives it
@@ -28,7 +29,7 @@ pub fn get_time(ty: u32, b: u32) -> u32 {
 }
 
 /// The field's kind, weather and hack state as the drawing reads them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Weather {
     /// `WORLD.fieldType` (+0x10) and the background row (+0x14).
     pub field_type: u32,
@@ -75,7 +76,7 @@ impl Weather {
 pub enum Ground<'a> {
     Blank,
     Field(&'a piney_data::field::Field),
-    Heights(&'a dyn crate::hit::Heights),
+    Heights(&'a crate::hit::Heights),
     Flat,
 }
 
@@ -135,15 +136,15 @@ impl Spot<'_> {
 impl<'a> Env<'a> {
     /// A frame's, at the system's call: the camera list's answers then,
     /// and of the area its centre (`WORLD.ofs`), its heights and its bounds.
-    pub fn of(cx: &'a StepCx) -> Env<'a> {
-        let (hits, v) = (&cx.core.hits, cx.view);
+    pub fn of(core: &'a AreaCore, v: &MapView) -> Env<'a> {
+        let hits = &core.hits;
         let [x, y] = hits.center;
         Env {
             volume: hits.volume,
             player: v.player,
             centre: [x, y, 0, ONE],
             ofs: [x, y],
-            ground: hits.heights.as_deref().map_or(Ground::Flat, Ground::Heights),
+            ground: hits.heights.as_ref().map_or(Ground::Flat, Ground::Heights),
             eye: v.eye(),
             eye1: v.eye1(),
             turn: v.cam_rot(),
@@ -214,10 +215,12 @@ pub fn uint_float(u: u32) -> F {
 
 /// `ccEff::Init(chunk, 1)` then `+0x62 &= ~0x20` (the fog bit off), as
 /// every ambient sprite is made; scale 1, no turn, transparency 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Eff {
-    pub file: &'static str,
-    pub name: &'static str,
+    #[serde(with = "piney_data::keyed::name")]
+    pub file: piney_data::keyed::Name,
+    #[serde(with = "piney_data::keyed::name")]
+    pub name: piney_data::keyed::Name,
     pub pos: V4,
     pub scale: [F; 2],
     pub transparency: F,
@@ -252,38 +255,5 @@ impl Eff {
             transparency: self.transparency,
             ..EffSprite::new(self.file, self.name, pos, pattern, layer, EffState::fogged(self.fog))
         }
-    }
-}
-
-/// The drawing's function statics as the executable starts them, which
-/// live as long as the game does (the first `DrawRain` of the whole game
-/// seeds its thunder's count): `DrawRain`'s `tcnt` (unset), `tcnt2` 750,
-/// `secnt`, `seflag`; `DrawSteam`'s `life`, `sleep`, `step` 0.5, `num`,
-/// `pos`; TOBJ's cloth scrolls and what they last showed ([`statics`]).
-pub const BOOT_STATICS: FieldStatics = [0, 0, 750, 0, 0, 0, 0, 0x3f00_0000, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-
-/// Where each system's statics sit in [`FieldStatics`].
-pub mod statics {
-    /// `DrawRain`'s (gcmn 0x00378d24-40): `tcnt` set, `tcnt`, `tcnt2`,
-    /// `secnt`, `seflag`.
-    pub const RAIN: usize = 0;
-    /// `DrawSteam`'s (0x00378d5c-74, 0x00730580): `life`, `sleep`, `step`,
-    /// `num`, `pos` (four).
-    pub const STEAM: usize = 5;
-    /// TOBJ's cloth scrolls `u`, `v` (0x00378da0, 0x00378da8) and the two
-    /// it last showed.
-    pub const CLOTH: usize = 13;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The boot statics: `tcnt2` 750 and `step` 0.5, the rest 0.
-    #[test]
-    fn boot_statics() {
-        assert_eq!(BOOT_STATICS[statics::RAIN + 2], 750);
-        assert_eq!(BOOT_STATICS[statics::STEAM + 2], 0x3f00_0000);
-        assert_eq!(BOOT_STATICS.iter().filter(|&&w| w != 0).count(), 2);
     }
 }

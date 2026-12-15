@@ -62,7 +62,7 @@ fn dun_loireag(pens: usize, mail: u8) -> Option<Session> {
     }
     state.save.set_mail(RACE_MAIL, mail);
     state.save.set_u8(offset::LAST_TOWN, TOWN);
-    let scene = piney_world::area::Scene::log_in(&mut state.save);
+    let scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     Some(Session::in_world(iso, archive, None, state, None, scene, None).unwrap())
 }
 
@@ -674,6 +674,10 @@ impl Frames for Ear {
 /// the flags are taken, for each rank. Before the fix a box's OK cut it.
 #[test]
 fn mutations_race_music_lasts_the_results() {
+    if !piney_data::store::has_tables(piney_data::volume::Volume::Mut) {
+        eprintln!("skipped: no tables");
+        return;
+    }
     let iso = crate::check_image("mutation");
     let bgm = piney_data::sound::tables_of(piney_data::volume::Volume::Mut).bgm;
     for want in [1i8, 3, 4, 0] {

@@ -80,6 +80,12 @@ pub fn load(disc: &'static str) -> std::thread::JoinHandle<Result<Audio, String>
             pin_current(1, ANY, 0x2C);
             let t = std::time::Instant::now();
             let a = Audio::headless(disc).map_err(|e| e.to_string());
+            // BGM.BIN tracks and movie sound read as they play, not whole
+            // (as on the Vita; save states, which need them whole, are
+            // window-only).
+            if let Ok(a) = &a {
+                a.set_streamed(true);
+            }
             println!("switch-step: sound banks loaded in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
             a
         })

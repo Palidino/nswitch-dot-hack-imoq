@@ -61,7 +61,7 @@ pub fn sound_request(cmd: i16, p0: i16, p1: i16, p2: i16) -> Option<Event> {
 }
 
 /// What a mode asks of the rest of the game after a frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     /// `ccSeOn(n)`.
     Se(i32),
@@ -212,11 +212,11 @@ pub enum Event {
     /// `ccSound::gameInterrupt`, at `ccGame::ChangeRequest`.
     GameInterrupt,
     /// `audioDecStart`: a PSS movie's sound, interleaved 48 kHz stereo.
-    MovieAudio(Vec<i16>),
+    MovieAudio(piney_data::pcm::Pcm),
     /// `audioDecReset`: the movie's sound stopped (also a stream's).
     MovieAudioStop,
     /// A stream's samples, queued after the last ones (`CcspcmSetData`).
-    StreamPcm(Vec<i16>),
+    StreamPcm(piney_data::pcm::Pcm),
     /// `ccSndStreamCtrl(num, sd, after)`: the loaded bank's music before an
     /// event's stream and after it (`piney_audio::stream::stream_ctrl`);
     /// `size` is the stream header's music bits.
@@ -278,6 +278,10 @@ pub trait Mode {
     /// part toward its corner (`piney_fieldui::FieldUi::hud_scale`).
     fn set_hud_scale(&mut self, _k: f32) {}
 
+    /// Not the game's: the rules' switches and settings
+    /// (docs/port/rules.md), handed to the game every frame.
+    fn set_rules(&mut self, _config: &piney_rules::Config) {}
+
     /// `ccSys.count` (+0x358) for this frame: the frames since power-on,
     /// which `ccSystem::Ctrl` (main 0x0010a6bc) counts once a frame for
     /// every mode, handed down by the session.
@@ -294,6 +298,13 @@ pub trait Mode {
     /// (`ccGame +0x7c`), which the session keeps across the modes.
     fn take_pause_write(&mut self) -> Option<bool> {
         None
+    }
+
+    /// Whether the scripts loaded GCMN.PRG (`overlay 3`) since the last
+    /// call: the mode reset gcmn's data in its save state, and the session
+    /// resets the carry's part of gcmn's bss ([`piney_world::Carry::load_gcmn`]).
+    fn take_gcmn_load(&mut self) -> bool {
+        false
     }
 
     /// A test hook by name (`--press F:NAME` for the ones that are not
@@ -313,8 +324,8 @@ pub trait Mode {
         None
     }
 
-    /// The game's session, for tests that replay a player's log.
-    #[cfg(test)]
+    /// The game's session: what a save state snapshots and restores
+    /// ([`crate::states`]), and what tests that replay a player's log read.
     fn session(&mut self) -> Option<&mut crate::session::Session> {
         None
     }
@@ -346,10 +357,19 @@ pub trait Mode {
     fn save_copy(&mut self) -> Option<piney_data::save::SaveData> {
         None
     }
+
+    /// For `a_state_holds_no_disc_bytes`: the values the game keeps by
+    /// value though they began as disc bytes (the save, begun as copies of
+    /// `charTbl`'s rows; the message window's lines), as a state writes them.
+    #[cfg(test)]
+    fn by_value(&mut self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
 }
 
 /// Every texture of one file laid out on the screen, with a cursor the pad
 /// moves: a check of the GS path and the pad before anything real runs.
+#[derive(Clone)]
 pub struct TestCard {
     file: String,
     /// (TEX_ object, CLT_ object, width, height).

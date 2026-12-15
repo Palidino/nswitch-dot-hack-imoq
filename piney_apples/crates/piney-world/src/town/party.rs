@@ -4,7 +4,6 @@
 //! town's navigation ([`crate::combat::stage::TownNavData`]). What the town
 //! reads of them by `charTbl` row comes from the battle's scene and cast.
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use piney_data::archive::Archive;
@@ -24,6 +23,8 @@ impl Combat {
     #[allow(clippy::too_many_arguments)]
     pub fn build_member(
         &mut self,
+        g: &mut piney_data::rand::Gens,
+        party_strategy: i32,
         archive: &Arc<Archive>,
         save: &piney_data::save::SaveData,
         id: i32,
@@ -44,14 +45,14 @@ impl Combat {
                 if let Some((w, job)) = crate::chara::body::weapon_of(&self.data.t, save, id) {
                     b.equip_weapon(archive, &w, job);
                 }
-                Rc::new(b)
+                piney_data::keyed::Shared::new(b)
             }
             Err(e) => {
                 tracing::warn!("party member {id}: {e}");
                 return None;
             }
         };
-        let w = self.add_member(save, id, pos, rot, boot, party_flag, body, hits, 0, list_num);
+        let w = self.add_member(g, party_strategy, save, id, pos, rot, boot, party_flag, body, hits, 0, list_num);
         Some(w)
     }
 
@@ -98,7 +99,7 @@ impl Combat {
         if let Some(a) = self.member_actor_mut(id) {
             let mut b = (*a.ch.body).clone();
             if b.equip_weapon(archive, &w, job) {
-                a.ch.body = Rc::new(b);
+                a.ch.body = piney_data::keyed::Shared::new(b);
                 // EquipWeapon's dummies of the new file; the trails kept.
                 if let Some(arms) = a.weapon.as_mut() {
                     arms.equip(&a.ch.body, job);

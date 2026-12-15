@@ -940,6 +940,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "cocoa"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1639,6 +1648,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.41"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2248,6 +2269,9 @@ name = "glam"
 version = "0.33.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0990707078259d76f65619a692e87c82645be66cbee224173cd1af151e54ba2"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "glob"
@@ -4652,6 +4676,7 @@ dependencies = [
  "cpal",
  "piney-data",
  "piney-stream",
+ "serde",
  "tracing",
 ]
 
@@ -4662,6 +4687,7 @@ dependencies = [
  "piney-data",
  "piney-events",
  "piney-input",
+ "serde",
 ]
 
 [[package]]
@@ -4703,6 +4729,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "glam",
+ "postcard",
  "serde",
  "zstd",
 ]
@@ -4717,6 +4744,8 @@ dependencies = [
  "piney-draw",
  "piney-gs",
  "piney-input",
+ "piney-rules",
+ "serde",
 ]
 
 [[package]]
@@ -4730,11 +4759,18 @@ dependencies = [
  "piney-events",
  "piney-gs",
  "piney-input",
+ "piney-rules",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "piney-draw"
 version = "0.1.0"
+dependencies = [
+ "piney-data",
+ "serde",
+]
 
 [[package]]
 name = "piney-eemu"
@@ -4757,6 +4793,7 @@ dependencies = [
  "piney-gs",
  "piney-input",
  "piney-world",
+ "serde",
 ]
 
 [[package]]
@@ -4766,6 +4803,8 @@ dependencies = [
  "encoding_rs",
  "piney-data",
  "piney-events",
+ "piney-rules",
+ "serde",
  "tracing",
 ]
 
@@ -4792,12 +4831,14 @@ dependencies = [
  "piney-event",
  "piney-events",
  "piney-input",
+ "serde",
 ]
 
 [[package]]
 name = "piney-game"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "glam",
  "piney-audio",
  "piney-battle",
@@ -4815,15 +4856,20 @@ dependencies = [
  "piney-gs",
  "piney-input",
  "piney-mpeg",
+ "piney-rules",
  "piney-stream",
  "piney-toppage",
  "piney-world",
  "pollster 1.0.1",
+ "postcard",
+ "serde",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
  "webp-animation",
  "wgpu",
  "winit",
+ "zstd",
 ]
 
 [[package]]
@@ -4854,18 +4900,24 @@ dependencies = [
 [[package]]
 name = "piney-input"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "piney-launcher"
-version = "0.1.9"
+version = "0.1.14"
 dependencies = [
  "gpui",
+ "piney-battle",
  "piney-build",
  "piney-codex",
  "piney-controls",
  "piney-data",
  "piney-desktop",
+ "piney-event",
  "piney-events",
+ "piney-fieldui",
  "piney-game",
  "piney-input",
  "pollster 1.0.1",
@@ -4885,6 +4937,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "piney-rules"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "piney-data",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "piney-stream"
 version = "0.1.0"
 dependencies = [
@@ -4897,6 +4960,7 @@ dependencies = [
  "piney-gs",
  "piney-input",
  "piney-world",
+ "serde",
  "tracing",
 ]
 
@@ -4909,6 +4973,7 @@ dependencies = [
  "piney-desktop",
  "piney-draw",
  "piney-input",
+ "serde",
 ]
 
 [[package]]
@@ -4941,6 +5006,8 @@ dependencies = [
  "piney-events",
  "piney-gs",
  "piney-input",
+ "piney-rules",
+ "serde",
  "tracing",
 ]
 
@@ -5049,6 +5116,18 @@ dependencies = [
  "pollster 0.2.5",
  "static_assertions",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
 ]
 
 [[package]]
@@ -5990,9 +6069,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -6000,18 +6079,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6040,10 +6119,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap",
  "itoa",
  "memchr",

@@ -20,6 +20,7 @@ use super::*;
 /// to the entrance's middle and on west down its steps (as
 /// `walk_into_dungeon`); in a dungeon, to the room of the event point the
 /// story wants ([`Walker`]).
+#[derive(Clone)]
 pub(super) struct StoryPilot {
     /// Playing with no aid (no god): the grinding, the boxes, the rests
     /// and the fights in any field, as a player who has no god plays.
@@ -2583,6 +2584,7 @@ const WIDE: f32 = 100.0;
 /// How [`path_wide`] looks: an `n` by `n` grid of `step`, `wide` clear
 /// either side, walls looked for at `heights`, and the places Kite found
 /// he could not pass (`avoid`, closing the cells within two steps of each).
+#[derive(Clone)]
 pub(super) struct Look<'a> {
     pub n: i32,
     pub step: f32,
@@ -4393,7 +4395,7 @@ fn event_115_field_13_talks_to_six() {
     let flag = state.save.event_flag(115);
     state.save.set_event_flag(115, flag | ((1 << 13) - 1));
     state.save.set_u8(piney_data::save::offset::EVENT_STATUS, 1);
-    let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+    let mut scene = piney_world::area::Scene::first_log_in(volume_of(&iso), &mut state.save);
     let wm = crate::area::story_world_man(&mut d, 52, false).unwrap();
     let wm = crate::area::ev_area_number(&iso, 13, &wm, &state.save).unwrap();
     scene.change_scene(1, 2, 13, -1, -1, -1, &mut state.save);

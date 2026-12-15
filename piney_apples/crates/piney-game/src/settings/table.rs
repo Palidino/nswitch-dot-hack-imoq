@@ -6,7 +6,8 @@
 
 use piney_data::save::offset;
 
-use piney_controls::keyboard::{Bindings, Keycap};
+use piney_controls::PadButton;
+use piney_controls::keyboard::{Bindings, Keycap, Named};
 
 use super::keys;
 
@@ -69,10 +70,30 @@ pub enum Key {
     MouseCamera,
     MouseSensitivity,
     MouseInvertY,
+    FastForwardMode,
+    FastForwardSpeed,
+    FastForwardKey,
+    FastForwardButton,
+    SaveStateKey,
+    LoadStateKey,
+    StateSlotPreviousKey,
+    StateSlotNextKey,
+    StateButton,
+    SaveStateButton,
+    LoadStateButton,
+    StateSlotPreviousButton,
+    StateSlotNextButton,
+    Rewind,
+    RewindSeconds,
+    RewindBudget,
+    RewindKey,
+    RewindButton,
     MovieText,
     DataDrainMovie,
     TownMap,
     DiscSpeed,
+    NoCheese,
+    OldWorlds,
     KeyUp,
     KeyDown,
     KeyLeft,
@@ -123,6 +144,8 @@ pub enum Value {
     Float(f64),
     /// A key, or none.
     Key(Option<Keycap>),
+    /// A pad button, or none.
+    Button(Option<PadButton>),
 }
 
 impl Value {
@@ -132,6 +155,7 @@ impl Value {
             Value::Int(n) => n != 0,
             Value::Float(f) => f != 0.0,
             Value::Key(k) => k.is_some(),
+            Value::Button(b) => b.is_some(),
         }
     }
 
@@ -141,6 +165,7 @@ impl Value {
             Value::Int(n) => n,
             Value::Float(f) => f.round() as i32,
             Value::Key(k) => i32::from(k.is_some()),
+            Value::Button(b) => PadButton::mask(b).bits() as i32,
         }
     }
 
@@ -150,6 +175,7 @@ impl Value {
             Value::Int(n) => f64::from(n),
             Value::Float(f) => f,
             Value::Key(k) => f64::from(u8::from(k.is_some())),
+            Value::Button(b) => f64::from(PadButton::mask(b).bits()),
         }
     }
 
@@ -157,6 +183,14 @@ impl Value {
     pub fn as_key(self) -> Option<Keycap> {
         match self {
             Value::Key(k) => k,
+            _ => None,
+        }
+    }
+
+    /// The pad button a binding holds.
+    pub fn as_button(self) -> Option<PadButton> {
+        match self {
+            Value::Button(b) => b,
             _ => None,
         }
     }
@@ -213,6 +247,9 @@ pub enum Kind {
     Volume,
     /// A keyboard key for a pad's button or stick direction.
     Key,
+    /// A pad button for one of the port's own controls (fast-forward, the
+    /// save states, the rewind).
+    Button,
 }
 
 /// The volumes' range and step (`(t << 8) / 32`).
@@ -231,6 +268,8 @@ pub enum Control {
     Stepper,
     /// A key, set by pressing it.
     Key,
+    /// A pad button, set by pressing it.
+    Button,
 }
 
 /// The longest choice shown side by side.
@@ -244,6 +283,7 @@ impl Kind {
             Kind::Choice { .. } => Control::Stepper,
             Kind::Int { .. } | Kind::Float { .. } | Kind::Volume => Control::Slider,
             Kind::Key => Control::Key,
+            Kind::Button => Control::Button,
         }
     }
 }
@@ -378,8 +418,20 @@ const fn key(k: Key, name: &'static str, label: &'static str, help: &'static str
     Setting::new(k, name, Section::Keyboard, Kind::Key, Value::Key(default), label, help)
 }
 
+/// A pad button's row for one of the port's own controls, live: the
+/// console changes it in a running game.
+const fn pad_button(
+    k: Key,
+    name: &'static str,
+    default: Option<PadButton>,
+    label: &'static str,
+    help: &'static str,
+) -> Setting {
+    Setting::new(k, name, Section::Controls, Kind::Button, Value::Button(default), label, help).live()
+}
+
 /// Every setting, grouped by section.
-pub const TABLE: [Setting; 55] = [
+pub const TABLE: [Setting; 75] = [
     Setting::new(
         Key::Fullscreen,
         "fullscreen",
@@ -614,6 +666,182 @@ pub const TABLE: [Setting; 55] = [
         "Invert mouse up and down",
         "Moving the mouse forward tilts the camera the other way.",
     ),
+    // Not the game's: the port runs more of its frames for each one shown
+    // (`crate::fast`).
+    Setting::new(
+        Key::FastForwardMode,
+        "fast_forward_mode",
+        Section::Controls,
+        Choice { picks: &[pick(0, "Hold"), pick(1, "Toggle")], other: Other::AsFirst },
+        I(0),
+        "Fast-forward",
+        "Hold: the game runs fast while the key or button is held. Toggle: one press turns it on, the next off.",
+    )
+    .live(),
+    Setting::new(
+        Key::FastForwardSpeed,
+        "fast_forward_speed",
+        Section::Controls,
+        Choice { picks: &[pick(2, "2x"), pick(3, "3x"), pick(4, "4x"), pick(0, "Max")], other: Other::AsFirst },
+        I(3),
+        "Fast-forward speed",
+        "How many of the game's frames run for each one shown. Max runs as many as the computer can. The game plays exactly as at normal speed.",
+    )
+    .live(),
+    Setting::new(
+        Key::FastForwardKey,
+        "fast_forward_key",
+        Section::Controls,
+        Kind::Key,
+        Value::Key(Some(Keycap::Named(Named::Space))),
+        "Fast-forward key",
+        "The keyboard key for fast-forward.",
+    )
+    .live(),
+    pad_button(
+        Key::FastForwardButton,
+        "fast_forward_button",
+        Some(PadButton::R3),
+        "Fast-forward button",
+        "The gamepad button for fast-forward. The game does not get the one chosen; it never reads L3 or R3 (the sticks pressed in).",
+    ),
+    // Not the game's: save states (`crate::states`), kept for the run.
+    Setting::new(
+        Key::SaveStateKey,
+        "save_state_key",
+        Section::Controls,
+        Kind::Key,
+        Value::Key(Some(Keycap::Named(Named::F5))),
+        "Save state key",
+        "Keeps the whole running game, at any moment, in the state slot chosen. Not the game's own save: each volume's ten slots are files in the port's folder, kept between plays.",
+    )
+    .live(),
+    Setting::new(
+        Key::LoadStateKey,
+        "load_state_key",
+        Section::Controls,
+        Kind::Key,
+        Value::Key(Some(Keycap::Named(Named::F8))),
+        "Load state key",
+        "Puts the game back as the slot chosen kept it; play goes on from there exactly as it would have.",
+    )
+    .live(),
+    Setting::new(
+        Key::StateSlotPreviousKey,
+        "state_slot_previous_key",
+        Section::Controls,
+        Kind::Key,
+        Value::Key(Some(Keycap::Named(Named::F6))),
+        "Previous state slot key",
+        "Chooses the state slot before (0 to 9).",
+    )
+    .live(),
+    Setting::new(
+        Key::StateSlotNextKey,
+        "state_slot_next_key",
+        Section::Controls,
+        Kind::Key,
+        Value::Key(Some(Keycap::Named(Named::F7))),
+        "Next state slot key",
+        "Chooses the state slot after (0 to 9).",
+    )
+    .live(),
+    pad_button(
+        Key::StateButton,
+        "state_button",
+        Some(PadButton::L3),
+        "State hold button",
+        "Held on the gamepad, the four buttons below save, load and choose the slot, and the rewind button rewinds; the game sees none of the pad meanwhile. Not set: each of them you set acts alone, and the game no longer gets it.",
+    ),
+    pad_button(
+        Key::SaveStateButton,
+        "save_state_button",
+        Some(PadButton::R1),
+        "Save state button",
+        "With the hold button held (or alone, with no hold button), saves a state into the slot chosen.",
+    ),
+    pad_button(
+        Key::LoadStateButton,
+        "load_state_button",
+        Some(PadButton::L1),
+        "Load state button",
+        "With the hold button held (or alone, with no hold button), loads the slot chosen.",
+    ),
+    pad_button(
+        Key::StateSlotPreviousButton,
+        "state_slot_previous_button",
+        Some(PadButton::Left),
+        "Previous state slot button",
+        "With the hold button held (or alone, with no hold button), chooses the slot before.",
+    ),
+    pad_button(
+        Key::StateSlotNextButton,
+        "state_slot_next_button",
+        Some(PadButton::Right),
+        "Next state slot button",
+        "With the hold button held (or alone, with no hold button), chooses the slot after.",
+    ),
+    // Not the game's: rewind (`crate::rewind`), states kept as play goes on.
+    Setting::new(
+        Key::Rewind,
+        "rewind",
+        Section::Controls,
+        Switch,
+        ON,
+        "Rewind",
+        "Keeps recent play so the rewind key or button can run the game back through it. Off, nothing is kept.",
+    )
+    .live(),
+    Setting::new(
+        Key::RewindSeconds,
+        "rewind_seconds",
+        Section::Controls,
+        Choice {
+            picks: &[pick(15, "15 s"), pick(30, "30 s"), pick(60, "1 min"), pick(120, "2 min"), pick(300, "5 min"), pick(600, "10 min")],
+            other: Other::Number(" s"),
+        },
+        I(60),
+        "Rewind reaches back",
+        "How much recent play the rewind keeps.",
+    )
+    .live(),
+    Setting::new(
+        Key::RewindBudget,
+        "rewind_memory",
+        Section::Controls,
+        Choice {
+            picks: &[
+                pick(64, "64 MB"),
+                pick(128, "128 MB"),
+                pick(256, "256 MB"),
+                pick(512, "512 MB"),
+                pick(1024, "1 GB"),
+                pick(2048, "2 GB"),
+            ],
+            other: Other::Number(" MB"),
+        },
+        I(256),
+        "Rewind memory",
+        "The most memory the rewind keeps play in; past it, the oldest goes first. A minute of play takes about 15 to 30 MB (the desktop under 1), a movie playing about 250. The game takes up to 50 MB more while the rewind is on.",
+    )
+    .live(),
+    Setting::new(
+        Key::RewindKey,
+        "rewind_key",
+        Section::Controls,
+        Kind::Key,
+        Value::Key(Some(Keycap::Char('r'))),
+        "Rewind key",
+        "Held, the game runs back through recent play; let go, it plays on from there.",
+    )
+    .live(),
+    pad_button(
+        Key::RewindButton,
+        "rewind_button",
+        Some(PadButton::L2),
+        "Rewind button",
+        "Held with the state hold button, or alone when that is not set: the game runs back while it is held.",
+    ),
     // strWinMode: the Movie Text option, the window over the movies.
     Setting::new(
         Key::MovieText,
@@ -670,6 +898,28 @@ pub const TABLE: [Setting; 55] = [
         "Instant, or the loading screens stay up as long as a PS2 disc at that speed took.",
     )
     .flags(&[Flag::Optional("--dvd", "SPEED", DVD), Flag::Optional("--cdrom", "SPEED", DVD)]),
+    // Not the game's: the bundled rules' switches (docs/port/rules.md):
+    // Dungeons remember (docs/port/no-cheese.md) and Old Worlds.
+    Setting::new(
+        Key::NoCheese,
+        "no_cheese_dungeons",
+        Section::Gameplay,
+        Switch,
+        OFF,
+        "Dungeons remember",
+        "A random dungeon left before its Gott statue is opened keeps its opened chests, broken objects and cleared portals for the next visit. Off plays as the PS2 game did.",
+    )
+    .live(),
+    Setting::new(
+        Key::OldWorlds,
+        "old_worlds_mail",
+        Section::Gameplay,
+        Switch,
+        ON,
+        "Helba's mail",
+        "A new game gets one more mail, from Helba, about this port (Old Worlds). Off, no mail of the port's arrives; one already in the box stays.",
+    )
+    .live(),
     key(Key::KeyUp, "key_up", "D-pad up", "Also moves the cursor in menus."),
     key(Key::KeyDown, "key_down", "D-pad down", "Also moves the cursor in menus."),
     key(Key::KeyLeft, "key_left", "D-pad left", "Also moves the cursor in menus."),

@@ -4,14 +4,19 @@
 # APPIMAGETOOL is appimagetool 1.9.1's x86_64 AppImage and RUNTIME the
 # type2 runtime 20251108 (both MIT, AppImage project); release.yml fetches
 # them and checks their sha256. The AppDir holds only the program, its
-# .desktop file and icon: glibc, the graphics and sound libraries and the
-# drivers come from the system (docs/port/launcher.md, "The AppImage").
+# .desktop file and icon: glibc, libxkbcommon, the graphics and sound
+# libraries and the drivers come from the system (docs/port/launcher.md,
+# "The AppImage").
 set -euo pipefail
 bin=$1 ver=$2 out=$3 tool=$4 runtime=$5
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"
 app=$(mktemp -d "$out/AppDir.XXXXXX")
 trap 'rm -rf "$app"' EXIT
+# mktemp makes the directory 0700; it becomes the squashfs root, owned by
+# root, and a user other than root could not enter it (AppRun: Permission
+# denied under firejail, the AppImage catalog's test).
+chmod 755 "$app"
 install -Dm755 "$bin" "$app/usr/bin/piney-apples"
 strip "$app/usr/bin/piney-apples"
 install -Dm644 "$here/piney-apples.desktop" "$app/piney-apples.desktop"

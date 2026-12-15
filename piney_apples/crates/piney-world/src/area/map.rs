@@ -14,7 +14,6 @@ use glam::Mat4;
 use piney_data::archive::Archive;
 use piney_data::save::SaveData;
 use piney_data::volume::Volume;
-use piney_desktop::SaveState;
 use piney_desktop::anm::Ctx;
 use piney_desktop::assets::SceneFile;
 use piney_desktop::kanji::Fonts;
@@ -25,12 +24,12 @@ use crate::camera::Camera;
 use crate::ee::{self, F, ONE, V4};
 use crate::map::{Entries, MapState};
 use crate::sprite::EffSprite;
-use crate::story_map::{Kept, StoryRequest};
-use crate::systems::{MapEvent, Report, Signal};
+use crate::story_map::StoryRequest;
+use crate::systems::{Carried, MapEvent, Report, Signal};
 
 /// `ChangeScene` or `ChangeArea` as an area's own way out asks it
 /// (`WORLD_MAN::Enter`, `GoField`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Exit {
     /// `ChangeScene(a, t, fd, d, f, b)`; -2 keeps a value.
     Scene { area: i32, town: i32, field: i32, dungeon: i32, floor: i32, block: i32 },
@@ -52,6 +51,8 @@ pub struct Disp<'a> {
     pub awake: bool,
     /// The game's `ccRand`, for a `Draw` that draws from it.
     pub cc: &'a mut dyn piney_battle::rand::Rng,
+    /// What outlives the scene that the `Draw` steps in place.
+    pub carried: Carried<'a>,
     /// The save (the area bans `MoveDoor`'s `SetDoor` reads).
     pub save: &'a SaveData,
     /// `ccCheckActiveObject()`, and its `(floor, block)` form.
@@ -75,19 +76,22 @@ pub struct EnterCx<'a> {
     pub scene: &'a Scene,
     pub clear: &'a dyn Fn(i32, i32) -> bool,
     pub save: &'a mut SaveData,
-    /// `WORLD_MAN.lastRoom` (+0x100).
-    pub last_room: &'a mut i32,
+    /// `WORLD_MAN` itself: `lastRoom` and `entryFlag`, which the stairs
+    /// write.
+    pub world_man: &'a mut WorldMan,
     pub cc: &'a mut dyn piney_battle::rand::Rng,
+    /// `fieldrand`, which a dungeon's `SetRoom` draws from.
+    pub field_rand: &'a mut piney_data::dungeon::Rng,
 }
 
 /// The minimap's frame (`WORLD::DrawMiniMap`, `DUNGEON::MakeMiniMap` and
 /// `DrawMap`, `ROOTTOWN0n::DrawMap`) after `ccThMenu` set its alpha.
 pub struct MapFrame<'a> {
     pub st: &'a mut MapState,
-    /// The executable's statics (`SaveState::scroll_statics`), where each
+    /// The executable's statics (`MainMemory::statics`), where each
     /// draw's arrow pulse lives from power-on: the draw steps its own.
-    pub statics: &'a mut crate::systems::Statics,
-    /// gcmn's sign tables (`SaveState::town_signs`), which a town's
+    pub statics: &'a mut piney_desktop::ExeStatics,
+    /// gcmn's sign tables (`GcmnData::town_signs`), which a town's
     /// `DrawMap` draws in place.
     pub signs: &'a mut piney_desktop::TownSigns,
     pub scene: &'a Scene,
@@ -144,9 +148,6 @@ pub trait AreaMap: Any {
         None
     }
 
-    /// What outlives the scene, into the state the next mode takes.
-    fn put(&self, out: &mut SaveState);
-
     /// `ccThFieldDisp`'s `Draw`.
     fn disp(&mut self, cx: &mut Disp);
 
@@ -175,7 +176,7 @@ pub trait AreaMap: Any {
 
     /// `WORLD_MAN::GoField` (main 0x0019e410): from a dungeon back to its
     /// field, or for field type 4 to the first dungeon; None elsewhere.
-    fn go_field(&mut self, _no_field: bool, _scene: &Scene, _last_room: i32) -> Option<Exit> {
+    fn go_field(&mut self, _scene: &Scene, _wm: &mut WorldMan) -> Option<Exit> {
         None
     }
 
@@ -213,19 +214,18 @@ pub trait AreaMap: Any {
 
     /// `restoreEntry` and `WORLD_MAN::EntryGimmick` as `ccThEntryCtrl`
     /// sets up: what the area puts on the entry control.
-    fn entries(&mut self, _scene: &Scene, _wm: &WorldMan) -> crate::combat::AreaEntries {
+    fn entries(&mut self, _scene: &Scene, _wm: &mut WorldMan) -> crate::combat::AreaEntries {
         crate::combat::AreaEntries::default()
     }
 
-    /// Whether `ccThEntryCtrlDelete` keeps `g_entryList` for the area's
-    /// next room (a dungeon), and the list kept.
+    /// Whether `ccThEntryCtrlDelete` keeps `g_entryList`'s objects for the
+    /// area's next room (a dungeon's).
     fn keeps_entries(&self) -> bool {
         false
     }
-    fn keep_entries(&mut self, _kept: piney_battle::entry::KeptEntries, _actors: Vec<Option<crate::combat::Actor>>) {}
 
     /// The battle's call on the map, and what the map tells the battle.
-    fn signal(&mut self, _s: Signal) {}
+    fn signal(&mut self, _s: Signal, _field_rand: &mut piney_data::dungeon::Rng) {}
     fn report(&self) -> Report {
         Report::default()
     }
@@ -235,11 +235,10 @@ pub trait AreaMap: Any {
         None
     }
 
-    /// What `WORLD_MAN` keeps of the area for the next scene, with the
-    /// area's other dungeons.
-    fn into_kept(self: Box<Self>, _dungeons: crate::dungeon::Dungeons) -> Option<Kept> {
-        None
-    }
+    /// The area as its scene ends, back into `WORLD_MAN`'s maps (the next
+    /// set-up's `Quit` then frees what it frees); a Root Town, which every
+    /// `Quit` frees, is dropped.
+    fn keep(self: Box<Self>, _maps: &mut crate::carry::KeptMaps) {}
 
     /// The minimap `WORLD::Init` or the `DUNGEON` constructor makes.
     fn setup_map(&mut self, _archive: &Arc<Archive>, _volume: Volume, _scene: &Scene) -> piney_data::Result<()> {
@@ -254,6 +253,52 @@ pub trait AreaMap: Any {
     /// `WORLD_MAN::SetEventData`: a story dungeon's rooms and positions.
     fn event_data(&self, _area: i32) -> Option<crate::dungeon::EventData> {
         None
+    }
+}
+
+/// The area `GO` made, one of the four classes: owned plain data, so the
+/// world (and a save state of it) clones and keeps it as it stands. It is
+/// used as the [`AreaMap`] it holds.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub enum Area {
+    Town(Box<crate::town::Town>),
+    Field(Box<crate::field::area::FieldArea>),
+    Dungeon(Box<crate::dungeon::DungeonArea>),
+    Story(Box<crate::story_map::StoryArea>),
+}
+
+impl Area {
+    /// `WORLD_MAN::Quit`'s keep: what the next scene may take up again.
+    pub fn keep(self, maps: &mut crate::carry::KeptMaps) {
+        match self {
+            Area::Town(a) => a.keep(maps),
+            Area::Field(a) => a.keep(maps),
+            Area::Dungeon(a) => a.keep(maps),
+            Area::Story(a) => a.keep(maps),
+        }
+    }
+}
+
+impl std::ops::Deref for Area {
+    type Target = dyn AreaMap;
+    fn deref(&self) -> &(dyn AreaMap + 'static) {
+        match self {
+            Area::Town(a) => &**a,
+            Area::Field(a) => &**a,
+            Area::Dungeon(a) => &**a,
+            Area::Story(a) => &**a,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Area {
+    fn deref_mut(&mut self) -> &mut (dyn AreaMap + 'static) {
+        match self {
+            Area::Town(a) => &mut **a,
+            Area::Field(a) => &mut **a,
+            Area::Dungeon(a) => &mut **a,
+            Area::Story(a) => &mut **a,
+        }
     }
 }
 

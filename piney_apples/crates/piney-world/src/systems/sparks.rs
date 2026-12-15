@@ -4,8 +4,6 @@
 //! (`SNOW::Move`, `SNOW::Draw`) on the effects' layer, its palette changed
 //! by `DUNGEON::ChangeClut` in types 0 and 1.
 
-use std::rc::Rc;
-
 use piney_data::Result;
 use piney_data::dungeon::Rng;
 
@@ -47,7 +45,7 @@ fn fr(rng: &mut Rng, n: u32) -> F {
 }
 
 /// One spark.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Spark {
     /// +0 frames to its restart, +8 frames to its next turn.
     pub life: i32,
@@ -124,9 +122,9 @@ impl Spark {
 /// The room's sparks (`fire[0..60]`), and the palette change each asks of
 /// its `ccEff` (`SetWater`'s `ChangeClut(eff, "c1")` for clutType 3, `"c2"`
 /// for 4; `ccEff::ChangeClut` changes it only while the palette is the old).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Sparks {
-    rooms: Rc<Rooms>,
+    rooms: piney_data::keyed::Keyed<Rooms>,
     pub sparks: Vec<Spark>,
     pub clut: Option<Clut>,
 }
@@ -148,7 +146,7 @@ impl MapSystem for Sparks {
     fn step(&mut self, hook: Hook, cx: &mut StepCx, _: &mut Others) {
         match hook {
             Hook::Draw => {
-                let Some(rng) = cx.core.field_rand.as_mut() else { return };
+                let rng = &mut *cx.carried.field_rand;
                 for s in &mut self.sparks {
                     s.step(rng);
                     s.fade();

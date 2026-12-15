@@ -3,20 +3,20 @@
 //! and the executable (the bitmap fonts).
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::Vec3;
 use piney_data::anim::Animation;
-use piney_data::archive::Archive;
+use piney_data::archive::{Archive, FileKey, Origin};
 use piney_data::ccs::Ccs;
 use piney_data::exe::Overlay;
 use piney_data::iso::Iso;
+use piney_data::keyed::{Disc, Keyed, KeyedSync, Source};
 use piney_data::model::VertexBox;
 use piney_data::scene::Scene;
+use piney_data::shadow::{ShadowKey, ShadowMesh};
 use piney_data::volume::Volume;
 use piney_data::{Error, Result};
-use piney_draw::Rgba;
 
 use crate::kanji::Fonts;
 
@@ -79,10 +79,13 @@ impl ModelInfo {
     }
 }
 
-/// One CCSF file with what the desktop draws from it.
+/// One CCSF file with what the desktop draws from it: disc data, held as
+/// a [`Keyed`] by its archive and stem ("" for [`SceneFile::empty`]).
 pub struct SceneFile {
-    /// The `DATA.BIN` member stem, as [`piney_draw::TexRef::Ccs`] names it.
+    /// The archive member's stem, as [`piney_draw::TexRef::Ccs`] names it.
     pub stem: String,
+    /// The archive it is of.
+    origin: Origin,
     pub ccs: Ccs,
     pub scene: Scene,
     pub anims: Vec<Animation>,
@@ -92,7 +95,18 @@ pub struct SceneFile {
     /// MDL_ object -> the model.
     pub models: HashMap<u32, ModelInfo>,
     /// Shadow MDL_ object -> its vertex scale and mesh (None: refused).
-    pub shadows: HashMap<u32, (f32, Option<Arc<piney_data::shadow::ShadowMesh>>)>,
+    pub shadows: HashMap<u32, (f32, Option<KeyedSync<ShadowMesh>>)>,
+}
+
+impl Disc for SceneFile {
+    type Key = FileKey;
+
+    fn build(key: &FileKey, from: &Source<'_>) -> Result<Self> {
+        match key.stem.as_str() {
+            "" => Ok(SceneFile::empty_file()),
+            stem => from.with_archive(&key.from, |a| SceneFile::parse(a, stem)),
+        }
+    }
 }
 
 /// How many files [`SceneFile::read_kept`] holds itself, the most recently
@@ -103,18 +117,25 @@ pub const KEPT_FILES: usize = 96;
 /// [`SceneFile::read_kept`]'s files, by archive (its address) and stem.
 #[derive(Default)]
 struct Kept {
-    held: HashMap<(usize, String), std::rc::Weak<SceneFile>>,
+    /// Every file given out, while it is held elsewhere or recent.
+    held: HashMap<(usize, String), Keyed<SceneFile>>,
     /// The last [`KEPT_FILES`] asked for, the latest last.
-    recent: std::collections::VecDeque<((usize, String), Rc<SceneFile>)>,
+    recent: std::collections::VecDeque<(usize, String)>,
 }
 
 impl Kept {
-    fn touch(&mut self, key: &(usize, String), f: &Rc<SceneFile>) {
-        self.recent.retain(|e| &e.0 != key);
-        self.recent.push_back((key.clone(), f.clone()));
+    fn touch(&mut self, key: &(usize, String)) {
+        self.recent.retain(|e| e != key);
+        self.recent.push_back(key.clone());
         if self.recent.len() > KEPT_FILES {
             self.recent.pop_front();
         }
+    }
+
+    /// Files neither recent nor held by anything but `held` let go of.
+    fn prune(&mut self) {
+        let recent = &self.recent;
+        self.held.retain(|key, f| f.holders() > 1 || recent.contains(key));
     }
 }
 
@@ -123,8 +144,10 @@ thread_local! {
 }
 
 impl SceneFile {
-    pub fn read(archive: &Archive, stem: &str) -> Result<Self> {
-        Self::of(stem, Ccs::parse_shared(archive.inflate_shared(stem)?)?)
+    /// The member `stem` of `archive`, read and held by its archive and
+    /// stem.
+    pub fn read(archive: &Archive, stem: &str) -> Result<Keyed<SceneFile>> {
+        Keyed::made_by(FileKey::of(archive, stem), |k: &FileKey| SceneFile::parse(archive, &k.stem))
     }
 
     /// [`SceneFile::read`], shared: a file read this way on this thread
@@ -134,23 +157,23 @@ impl SceneFile {
     /// animations' keyed turns made in the EE's arithmetic, 13 ms on a PC,
     /// 2 s on the Vita): 4-7 s a door on the Vita. The file is the disc's
     /// bytes parsed, never changed by its users, so it is the same file.
-    pub fn read_kept(archive: &Archive, stem: &str) -> Result<Rc<Self>> {
+    pub fn read_kept(archive: &Archive, stem: &str) -> Result<Keyed<SceneFile>> {
         let key = (archive as *const Archive as usize, stem.to_string());
         let held = KEPT.with(|k| {
             let mut k = k.borrow_mut();
-            let f = k.held.get(&key).and_then(std::rc::Weak::upgrade)?;
-            k.touch(&key, &f);
+            let f = k.held.get(&key).cloned()?;
+            k.touch(&key);
             Some(f)
         });
         if let Some(f) = held {
             return Ok(f);
         }
-        let f = Rc::new(SceneFile::read(archive, stem)?);
+        let f = SceneFile::read(archive, stem)?;
         KEPT.with(|k| {
             let mut k = k.borrow_mut();
-            k.held.retain(|_, w| w.strong_count() > 0);
-            k.held.insert(key.clone(), Rc::downgrade(&f));
-            k.touch(&key, &f);
+            k.held.insert(key.clone(), f.clone());
+            k.touch(&key);
+            k.prune();
         });
         Ok(f)
     }
@@ -160,17 +183,33 @@ impl SceneFile {
     /// Vita after every cutscene): before a stream loads, whose scene is the
     /// heap's largest.
     pub fn forget_kept() {
-        KEPT.with(|k| k.borrow_mut().recent.retain(|e| e.0.1.ends_with("body")));
+        KEPT.with(|k| {
+            let mut k = k.borrow_mut();
+            k.recent.retain(|e| e.1.ends_with("body"));
+            k.prune();
+        });
     }
 
     /// [`SceneFile::read`] without the file's frame records
     /// ([`Archive::inflate_head_shared`]): a stream's scene as the game's
-    /// stream and the drawing side share it.
-    pub fn read_head(archive: &Archive, stem: &str) -> Result<Self> {
-        Self::of(stem, Ccs::parse_shared(archive.inflate_head_shared(stem)?)?)
+    /// stream and the drawing side share it. Keyed as the whole file (a
+    /// save state's load reads it whole).
+    pub fn read_head(archive: &Archive, stem: &str) -> Result<Keyed<SceneFile>> {
+        Keyed::made_by(FileKey::of(archive, stem), |k: &FileKey| {
+            Self::of(archive, &k.stem, Ccs::parse_shared(archive.inflate_head_shared(&k.stem)?)?)
+        })
     }
 
-    fn of(stem: &str, ccs: Ccs) -> Result<Self> {
+    /// What it is held by: its archive and stem.
+    pub fn file_key(&self) -> FileKey {
+        FileKey { from: self.origin.clone(), stem: self.stem.clone() }
+    }
+
+    fn parse(archive: &Archive, stem: &str) -> Result<Self> {
+        Self::of(archive, stem, Ccs::parse_shared(archive.inflate_shared(stem)?)?)
+    }
+
+    fn of(archive: &Archive, stem: &str, ccs: Ccs) -> Result<Self> {
         let _p = piney_data::prof::scope(piney_data::prof::SCENE_FILE);
         let scene = Scene::read(&ccs)?;
         let anims = Animation::all(&ccs, &scene)?;
@@ -190,7 +229,9 @@ impl SceneFile {
         let mut shadows = HashMap::new();
         for m in piney_data::model::models(&ccs)? {
             if m.mtype & 8 != 0 {
-                let mesh = m.mmats.first().and_then(piney_data::shadow::ShadowMesh::build).map(Arc::new);
+                let key = ShadowKey { file: FileKey::of(archive, stem), object: m.object };
+                let mesh = m.mmats.first().and_then(ShadowMesh::build);
+                let mesh = mesh.and_then(|mesh| KeyedSync::made_by(key, |_| Ok(mesh)).ok());
                 shadows.insert(m.object, (m.scale, mesh));
             }
             let vertex_box = m.vertex_box();
@@ -212,12 +253,17 @@ impl SceneFile {
                 .collect();
             models.insert(m.object, ModelInfo { mtype: m.mtype, blend_type: (m.flag & 3) as u8, mmats, vertex_box });
         }
-        Ok(SceneFile { stem: stem.to_string(), ccs, scene, anims, anim_by_name, obj_model, models, shadows })
+        let origin = archive.origin().clone();
+        Ok(SceneFile { stem: stem.to_string(), origin, ccs, scene, anims, anim_by_name, obj_model, models, shadows })
     }
 
     /// A file with nothing in it: the stream of a map that loads none
     /// (Quarantine's ending), where no name is found.
-    pub fn empty() -> SceneFile {
+    pub fn empty() -> Keyed<SceneFile> {
+        Keyed::made_by(FileKey::default(), |_| Ok(SceneFile::empty_file())).expect("an empty file is always made")
+    }
+
+    fn empty_file() -> SceneFile {
         let ccs = Ccs {
             data: Default::default(),
             name: String::new(),
@@ -229,7 +275,18 @@ impl SceneFile {
         };
         let (anims, anim_by_name) = (Vec::new(), HashMap::new());
         let (obj_model, models, shadows) = (HashMap::new(), HashMap::new(), HashMap::new());
-        SceneFile { stem: String::new(), ccs, scene: Scene::default(), anims, anim_by_name, obj_model, models, shadows }
+        let origin = Origin::Data;
+        SceneFile {
+            stem: String::new(),
+            origin,
+            ccs,
+            scene: Scene::default(),
+            anims,
+            anim_by_name,
+            obj_model,
+            models,
+            shadows,
+        }
     }
 
     /// `ccStream::GetChunkAdrsF(name)` for an Anime chunk.
@@ -246,25 +303,25 @@ impl SceneFile {
 }
 
 /// Everything the desktop reads from the disc.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Assets {
     /// The disc's volume, whose tables the desktop reads.
     pub volume: Volume,
+    #[serde(with = "piney_data::keyed::archive")]
     pub archive: Arc<Archive>,
-    pub desk: Rc<SceneFile>,
+    pub desk: Keyed<SceneFile>,
     pub fonts: Fonts,
-    files: HashMap<String, Rc<SceneFile>>,
+    files: HashMap<String, Keyed<SceneFile>>,
 }
 
 /// The volume's two bitmap fonts, with `xasc00`'s palette.
 pub fn read_fonts(volume: Volume, archive: &Archive) -> Result<Fonts> {
     let font = Ccs::parse(archive.inflate_named(FONT_FILE)?)?;
     let (_, cluts) = piney_data::texture::read(&font)?;
-    let clut = font
-        .find_object("CLT_xasc00")
-        .and_then(|o| cluts.get(&o))
-        .ok_or_else(|| Error::NotFound("CLT_xasc00".into()))?;
-    let palette = clut.colours.iter().map(|c| Rgba(*c)).collect();
-    Ok(Fonts::of(volume, palette))
+    let clut = font.find_object("CLT_xasc00").filter(|o| cluts.contains_key(o));
+    let clut = clut.ok_or_else(|| Error::NotFound("CLT_xasc00".into()))?;
+    let palette = piney_draw::Colours::keyed(FileKey::of(archive, FONT_FILE), clut, &cluts);
+    Ok(Fonts::with_palette(volume, palette))
 }
 
 impl Assets {
@@ -273,7 +330,7 @@ impl Assets {
         if prg.name != "desktop.prg" {
             return Err(Error::Format(format!("{PRG_PATH} is {}", prg.name)));
         }
-        let desk = Rc::new(SceneFile::read(&archive, DESK_FILE)?);
+        let desk = SceneFile::read(&archive, DESK_FILE)?;
         let volume = iso.volume()?;
         let fonts = read_fonts(volume, &archive)?;
         let mut files = HashMap::new();
@@ -282,12 +339,12 @@ impl Assets {
     }
 
     /// A scene file by stem, read on first use (`ccStream::GetCCSAdrs`).
-    pub fn file(&mut self, stem: &str) -> Result<Rc<SceneFile>> {
+    pub fn file(&mut self, stem: &str) -> Result<Keyed<SceneFile>> {
         let key = stem.to_ascii_lowercase();
         if let Some(f) = self.files.get(&key) {
             return Ok(f.clone());
         }
-        let f = Rc::new(SceneFile::read(&self.archive, &key)?);
+        let f = SceneFile::read(&self.archive, &key)?;
         self.files.insert(key, f.clone());
         Ok(f)
     }

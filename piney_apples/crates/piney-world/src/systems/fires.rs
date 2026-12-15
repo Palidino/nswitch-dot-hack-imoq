@@ -16,7 +16,7 @@ use crate::field::ambient::Env;
 const FIRES: [&str; 2] = ["OBJ_roc1fire", "OBJ_roc3fire"];
 
 /// The fires' places.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Fires {
     pub places: Vec<V4>,
 }
@@ -38,7 +38,7 @@ impl MapSystem for Fires {
         }
         let mut out = Vec::new();
         {
-            let env = Env::of(cx);
+            let env = Env::of(cx.core, cx.view);
             for fire in &mut self.places {
                 *fire = env.p2w(env.w2p(*fire));
                 let d = piney_battle::enemy_ai::get_dist_on(env.volume, env.eye, *fire);
