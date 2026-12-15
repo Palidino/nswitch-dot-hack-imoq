@@ -271,6 +271,11 @@ pub(crate) static RELEASE: std::sync::atomic::AtomicU8 = std::sync::atomic::Atom
 
 pub(crate) const QUIT: Buttons = Buttons(Buttons::L1.0 | Buttons::R1.0 | Buttons::SELECT.0 | Buttons::START.0);
 
+/// With the `SHOT` flag file: L + R + TRIANGLE (L + R + X on the Switch)
+/// writes the screen (`shot-NNNNNN.rgba`, the frame's number); the game
+/// doesn't see them.
+const SHOT_KEYS: Buttons = Buttons(Buttons::L1.0 | Buttons::R1.0 | Buttons::TRIANGLE.0);
+
 /// Turns off the step's work for what gl_draw does not draw
 /// ([`piney_desktop::SHADOWS_DRAWN`], [`piney_desktop::FRAME_TEXTURES_DRAWN`]),
 /// and the exact arithmetic of matrices only drawn
@@ -453,11 +458,20 @@ fn main() {
     let mut title = String::new();
     // When the stats window started, for its frames over the clock's time.
     let mut window = std::time::Instant::now();
+    let shots = Path::new(SHOT).exists();
+    let (mut shot_held, mut shot_wanted) = (false, false);
     loop {
         watch::stage(watch::Who::Draw, 1);
-        let raw = present::poll();
+        let mut raw = present::poll();
         if raw.buttons.bits() & QUIT.bits() == QUIT.bits() {
             present::quit();
+        }
+        if shots && raw.buttons.bits() & SHOT_KEYS.bits() == SHOT_KEYS.bits() {
+            shot_wanted |= !shot_held;
+            shot_held = true;
+            raw.buttons = Buttons(raw.buttons.bits() & !SHOT_KEYS.bits());
+        } else {
+            shot_held = false;
         }
         let raw = if walk {
             // step_profile's walk: straight forward.
@@ -480,7 +494,7 @@ fn main() {
                 got => break got.ok(),
             }
         };
-        let Some(game::Stepped { frame, step, in_scene, frame_rate, overlay, title: t }) = next else {
+        let Some(game::Stepped { frame, step, in_scene, menus, frame_rate, overlay, title: t }) = next else {
             eprintln!("switch-step: the game's thread stopped");
             present::failed();
         };
@@ -535,9 +549,11 @@ fn main() {
                 gpu.skip = (frame_no % 7) as u8;
             }
             watch::stage(watch::Who::Draw, 6);
-            gpu.draw(&batch, if wide && in_scene { present::wide_view() } else { view });
-            if (frame_no + 1) % 300 == 0 && frame_no < 600 && Path::new(SHOT).exists() {
+            gpu.clip_frame = menus && !in_scene;
+            gpu.draw(&batch, if wide && (in_scene || menus) { present::wide_view() } else { view });
+            if shots && (shot_wanted || (frame_no + 1) % 300 == 0 && frame_no < 600) {
                 shot(&gpu, frame_no + 1);
+                shot_wanted = false;
             }
             if t2.elapsed().as_secs_f64() > 0.010 && frame_no > SETTLE_FRAMES && slow_gl < 12 {
                 slow_gl += 1;

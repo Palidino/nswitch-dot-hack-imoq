@@ -4,6 +4,10 @@
 //! Vita builds - into Mesa's software OSMesa at the Vita's 960 x 544. Every
 //! `EVERY` frames the GL picture and the CPU GS's picture of the same frame
 //! are written side by side, for comparison.
+//! `WIDE=1`: drawn as vita-step draws the title, wide, models on the GPU
+//! (so `piney_desktop::wide_fit` applies). `EACH_MODEL=N,M`: on those
+//! frames each model object alone, `N_model_ID.png` (to tell a scene's
+//! background from its foreground).
 //!
 //! PINEY_HOME=DIR cargo run -p vita-step --features osmesa --example gl_probe --release -- \
 //!     DISC.iso OUT_DIR [FRAMES] [EVERY]
@@ -51,7 +55,9 @@ fn main() {
         assert!(OSMesaMakeCurrent(ctx, screen.as_mut_ptr().cast(), 0x1401, W as i32, H as i32) != 0);
     }
     let width = (H as f32 * 4.0 / 3.0).round() as i32;
-    let view = gl_draw::Viewport { x: (W as i32 - width) / 2, y: 0, w: width, h: H as i32, wide: None };
+    let wide = std::env::var_os("WIDE").is_some();
+    let view =
+        gl_draw::Viewport { x: (W as i32 - width) / 2, y: 0, w: width, h: H as i32, wide: wide.then_some((W as i32, H as i32)) };
 
     let mut iso = Iso::open(&disc).unwrap_or_else(|e| panic!("{}: {e}", disc.display()));
     let (at, len) = iso.span("DATA/DATA.BIN").expect("DATA.BIN");
@@ -71,7 +77,11 @@ fn main() {
         let on_title = status.contains(" - Title - ");
         let at_new_game = status.contains("cursor 0");
         let mut raw = Raw::default();
+        // SKIP=1: a stream (the boot movie after New Game) skipped with
+        // START; SPARSE=1: only the frames written drawn.
+        let skip = std::env::var_os("SKIP").is_some() && status.starts_with("desktop") && status.contains(" stream ");
         raw.buttons = match (on_title, at_new_game, n % 20, (n / 20) % 2) {
+            (_, _, 0..2, _) if skip => Buttons::START,
             (_, _, 2.., _) => Buttons::NONE,
             (true, false, _, 0) => Buttons::CIRCLE,
             (true, false, _, _) => Buttons::UP,
@@ -107,11 +117,48 @@ fn main() {
             }
         }
         assets.set_overlay(session.archive());
+        if std::env::var("EACH_MODEL").ok().is_some_and(|v| v.split(',').any(|x| x.parse::<u32>().ok() == Some(n))) {
+            let mut ids: Vec<u32> = frame
+                .cmds
+                .iter()
+                .filter_map(|c| match c {
+                    piney_draw::Cmd::Model(m) => Some(m.model),
+                    _ => None,
+                })
+                .collect();
+            ids.sort();
+            ids.dedup();
+            for id in ids {
+                let mut f = frame.clone();
+                f.cmds.retain(|c| matches!(c, piney_draw::Cmd::Model(m) if m.model == id));
+                let b = soft::batch::batch(&f, &mut assets);
+                gl.draw(&b, view);
+                // SAFETY: the context is current.
+                unsafe { glFinish() };
+                let mut img = vec![0u8; W * H * 4];
+                for y in 0..H {
+                    // OSMesa's rows run bottom up.
+                    img[y * W * 4..(y + 1) * W * 4].copy_from_slice(&screen[(H - 1 - y) * W * 4..(H - y) * W * 4]);
+                }
+                for px in img.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+                std::fs::write(out.join(format!("{n}_model_{id}.png")), soft::png(W as u32, H as u32, &img)).expect("png");
+            }
+        }
         if std::env::var("DIFF_FRAME").ok().and_then(|v| v.parse::<u32>().ok()) == Some(n) {
             diff_prefixes(&frame, &mut assets, &screen, &mut gl, &out);
         }
+        if std::env::var_os("SPARSE").is_some() && n % every != 0 {
+            continue;
+        }
         let t0 = Instant::now();
-        let b = soft::batch::batch(&frame, &mut assets);
+        let b = if wide {
+            let gpu = gl.models_ready();
+            soft::batch::batch_with(&frame, &mut assets, gpu)
+        } else {
+            soft::batch::batch(&frame, &mut assets)
+        };
         let t1 = Instant::now();
         gl.draw(&b, view);
         // SAFETY: the context is current.

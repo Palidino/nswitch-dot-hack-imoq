@@ -6,7 +6,15 @@
 //! same frame (`piney_gs::Gs`, the reference): `NNNNNN_gl.png`,
 //! `NNNNNN_ref.png`. Kite walks forward from `WALK` on, so the town's
 //! people come into view. `OPENING=1` starts in the opening cutscene,
-//! `FIELD=N` in story area N's field (`Session::new_game_in_field`).
+//! `FIELD=N` in story area N's field (`Session::new_game_in_field`);
+//! `PADS=file` replays pad reports a frame a line (`buttons analog lx ly
+//! rx ry`, as piney-game's `record_story_4_stream_3` writes them).
+//! `TAP=K` presses cross every K frames (through a cutscene's lines);
+//! `SPARSE=1` draws only the frames written (and the one before each);
+//! `STORY=N` starts at story event N (`Session::at_story_event`); `QUICK=1`
+//! writes only `NNNNNN_gpu.png`; `STREAMS=1` starts at event 4's streams
+//! (`Session::event_4_streams`). `NOSPLIT=1` draws without
+//! `soft::batch::Split`.
 //!
 //! LIBRARY_PATH=/opt/homebrew/lib PINEY_HOME=DIR cargo run -p vita-step \
 //!     --features osmesa --example field_probe --release -- DISC.iso OUT_DIR [FRAMES] [EVERY] [WALK]
@@ -66,6 +74,11 @@ fn main() {
     let every: u32 = args.next().map_or(100, |n| n.parse().expect(usage));
     let walk: u32 = args.next().map_or(200, |n| n.parse().expect(usage));
     std::fs::create_dir_all(&out).expect("output directory");
+    // NOSPLIT=1: model draws whose alpha test can fail drawn whole, as
+    // before `soft::batch::Split`.
+    if std::env::var_os("NOSPLIT").is_some() {
+        piney_desktop::soft::batch::OPAQUE_SPLIT.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
     piney_build::image_data(&disc).unwrap_or_else(|e| panic!("port data: {e}"));
 
     let mut screen = vec![0u8; W * H * 4];
@@ -85,7 +98,12 @@ fn main() {
     }
 
     // The shadow volumes for the GPU as well as the reference's.
-    piney_desktop::GPU_SHADOWS.store(true, std::sync::atomic::Ordering::Relaxed);
+    // SHADOWSKIP=N: parts of the shadow pass left out (gl_draw::shadow_skip).
+    if let Some(n) = std::env::var("SHADOWSKIP").ok().and_then(|n| n.parse().ok()) {
+        gl_draw::shadow_skip(n);
+    }
+    // NOSHADOWS=1: none drawn.
+    piney_desktop::GPU_SHADOWS.store(std::env::var_os("NOSHADOWS").is_none(), std::sync::atomic::Ordering::Relaxed);
     let mut iso = Iso::open(&disc).unwrap_or_else(|e| panic!("{}: {e}", disc.display()));
     let (at, len) = iso.span("DATA/DATA.BIN").expect("DATA.BIN");
     let archive = Arc::new(Archive::open_image(&disc, at, len).expect("archive"));
@@ -94,8 +112,11 @@ fn main() {
         piney_desktop::soft::batch::DRAW_FRAME_READS.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     let field: Option<i32> = std::env::var("FIELD").ok().map(|n| n.parse().expect("FIELD=N"));
+    let story: Option<i32> = std::env::var("STORY").ok().map(|n| n.parse().expect("STORY=N"));
     let mut session = match field {
         Some(n) => Session::new_game_in_field(disc.clone(), archive.clone(), None, n),
+        None if std::env::var_os("STREAMS").is_some() => Session::event_4_streams(disc.clone(), archive.clone(), None),
+        None if story.is_some() => Session::at_story_event(disc.clone(), archive.clone(), None, story.unwrap_or(0)),
         None if std::env::var_os("OPENING").is_some() => Session::new_game_opening(disc.clone(), archive.clone(), None),
         None => Session::new_game_in_town(disc.clone(), archive.clone(), None),
     }
@@ -104,12 +125,42 @@ fn main() {
     let mut gl = gl_draw::Renderer::default();
     let mut gs = piney_gs::Gs::headless(piney_gs::Assets::new(archive)).unwrap_or_else(|e| panic!("wgpu: {e}"));
     let mut pad = Pad::default();
+    // PADS=file: each frame's pad report from a file (one a line, `buttons
+    // analog lx ly rx ry`; piney-game's `record_story_4_stream_3` writes one).
+    let pads: Vec<Raw> = std::env::var("PADS")
+        .ok()
+        .map(|p| {
+            std::fs::read_to_string(p)
+                .unwrap()
+                .lines()
+                .map(|l| {
+                    let v: Vec<u32> = l.split(' ').map(|x| x.parse().unwrap()).collect();
+                    Raw {
+                        buttons: piney_input::Buttons(v[0]),
+                        analog: v[1] != 0,
+                        lx: v[2] as u8,
+                        ly: v[3] as u8,
+                        rx: v[4] as u8,
+                        ry: v[5] as u8,
+                        ..Raw::default()
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let (mut skipped, mut tris) = (0usize, 0usize);
     let (mut step_t, mut batch_t) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
     for n in 0..frames {
         // The left stick pushed up (forward) from `walk` on.
         let ly = if n >= walk { 0 } else { 128 };
-        pad.read(&Raw { analog: true, lx: 128, ly, rx: 128, ry: 128, ..Raw::default() });
+        // TAP=K: cross pressed for a frame every K frames (a cutscene's
+        // lines go on).
+        let tap = std::env::var("TAP").ok().and_then(|k| k.parse::<u32>().ok()).is_some_and(|k| n % k == k - 1);
+        let buttons = if tap { piney_input::Buttons::CROSS } else { piney_input::Buttons::NONE };
+        match pads.get(n as usize) {
+            Some(r) => pad.read(r),
+            None => pad.read(&Raw { analog: true, lx: 128, ly, rx: 128, ry: 128, buttons, ..Raw::default() }),
+        }
         let t0 = std::time::Instant::now();
         let frame = session.step(&pad);
         step_t += t0.elapsed();
@@ -119,6 +170,17 @@ fn main() {
         // targets and EE edits (what keeps a model off the GPU path).
         if std::env::var("WHY").ok().and_then(|c| c.parse::<u32>().ok()).is_some_and(|w| n == w || n == w + 1) {
             for c in &frame.cmds {
+                if let piney_draw::Cmd::Prim(p) = c {
+                    let tex = p.state.texture.as_ref().map(|t| match &t.tex {
+                        piney_draw::TexRef::Ccs { file, .. } => format!("ccs {file}"),
+                        piney_draw::TexRef::Upload(_) => "upload".to_string(),
+                        other => format!("{other:?}"),
+                    });
+                    println!("WHY{n} prim {:?} blend {:?} tex {:?}", p.kind, p.state.blend, tex);
+                }
+                if let piney_draw::Cmd::Shadow(p) = c {
+                    println!("WHY{n} shadow pass: {} volumes", p.groups.iter().map(|g| g.volumes.len()).sum::<usize>());
+                }
                 if let piney_draw::Cmd::Model(m) = c {
                     let edits = m.edits.as_ref().map(|e| {
                         use std::hash::{Hash, Hasher};
@@ -143,11 +205,17 @@ fn main() {
             gl.models_ready();
             check::gpu_check(&frame, &mut assets, &mut gl, view);
         }
+        // SPARSE=1: only the frames written and the one before each drawn
+        // (OSMesa takes seconds a frame).
+        if std::env::var_os("SPARSE").is_some() && n % every != 0 && (n + 1) % every != 0 {
+            continue;
+        }
         // The models left to the GPU (`batch_with`), as the Vita draws them.
         let t1 = std::time::Instant::now();
         let gpu = gl.models_ready();
         let b = soft::batch::batch_with(&frame, &mut assets, gpu);
         batch_t += t1.elapsed();
+        gl.clip_frame = session.in_menus() && !session.in_scene();
         skipped += b.skipped;
         tris += b.verts.len() / 3;
         gl.draw(&b, view);
@@ -156,6 +224,11 @@ fn main() {
         if n % every == 0 {
             let gpu_img = flipped(&screen);
             std::fs::write(out.join(format!("{n:06}_gpu.png")), soft::png(W as u32, H as u32, &gpu_img)).expect("png");
+            // QUICK=1: only the GPU path's picture.
+            if std::env::var_os("QUICK").is_some() {
+                println!("{n:5} | {}", session.title());
+                continue;
+            }
             let meshes = b.meshes.len();
             drop(b);
             // The same frame with every model on the CPU, for comparison.

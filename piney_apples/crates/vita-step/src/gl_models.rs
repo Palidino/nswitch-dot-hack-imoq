@@ -80,6 +80,8 @@ uniform vec4 u_cols[3];
 uniform vec3 u_ambient;
 uniform vec4 u_uv;
 uniform vec4 u_screen;
+// The clip x scale of a wide window (1 when not wide); negative, the same
+// but vertices on the frame's left or right edge go to the window's.
 uniform float u_wide;
 uniform vec4 u_fog;
 uniform vec4 u_frame;
@@ -94,8 +96,10 @@ void finish(vec4 q, vec3 n) {
     float x = (q.x + 0.5 * w) / u_screen.x - w;
     float y = w - (q.y + 0.5 * w) / u_screen.y;
     float gz = clamp(q.z / w, 0.0, 4294967296.0);
-    float d = min(log2(gz + 1.0) / 32.0, 1.0);
-    gl_Position = vec4(x * u_wide, y, (2.0 * d - 1.0) * w, w);
+    // soft_batch::depth: linear in two pieces.
+    float d = min(gz < 262144.0 ? gz / 16777216.0 : 0.015625 + (gz - 262144.0) * 2.2920665451074952e-10, 1.0);
+    float edge = step(0.99 * w, abs(x)) * step(u_wide, 0.0);
+    gl_Position = vec4(mix(x * abs(u_wide), x, edge), y, (2.0 * d - 1.0) * w, w);
     vec4 c;
     if (u_light.x > 0.5) {
         vec3 col = u_ambient;
@@ -168,8 +172,8 @@ attribute vec4 a_p1;
 attribute vec4 a_n1;
 // Each node's columns, 4 to a node; each bone's, 3 (xyz) to a bone.
 // Plain vec4 arrays: no matrix-array layout for the translator to decide.
-uniform vec4 u_nodes[192];
-uniform vec4 u_bones[144];
+uniform vec4 u_nodes[256];
+uniform vec4 u_bones[192];
 vec4 node(int s, vec3 p) {
     int k = s * 4;
     return u_nodes[k] * p.x + u_nodes[k + 1] * p.y + u_nodes[k + 2] * p.z + u_nodes[k + 3];
@@ -538,7 +542,9 @@ impl Models {
     ///
     /// # Safety
     /// A current GL context.
-    pub unsafe fn draw(&mut self, m: &MeshDraw, textured: bool, alpha_test: Option<(Compare, u8)>) {
+    /// `range`: `count` indices from `first` of the mesh's
+    /// [`MeshDraw::split`] order, or with a count of 0 the whole mesh.
+    pub unsafe fn draw(&mut self, m: &MeshDraw, textured: bool, alpha_test: Option<(Compare, u8)>, range: (usize, usize)) {
         if !self.ready() {
             return;
         }
@@ -564,12 +570,28 @@ impl Models {
             if diffs[1] == 0 {
                 diffs[1] = diffs[0];
             }
+            // A split mesh's draws all use its split order's indices.
+            let split_ibo = match &m.split {
+                Some(sp) => {
+                    if !self.meshes.contains_key(&sp.key) {
+                        self.build_split(m, sp.key);
+                    }
+                    self.meshes.get_mut(&sp.key).map(|s| {
+                        s.frame = frame;
+                        s.ibo
+                    })
+                }
+                None => None,
+            };
             let Some(mesh) = self.meshes.get_mut(&m.key) else { return };
             mesh.frame = frame;
             if mesh.count == 0 || (m.is_morph() && diffs[0] == 0) {
                 return;
             }
-            let (vbo, ibo, count) = (mesh.vbo, mesh.ibo, mesh.count);
+            let (vbo, ibo, count) = (mesh.vbo, split_ibo.unwrap_or(mesh.ibo), mesh.count);
+            if m.split.is_some() && split_ibo.is_none() {
+                return;
+            }
             let Some(Some((rigid, skins))) = &mut self.program else { return };
             let skinned = m.is_skin();
             let variant = self.skin_variant.min(skins.len() - 1);
@@ -591,13 +613,14 @@ impl Models {
                     glUniform4fv(p.nodes, m.nodes.len() as i32 * 4, m.nodes.as_ptr().cast());
                     if !m.bones.is_empty() {
                         // A bone's 3 columns, each padded to a vec4.
-                        let mut cols = [[0.0f32; 4]; 144];
-                        for (i, b) in m.bones.iter().enumerate().take(48) {
+                        const _: () = assert!(piney_desktop::soft::batch::SKIN_NODES * 3 == 192 && piney_desktop::soft::batch::SKIN_NODES * 4 == 256);
+                        let mut cols = [[0.0f32; 4]; piney_desktop::soft::batch::SKIN_NODES * 3];
+                        for (i, b) in m.bones.iter().enumerate().take(piney_desktop::soft::batch::SKIN_NODES) {
                             for c in 0..3 {
                                 cols[i * 3 + c][..3].copy_from_slice(&b[c * 3..c * 3 + 3]);
                             }
                         }
-                        glUniform4fv(p.bones, m.bones.len().min(48) as i32 * 3, cols.as_ptr().cast());
+                        glUniform4fv(p.bones, m.bones.len().min(piney_desktop::soft::batch::SKIN_NODES) as i32 * 3, cols.as_ptr().cast());
                     }
                 } else {
                     glUniformMatrix4fv(p.matrix, 1, 0, m.matrix.as_ptr());
@@ -647,8 +670,14 @@ impl Models {
                 if changed(&mut u.screen, [m.width / 2.0, m.height / 2.0, func, fixed]) {
                     glUniform4fv(p.screen, 1, u.screen.as_ptr());
                 }
-                if changed(&mut u.wide, [self.wide]) {
-                    glUniform1f(p.wide, self.wide);
+                // Negative: vertices on the frame's edges go to the window's.
+                let wide = match m.wide_fit {
+                    piney_desktop::WideFit::Frame => self.wide,
+                    piney_desktop::WideFit::Stretch => 1.0,
+                    piney_desktop::WideFit::Edges => -self.wide,
+                };
+                if changed(&mut u.wide, [wide]) {
+                    glUniform1f(p.wide, wide);
                 }
                 if changed(&mut u.fog, m.fog) {
                     glUniform4fv(p.fog, 1, u.fog.as_ptr());
@@ -720,8 +749,29 @@ impl Models {
             if changed(&mut p.last.frag, [f32::from(u8::from(textured)), mode, reference, f32::from(u8::from(opaque))]) {
                 glUniform4fv(p.frag, 1, p.last.frag.as_ptr());
             }
-            glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, std::ptr::null());
+            match range {
+                (_, 0) => glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, std::ptr::null()),
+                (first, n) => glDrawElements(GL_TRIANGLES, n as i32, GL_UNSIGNED_SHORT, (first * 2) as *const c_void),
+            }
         }
+    }
+
+    /// `m`'s [`MeshDraw::split`] order's index buffer, under `key`.
+    ///
+    /// # Safety
+    /// As [`Models::build`].
+    unsafe fn build_split(&mut self, m: &MeshDraw, key: u64) {
+        let Some((indices, _)) = m.split_indices() else { return };
+        let mut ibo = 0;
+        let bytes = std::mem::size_of_val(indices.as_slice());
+        // SAFETY: as in `draw`.
+        unsafe {
+            glGenBuffers(1, &mut ibo);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, bytes as isize, indices.as_ptr().cast(), GL_STATIC_DRAW);
+        }
+        self.bytes += bytes;
+        self.meshes.insert(key, Mesh { vbo: 0, ibo, count: indices.len() as i32, frame: self.frame, bytes });
     }
 
     /// Back to the fixed-function pipeline after a run of [`Models::draw`]s.
@@ -847,7 +897,9 @@ impl Models {
                 self.bytes -= m.bytes;
                 // SAFETY: buffers this renderer made.
                 unsafe {
-                    glDeleteBuffers(1, &m.vbo);
+                    if m.vbo != 0 {
+                        glDeleteBuffers(1, &m.vbo);
+                    }
                     if m.ibo != 0 {
                         glDeleteBuffers(1, &m.ibo);
                     }

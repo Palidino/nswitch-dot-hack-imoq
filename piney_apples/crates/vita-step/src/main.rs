@@ -80,6 +80,14 @@ const FIELD: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/field" } els
 /// Flag file: primitives textured from the picture (blurs, transitions)
 /// not drawn, for timing them (`soft::batch::DRAW_FRAME_READS`).
 const NO_READS: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/noreads" } else { "/tmp/dothack-noreads" };
+/// Flag file: the GPU's work finished (`glFinish`) before each swap, so the
+/// stats tell the GPU's time from the wait for the blank (bench only: it
+/// stops the CPU and GPU overlapping).
+/// Flag file: each frame leaves out one kind of draw in turn
+/// (`gl_draw::SKIP_KINDS`) and the stats give the GPU's finish time without
+/// each (implies `finish`).
+const GPU_SKIP: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/gpuskip" } else { "/tmp/dothack-gpuskip" };
+const FINISH: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/finish" } else { "/tmp/dothack-finish" };
 
 /// Flag file: the screen written as raw 960 x 544 RGBA beside it at frames
 /// 300 and 600 (`shot-NNNNNN.rgba`; `screen capture` sees nothing once vitaGL draws).
@@ -93,6 +101,37 @@ const NO_SHADOWS: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/noshado
 const NARROW: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/narrow" } else { "/tmp/dothack-narrow" };
 
 /// The folder standing for memory card slot 1.
+/// When this file is there (its text a story event's number), the game
+/// starts at that event's start point (`Session::at_story_event`, no
+/// card), and [`STORY_PADS`] is replayed: for playing cutscenes as the
+/// survey (piney-game `story_survey`, `PINEY_SURVEY_PADS`) played them.
+const STORY: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/story" } else { "/tmp/dothack-story" };
+/// [`STORY`]'s pad reports, a step a line (`buttons analog lx ly rx ry`).
+const STORY_PADS: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/pads.txt" } else { "/tmp/dothack-pads.txt" };
+
+/// [`STORY_PADS`] when [`STORY`] is there.
+pub(crate) fn story_pads() -> Vec<piney_input::Raw> {
+    if !Path::new(STORY).exists() {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read_to_string(STORY_PADS) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| {
+            let v: Vec<u32> = l.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+            let &[b, a, lx, ly, rx, ry] = v.as_slice() else { return None };
+            Some(piney_input::Raw {
+                buttons: piney_input::Buttons(b),
+                analog: a != 0,
+                lx: lx as u8,
+                ly: ly as u8,
+                rx: rx as u8,
+                ry: ry as u8,
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 const CARD: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/card" } else { "/tmp/dothack-card" };
 
 /// Files and textures read from the disc that are kept before all are
@@ -139,6 +178,12 @@ struct Stats {
     worst: (f64, f64, f64, f64, f64, u64),
     /// Slow frames printed so far in this window.
     printed: u32,
+    /// `glFinish` before the swap (with the `finish` flag) and the swap.
+    finish: f64,
+    swap: f64,
+    /// With the `gpuskip` flag: the finish time (seconds, frames) of frames
+    /// leaving out each of `gl_draw::SKIP_KINDS` (0: none).
+    skip: [(f64, u32); 7],
 }
 
 /// Slow frames printed one by one in a window of [`STATS_EVERY`].
@@ -221,13 +266,31 @@ impl Stats {
             self.worst.2 * 1e3,
             self.worst.3 * 1e3,
             self.worst.4 * 1e3
-        )
+        ) + &format!(" | gpu finish {:.1} swap {:.1} ms", ms(self.finish), ms(self.swap))
+            + &if self.skip.iter().any(|s| s.1 > 0) {
+                let kind = |i: usize| if i == 0 { "none" } else { gl_draw::SKIP_KINDS[i - 1] };
+                let per = |(t, n): (f64, u32)| t * 1e3 / f64::from(n.max(1));
+                (0..7).map(|i| format!(", without {} {:.1}", kind(i), per(self.skip[i]))).collect::<String>().replacen(", ", " | gpu finish ", 1)
+            } else {
+                String::new()
+            }
     }
 }
 
 /// L + R + SELECT + START (the PS2 bits [`present::poll`] maps them to:
 /// L1, R1, SELECT, START): back to LiveArea. START alone is the game's.
+/// The game's thread asks the drawing thread to let go of the stream it
+/// drew (its archive and files, a frame behind the game's) before the next
+/// stream loads ([`piney_game::BEFORE_STREAM_LOAD`]): 1 asked, 2 done. The
+/// two streams together ran past the heap (event 11's hacking scene).
+pub(crate) static RELEASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 const QUIT: Buttons = Buttons(Buttons::L1.0 | Buttons::R1.0 | Buttons::SELECT.0 | Buttons::START.0);
+
+/// With the `SHOT` flag file: SELECT + SQUARE writes the screen
+/// (`shot-NNNNNN.rgba`, the frame's number); the game doesn't see them.
+/// (vita-agent's injected L and R do not reach `present::poll`.)
+const SHOT_KEYS: Buttons = Buttons(Buttons::SELECT.0 | Buttons::SQUARE.0);
 
 /// Turns off the step's work for what gl_draw does not draw
 /// ([`piney_desktop::SHADOWS_DRAWN`], [`piney_desktop::FRAME_TEXTURES_DRAWN`]),
@@ -378,6 +441,8 @@ fn main() {
     let mut gpu = gl_draw::Renderer::default();
     let mut movie_gl = movie::MovieGl::default();
     gpu.profile = Path::new(BENCH).exists();
+    let finish = Path::new(FINISH).exists() || Path::new(GPU_SKIP).exists();
+    let gpu_skip = Path::new(GPU_SKIP).exists();
     piney_data::prof::ON.store(gpu.profile, std::sync::atomic::Ordering::Relaxed);
     // Rigid and bone models placed by the GPU's vertex shader when it built.
     let gpu_models = gpu.models_ready();
@@ -396,10 +461,19 @@ fn main() {
     let mut title = String::new();
     // When the stats window started, for its frames over the clock's time.
     let mut window = std::time::Instant::now();
+    let shots = Path::new(SHOT).exists();
+    let (mut shot_held, mut shot_wanted) = (false, false);
     loop {
-        let raw = present::poll();
+        let mut raw = present::poll();
         if raw.buttons.bits() & QUIT.bits() == QUIT.bits() {
             present::quit();
+        }
+        if shots && raw.buttons.bits() & SHOT_KEYS.bits() == SHOT_KEYS.bits() {
+            shot_wanted |= !shot_held;
+            shot_held = true;
+            raw.buttons = Buttons(raw.buttons.bits() & !SHOT_KEYS.bits());
+        } else {
+            shot_held = false;
         }
         let raw = if walk {
             // step_profile's walk: straight forward.
@@ -410,7 +484,18 @@ fn main() {
         // The pad the game's next step reads.
         *pad_now.lock().unwrap_or_else(|e| e.into_inner()) = raw;
         let tw = std::time::Instant::now();
-        let Ok(game::Stepped { frame, step, in_area, frame_rate, overlay, title: t }) = frames.recv() else {
+        let next = loop {
+            use std::sync::atomic::Ordering::SeqCst;
+            if RELEASE.load(SeqCst) == 1 {
+                assets.set_overlay(None);
+                let _ = RELEASE.compare_exchange(1, 2, SeqCst, SeqCst);
+            }
+            match frames.recv_timeout(std::time::Duration::from_millis(1)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                got => break got.ok(),
+            }
+        };
+        let Some(game::Stepped { frame, step, in_scene, menus, frame_rate, overlay, title: t }) = next else {
             eprintln!("vita-step: the game's thread stopped");
             present::failed();
         };
@@ -458,9 +543,14 @@ fn main() {
             t2 = std::time::Instant::now();
             tris = batch.verts.len() / 3;
             let (g0, built0) = (gpu.times, gpu.built());
-            gpu.draw(&batch, if wide && in_area { present::wide_view() } else { view });
-            if (frame_no + 1) % 300 == 0 && frame_no < 600 && Path::new(SHOT).exists() {
+            if gpu_skip {
+                gpu.skip = (frame_no % 7) as u8;
+            }
+            gpu.clip_frame = menus && !in_scene;
+            gpu.draw(&batch, if wide && (in_scene || menus) { present::wide_view() } else { view });
+            if shots && (shot_wanted || (frame_no + 1) % 300 == 0 && frame_no < 600) {
                 shot(&gpu, frame_no + 1);
+                shot_wanted = false;
             }
             if t2.elapsed().as_secs_f64() > 0.010 && frame_no > SETTLE_FRAMES && slow_gl < 12 {
                 slow_gl += 1;
@@ -522,11 +612,23 @@ fn main() {
             let _ = (assets.take_read(), assets.take_load_time());
         }
         let t4 = std::time::Instant::now();
+        if finish {
+            present::finish();
+        }
+        let t5 = std::time::Instant::now();
         present::swap(frame_rate);
+        let (finish_s, swap_s) = ((t5 - t4).as_secs_f64(), t5.elapsed().as_secs_f64());
         frame_no += 1;
         // The work made ahead counts with the GL time.
         stats.add(step, t2 - t1, t4 - t2, tw.elapsed(), tris, load, frame_no, frame_rate);
         stats.wait += (t0 - tw).as_secs_f64();
+        stats.finish += finish_s;
+        if gpu_skip {
+            let k = usize::from(gpu.skip);
+            stats.skip[k].0 += finish_s;
+            stats.skip[k].1 += 1;
+        }
+        stats.swap += swap_s;
         // The windows start after a set-up's frames, which would hide
         // what playing costs.
         if frame_no == SETTLE_FRAMES {
@@ -562,9 +664,9 @@ fn main() {
             volumes_before = (gpu.shadows.volumes, gpu.shadows.draws, gpu.shadows.made);
             #[cfg(target_os = "vita")]
             {
-                let (heap, user) = free_memory();
+                let (used, free, user) = free_memory();
                 println!(
-                    "vita-step: memory: heap {heap} MB free of {}, system {user} MB free",
+                    "vita-step: memory: heap {used} MB in use, {free} MB free of {}; system {user} MB free",
                     _newlib_heap_size_user >> 20
                 );
             }
@@ -642,7 +744,10 @@ fn main() {
 /// The newlib heap's free bytes (`mallinfo`'s fordblks) and the system's
 /// free user memory (`sceKernelGetFreeMemorySize`), in MB.
 #[cfg(target_os = "vita")]
-fn free_memory() -> (u32, u32) {
+/// The heap's bytes in use and free (what is left of
+/// `_newlib_heap_size_user`, taken from the system or not), and the
+/// system's free user memory, in MB.
+fn free_memory() -> (u32, u32, u32) {
     #[repr(C)]
     struct MallInfo([u32; 10]);
     #[repr(C)]
@@ -661,7 +766,10 @@ fn free_memory() -> (u32, u32) {
         let m = mallinfo();
         let mut info = FreeInfo { size: size_of::<FreeInfo>() as i32, user: 0, cdram: 0, phycont: 0 };
         sceKernelGetFreeMemorySize(&mut info);
-        (m.0[8] >> 20, (info.user.max(0) as u32) >> 20)
+        // mallinfo: arena (taken from the system), in use, free in the arena.
+        let (arena, used, free) = (m.0[0], m.0[7], m.0[8]);
+        let free = _newlib_heap_size_user.saturating_sub(arena) + free;
+        (used >> 20, free >> 20, (info.user.max(0) as u32) >> 20)
     }
 }
 
@@ -697,7 +805,11 @@ pub(crate) fn boot(disc: &Path) -> Result<(Session, Arc<Archive>), String> {
     // Every file the game reads from here on is read for drawing too, as
     // the game reads it (see the frame loop).
     piney_data::archive::NOTE_INFLATED.store(true, std::sync::atomic::Ordering::Relaxed);
-    let session = if Path::new(FIELD).exists() {
+    let story = std::fs::read_to_string(STORY).ok().and_then(|t| t.trim().parse::<i32>().ok());
+    let session = if let Some(n) = story {
+        println!("vita-step: story event {n}");
+        Session::at_story_event(PathBuf::from(disc), archive.clone(), None, n)?
+    } else if Path::new(FIELD).exists() {
         Session::new_game_in_field(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)), 14)?
     } else if Path::new(TOWN).exists() || Path::new(PLAY_TOWN).exists() {
         Session::new_game_in_town(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)))?

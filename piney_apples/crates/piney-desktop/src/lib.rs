@@ -67,6 +67,55 @@ pub static GPU_SHADOWS: AtomicBool = AtomicBool::new(false);
 /// game steps the same.
 pub static HUD_WIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Not the game's: how a wide renderer (vita-step's) draws a model of the
+/// title or the desktop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WideFit {
+    /// At the frame's scale, in the middle (3D shows more at the sides).
+    #[default]
+    Frame,
+    /// Stretched over the whole width: a background.
+    Stretch,
+    /// At the frame's scale, but for vertices on the frame's left or right
+    /// edge, which go to the window's: bars and panels reach the sides.
+    Edges,
+}
+
+/// [`WideFit`] by file (a trailing `*`: any file so named), then model
+/// object (none: all). The title's background (its orange plane, the hex
+/// and text patterns, the scrolling code lines, the New Game shatter) is
+/// stretched, not its logo or its New Game / Load hexes; the desktop's
+/// wallpaper is stretched and its bars and panels meet the sides.
+const WIDE_FITS: &[(&str, &[u32], WideFit)] = &[
+    // Press Start and the menu.
+    ("title1_st1", &[15, 19, 23, 27, 29, 31, 33, 443, 468], WideFit::Stretch),
+    // The menu leaving after New Game.
+    ("title1", &[201, 205, 209, 213, 215, 217, 557, 560, 563, 566, 569, 582], WideFit::Stretch),
+    // The desktop's wallpapers (Accessory picks one; the dark left column
+    // and bottom strip are in the picture), and the desktop's top bar, left
+    // panel and taskbar (not its labels, start button or ALTIMIT wheel,
+    // which also touch the frame's edges).
+    ("xddwall*", &[], WideFit::Stretch),
+    ("xddesk01", &[845, 847, 860, 862], WideFit::Edges),
+    // The World's top page: the parchment and the town picture in its hole
+    // stretched together, and the Board's parchment (343);
+    // the message bar to the sides (not the sword, the
+    // logo or the menu).
+    ("xdttopen0", &[343, 351, 356], WideFit::Stretch),
+    ("xdttopen0", &[362], WideFit::Edges),
+];
+
+/// How `model` of `file` is drawn wide ([`WIDE_FITS`]).
+pub fn wide_fit(file: &str, model: u32) -> WideFit {
+    WIDE_FITS
+        .iter()
+        .find(|(f, models, _)| {
+            f.strip_suffix('*').map_or(*f == file, |prefix| file.starts_with(prefix))
+                && (models.is_empty() || models.contains(&model))
+        })
+        .map_or(WideFit::Frame, |w| w.2)
+}
+
 /// [`HUD_WIDE`] as pixels.
 pub fn hud_wide() -> f32 {
     f32::from_bits(HUD_WIDE.load(std::sync::atomic::Ordering::Relaxed))

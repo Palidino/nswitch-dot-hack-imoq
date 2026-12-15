@@ -1153,6 +1153,13 @@ impl Session {
         }
     }
 
+    /// The title (its logos, menu and demo), the desktop (ALTIMIT: the
+    /// mailer, news, data and the rest) or The World's top page (log in,
+    /// the board): the game's 2D menus.
+    pub fn in_menus(&self) -> bool {
+        matches!(self.stage, Stage::Title(_) | Stage::Desktop(_) | Stage::TopPage(_))
+    }
+
     pub fn set_returns_frames(&mut self, on: bool) {
         self.returns_frames = on;
     }

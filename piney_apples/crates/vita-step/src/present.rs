@@ -7,6 +7,7 @@ const SCREEN_W: i32 = 960;
 const SCREEN_H: i32 = 544;
 
 unsafe extern "C" {
+    fn glFinish();
     fn vglInitExtended(pool: i32, w: i32, h: i32, ram: i32, msaa: i32) -> u8;
     fn vglSwapBuffers(wait: u8);
     fn glClear(mask: u32);
@@ -357,6 +358,12 @@ pub fn swap(rate: u32) {
         }
         vglSwapBuffers(0);
     }
+}
+
+/// Waits for the GPU's work so far.
+pub fn finish() {
+    // SAFETY: a vitaGL call on the drawing thread.
+    unsafe { glFinish() }
 }
 
 /// The game could not start: a red screen (the reason is on the TTY) until

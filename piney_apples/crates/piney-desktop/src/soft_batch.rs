@@ -55,47 +55,26 @@ const PIXEL_CENTRE: f32 = 0.5;
 const TEXEL_BIAS: f32 = 1.0 / 512.0;
 
 /// GS Z (32 bits, larger nearer) as depth in 0-1, the same way round.
-/// Logarithmic, so that a depth buffer of 24 fixed-point bits (not only a
-/// float one) still tells apart the GS Z of a few thousand that the title's
-/// and the desktop's layers sit at: neighbouring values stay some hundreds
-/// of steps apart anywhere in the range. Ordering is exact; only the
-/// interpolation across a triangle bends (where two surfaces cross).
-///
-/// The logarithm without libm (whose `log2` is slow on the Vita, and this
-/// runs for every vertex): the exponent, a table's `log2(1 + i/256)` for the
-/// mantissa's top 8 bits, and four terms of `log2(1 + t)` for the rest
-/// (`t < 2^-8`, error under 1e-12, far below the f32 result's step).
+/// Linear in two pieces, so that a triangle's depth interpolates as the
+/// GS's Z does (straight across the screen): GS Z under [`DEPTH_KNEE`]
+/// (2D layers: the title's and the desktop's sit a unit or two apart at
+/// a few thousand) a step of 2^-24 a unit, which stays apart through GL's
+/// `2d - 1` in f32; above it (3D, from about 2^20 up) the rest of the range
+/// spread evenly, ~128 GS Z units a step. A logarithm kept more steps for
+/// far 3D, but bent across long triangles: shadow volumes that reach past
+/// the camera (event 4's stream 3) missed the floor they fell on.
 pub fn depth(z: f32) -> f32 {
-    let x = f64::from(z.max(0.0)) + 1.0;
-    let bits = x.to_bits();
-    let e = ((bits >> 52) & 0x7ff) as i32 - 1023;
-    let frac = bits & ((1 << 52) - 1);
-    let i = (frac >> 44) as usize;
-    let m = f64::from_bits(frac | 1023 << 52);
-    let t = (m - (1.0 + i as f64 / 256.0)) * LOG2_STEPS[i].1;
-    let l = f64::from(e) + LOG2_STEPS[i].0 + t * (1.0 - t * (0.5 - t * (1.0 / 3.0 - t * 0.25))) * std::f64::consts::LOG2_E;
-    (l / 32.0).min(1.0) as f32
+    let z = f64::from(z.max(0.0));
+    let d = if z < DEPTH_KNEE { z * DEPTH_LOW } else { DEPTH_KNEE * DEPTH_LOW + (z - DEPTH_KNEE) * DEPTH_HIGH };
+    d.min(1.0) as f32
 }
 
-/// `(log2(1 + i/256), 1 / (1 + i/256))` for [`depth`].
-const LOG2_STEPS: [(f64, f64); 256] = {
-    let mut t = [(0.0, 0.0); 256];
-    let mut i = 0;
-    while i < 256 {
-        let c = 1.0 + i as f64 / 256.0;
-        // ln c = 2 atanh((c - 1) / (c + 1)), the series to well past f64.
-        let s = (c - 1.0) / (c + 1.0);
-        let (mut term, mut sum, mut k) = (s, 0.0, 0);
-        while k < 40 {
-            sum += term / (2 * k + 1) as f64;
-            term *= s * s;
-            k += 1;
-        }
-        t[i] = (2.0 * sum * std::f64::consts::LOG2_E, 1.0 / c);
-        i += 1;
-    }
-    t
-};
+/// Where [`depth`]'s two pieces meet (GS Z).
+pub const DEPTH_KNEE: f64 = 262_144.0;
+/// [`depth`] a GS Z unit below the knee.
+pub const DEPTH_LOW: f64 = 1.0 / 16_777_216.0;
+/// [`depth`] a GS Z unit above the knee: the rest of 0-1 to 2^32.
+pub const DEPTH_HIGH: f64 = (1.0 - DEPTH_KNEE * DEPTH_LOW) / (4_294_967_296.0 - DEPTH_KNEE);
 
 /// One vertex: clip-space position (perspective in `w` for a model's,
 /// so the GPU interpolates its texture correctly), texture coordinates in
@@ -296,6 +275,8 @@ pub struct MeshDraw {
     /// a draw of this mesh with a `count` draws that many of
     /// [`MeshDraw::split_indices`] from `first`.
     pub split: Option<Rc<Split>>,
+    /// How a wide window draws it ([`crate::wide_fit`]).
+    pub wide_fit: crate::WideFit,
 }
 
 /// Whether a model draw whose alpha test can fail is drawn in parts
@@ -941,6 +922,7 @@ pub fn file_meshes(assets: &mut Assets, stem: &str) -> Vec<MeshDraw> {
                 frame_uv: None,
                 edits: None,
                 split: None,
+                wide_fit: crate::WideFit::Frame,
             });
         }
     }
@@ -1525,6 +1507,7 @@ impl<'a> Builder<'a> {
                         opaque: !m.tex.use_alpha || fixed_alpha(&m.state).is_some(),
                     }),
                     split: None,
+                    wide_fit: crate::wide_fit(&m.file, m.model),
                 });
                 // An alpha test's failing pass ([`Builder::states`]' second)
                 // when no fragment can fail it: the least the vertex shader
@@ -1828,30 +1811,21 @@ pub const GPU_MORPH: u8 = 8;
 mod depth_tests {
     use super::depth;
 
-    /// Within two f32 steps of libm's form, and never decreasing.
+    /// Never decreasing, and neighbouring GS Z under the knee stay apart
+    /// through `2d - 1` in f32, as GL takes them.
     #[test]
-    fn depth_is_libms_and_monotonic() {
-        let libm = |z: f32| ((f64::from(z.max(0.0)) + 1.0).log2() / 32.0).min(1.0) as f32;
-        let mut x = 0x1234_5678u32;
-        let mut prev = (0.0f32, 0.0f32);
-        let mut zs: Vec<f32> = (0..2_000_000)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 17;
-                x ^= x << 5;
-                f32::from_bits(x >> 1) // positive, every exponent
-            })
-            .filter(|z| z.is_finite())
-            .collect();
-        zs.extend((0..100_000).map(|n| n as f32));
-        zs.extend([0.0, -1.0, f32::INFINITY, 4_294_967_296.0, 3000.0, 3001.0]);
-        zs.sort_by(f32::total_cmp);
-        for &z in &zs {
-            let (a, b) = (depth(z), libm(z));
-            assert!((a.to_bits() as i64 - b.to_bits() as i64).abs() <= 2, "{z}: {a} {b}");
-            assert!(a >= prev.0 || z < prev.1, "not monotonic at {z}");
-            prev = (a, z);
+    fn depth_is_monotonic_and_keeps_2d_apart() {
+        let mut prev = -1.0f32;
+        for z in (0..300_000u32).map(|n| n as f32).chain((19..=32).map(|e| (1u64 << e) as f32)) {
+            let d = depth(z);
+            assert!(d >= prev, "not monotonic at {z}");
+            prev = d;
         }
+        for z in 0..262_143u32 {
+            let (a, b) = (2.0 * depth(z as f32) - 1.0, 2.0 * depth(z as f32 + 1.0) - 1.0);
+            assert!(b > a, "{z} and {} meet", z + 1);
+        }
+        assert_eq!(depth(4_294_967_296.0), 1.0);
     }
 }
 

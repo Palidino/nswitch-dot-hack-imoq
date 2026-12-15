@@ -26,6 +26,10 @@ pub struct Stepped {
     /// The World or a stream on the desktop (`Session::in_scene`): drawn
     /// wide.
     pub in_scene: bool,
+    /// The title, the desktop or The World's top page
+    /// (`Session::in_menus`): drawn wide, their backgrounds stretched
+    /// (`piney_desktop::wide_fit`).
+    pub menus: bool,
     pub frame_rate: u32,
     /// The archive the batch reads the scene's files from.
     pub overlay: Option<Arc<Archive>>,
@@ -184,6 +188,7 @@ fn run(
             frame,
             step,
             in_scene: session.in_scene(),
+            menus: session.in_menus(),
             frame_rate: session.frame_rate(),
             overlay: session.archive(),
             title: (n % TITLE_EVERY == 1).then(|| session.title()),

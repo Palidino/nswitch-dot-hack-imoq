@@ -63,3 +63,16 @@ README.md is the public overview; docs/switch.md how it fits together.
   `finish` / `gpuskip` flag files). switch-step's gl_models / gl_draw
   take the split index ranges (needed: the batch now emits them). Vita
   master fully synced at 546fe087 except vita-step's examples.
+- 2026-12-14: the Vita's (then uncommitted) wide menus: `Session::in_menus`
+  (title, desktop, The World's top page) drawn wide, models fitted by
+  `piney_desktop::wide_fit` (gl_models' `u_wide`, negative for `Edges`),
+  `gl_draw::frame_layers` stretching the menus' tinted backdrop;
+  `Renderer::clip_frame` (menus, not scenes) scissoring what stays 4:3 to
+  the frame, so parked windows and sliding words don't show in the side
+  bands; `shot` flag + L + R + X (the PS2's triangle) for a screenshot
+  (the Vita moved its keys to SELECT + SQUARE for vita-agent's sake). Also what the
+  2026-12-09 sync missed of vita 763a8675, committed after it: linear
+  depth in two pieces (`soft_batch::depth`, gl_models' and gl_shadows'
+  shaders), which fixes long cutscene shadows. piney_apples now matches
+  the Vita's (vita-step included) but for switch-step and Cargo.lock's
+  libc. vita-step's own test build fails in both repos.

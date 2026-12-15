@@ -222,6 +222,56 @@ fn spans_frame(t: &[GlVertex]) -> bool {
         && t.iter().any(|v| v.pos[0] >= 0.99)
 }
 
+/// The triangles (by vertex index / 3) of translucent textured 2D layers
+/// that cover the whole frame - the menus' tinted backdrop, tiles of one
+/// colour drawn one after another - which a wide view stretches across the
+/// window like [`spans_frame`]'s fades. A run is consecutive such triangles
+/// (across draws) of one vertex colour; it is a layer when its triangles'
+/// area is the frame's and it reaches the frame's four edges.
+fn frame_layers(b: &Batch) -> Vec<bool> {
+    let mut marked = vec![false; b.verts.len() / 3];
+    let mut run: Vec<usize> = Vec::new();
+    let mut colour = [0u8; 4];
+    let close = |run: &mut Vec<usize>, marked: &mut Vec<bool>| {
+        let (mut area, mut lo, mut hi) = (0.0f32, [f32::MAX; 2], [f32::MIN; 2]);
+        for &i in run.iter() {
+            let t = &b.verts[i * 3..i * 3 + 3];
+            for v in t {
+                for a in 0..2 {
+                    lo[a] = lo[a].min(v.pos[a]);
+                    hi[a] = hi[a].max(v.pos[a]);
+                }
+            }
+            let (p, q, r) = (t[0].pos, t[1].pos, t[2].pos);
+            area += ((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])).abs() / 2.0;
+        }
+        if area >= 3.9 && lo.iter().all(|&l| l <= -0.99) && hi.iter().all(|&h| h >= 0.99) {
+            for &i in run.iter() {
+                marked[i] = true;
+            }
+        }
+        run.clear();
+    };
+    for d in b.draws.iter().filter(|d| d.mesh.is_none() && d.shadow.is_none()) {
+        for i in d.first / 3..(d.first + d.count) / 3 {
+            let t = &b.verts[i * 3..i * 3 + 3];
+            let layer = d.read.is_none()
+                && d.state.tex.is_some()
+                && t.iter().all(|v| v.pos[3] == 1.0 && v.rgba == t[0].rgba)
+                && t[0].rgba[3] < 255;
+            if !layer || (!run.is_empty() && t[0].rgba != colour) {
+                close(&mut run, &mut marked);
+            }
+            if layer {
+                colour = t[0].rgba;
+                run.push(i);
+            }
+        }
+    }
+    close(&mut run, &mut marked);
+    marked
+}
+
 /// The textures on the GPU, and the frame count that ages them.
 /// The kinds of draw [`Renderer::skip`] leaves out, by number from 1.
 pub const SKIP_KINDS: [&str; 6] = [
@@ -265,6 +315,16 @@ pub struct Renderer {
     /// A kind of draw left out (the `gpuskip` flag's diagnostics; 0 none):
     /// [`SKIP_KINDS`].
     pub skip: u8,
+    /// Wide, in the game's 2D menus (the title, the desktop, the top page):
+    /// what is drawn at the frame's scale - textured 2D pieces, models
+    /// fitted `WideFit::Frame` - is cut at the frame's sides, where the
+    /// menus park windows and slide words in from out of sight. Stretched
+    /// and edge models, frame layers ([`frame_layers`]) and untextured
+    /// fades still span the window.
+    pub clip_frame: bool,
+    /// Whether the scissor in place is [`Renderer::clip_frame`]'s, not the
+    /// state's (the next `set` puts the state's back).
+    clipped: bool,
     /// The batch's vertices with x scaled for a wide view.
     wide_verts: Vec<GlVertex>,
     /// The frame copy `FrameUv` draws sample: texture, framebuffer, size.
@@ -449,6 +509,7 @@ impl Renderer {
             }
             let stride = std::mem::size_of::<GlVertex>() as i32;
             let reads = b.draws.iter().any(|d| d.read.is_some());
+            let layers = if view.wide.is_some() { frame_layers(b) } else { Vec::new() };
             let base = if view.wide.is_some() || reads {
                 self.wide_verts.clear();
                 self.wide_verts.extend_from_slice(&b.verts);
@@ -467,8 +528,9 @@ impl Renderer {
                     if view.wide.is_none() {
                         continue;
                     }
-                    for t in run.chunks_exact_mut(3) {
-                        if d.state.tex.is_some() || !spans_frame(t) {
+                    for (j, t) in run.chunks_exact_mut(3).enumerate() {
+                        let layer = layers[d.first / 3 + j];
+                        if !layer && (d.state.tex.is_some() || !spans_frame(t)) {
                             for v in t {
                                 v.pos[0] *= k;
                             }
@@ -580,6 +642,27 @@ impl Renderer {
                     continue;
                 }
                 self.set(&d.state, b, view);
+                if self.clip_frame && view.wide.is_some() {
+                    let framed = match d.mesh {
+                        Some(i) => b.meshes[i].wide_fit == piney_desktop::WideFit::Frame,
+                        None => {
+                            d.state.tex.is_some()
+                                && d.read.is_none()
+                                && !layers[d.first / 3..(d.first + d.count) / 3].iter().any(|&l| l)
+                        }
+                    };
+                    if framed {
+                        // The state's scissor, cut to the frame.
+                        let (x, y, w, h) = self.scissor_of(&d.state, b, view);
+                        let (x0, x1) = (x.max(view.x), (x + w).min(view.x + view.w));
+                        glScissor(x0, y, (x1 - x0).max(0), h);
+                        self.clipped = true;
+                    } else if self.clipped {
+                        let (x, y, w, h) = self.scissor_of(&d.state, b, view);
+                        glScissor(x, y, w, h);
+                        self.clipped = false;
+                    }
+                }
                 lap(&mut self.times.state);
                 match d.mesh {
                     Some(i) => {
@@ -869,32 +952,40 @@ impl Renderer {
                 let on = u8::from(s.colour_write);
                 glColorMask(on, on, on, on);
             }
-            if last.map(|l| l.scissor) != Some(s.scissor) {
-                let (fw, fh) = (f32::from(b.width.max(1)), f32::from(b.height.max(1)));
-                let sx = view.w as f32 / fw;
-                let sy = view.h as f32 / fh;
-                let x0 = (f32::from(s.scissor.x0) * sx).floor() as i32;
-                let x1 = ((f32::from(s.scissor.x1) + 1.0) * sx).ceil() as i32;
-                let y0 = (f32::from(s.scissor.y0) * sy).floor() as i32;
-                let y1 = ((f32::from(s.scissor.y1) + 1.0) * sy).ceil() as i32;
-                // Wide, a scissor may reach past the frame to the window's
-                // sides (the HUD's parts moved out there).
-                let (lo, hi) = match view.wide {
-                    Some((w, _)) => (-view.x, w - view.x),
-                    None => (0, view.w),
-                };
-                let (x0, x1) = (x0.clamp(lo, hi), x1.clamp(lo, hi));
-                let (y0, y1) = (y0.clamp(0, view.h), y1.clamp(0, view.h));
-                // Wide, a scissor over the frame's whole width is the
-                // window's.
-                let (x0, x1) = match view.wide {
-                    Some((w, _)) if s.scissor.x0 == 0 && f32::from(s.scissor.x1) + 1.0 >= fw => (-view.x, w - view.x),
-                    _ => (x0, x1),
-                };
-                glScissor(view.x + x0, view.y + view.h - y1, (x1 - x0).max(0), (y1 - y0).max(0));
+            if last.map(|l| l.scissor) != Some(s.scissor) || self.clipped {
+                self.clipped = false;
+                let (x, y, w, h) = self.scissor_of(s, b, view);
+                glScissor(x, y, w, h);
             }
         }
         self.last = Some(*s);
+    }
+
+    /// The window rectangle (GL's, bottom-left origin) of state `s`'s
+    /// scissor.
+    fn scissor_of(&self, s: &GlState, b: &Batch, view: Viewport) -> (i32, i32, i32, i32) {
+        let (fw, fh) = (f32::from(b.width.max(1)), f32::from(b.height.max(1)));
+        let sx = view.w as f32 / fw;
+        let sy = view.h as f32 / fh;
+        let x0 = (f32::from(s.scissor.x0) * sx).floor() as i32;
+        let x1 = ((f32::from(s.scissor.x1) + 1.0) * sx).ceil() as i32;
+        let y0 = (f32::from(s.scissor.y0) * sy).floor() as i32;
+        let y1 = ((f32::from(s.scissor.y1) + 1.0) * sy).ceil() as i32;
+        // Wide, a scissor may reach past the frame to the window's
+        // sides (the HUD's parts moved out there).
+        let (lo, hi) = match view.wide {
+            Some((w, _)) => (-view.x, w - view.x),
+            None => (0, view.w),
+        };
+        let (x0, x1) = (x0.clamp(lo, hi), x1.clamp(lo, hi));
+        let (y0, y1) = (y0.clamp(0, view.h), y1.clamp(0, view.h));
+        // Wide, a scissor over the frame's whole width is the
+        // window's.
+        let (x0, x1) = match view.wide {
+            Some((w, _)) if s.scissor.x0 == 0 && f32::from(s.scissor.x1) + 1.0 >= fw => (-view.x, w - view.x),
+            _ => (x0, x1),
+        };
+        (view.x + x0, view.y + view.h - y1, (x1 - x0).max(0), (y1 - y0).max(0))
     }
 
     /// Texel bytes held on the GPU.

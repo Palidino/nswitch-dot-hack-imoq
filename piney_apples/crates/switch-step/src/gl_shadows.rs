@@ -132,9 +132,8 @@ uniform vec4 u_screen;
 // longer than the way to the camera) stops in front of it, as the GS's
 // is cut at the near plane and closed there (mc_DrawShadowClip); GL's
 // clipping would cut it open. Every face moves a vertex the same way, so
-// the volume stays closed. (Such long volumes still miscount against the
-// floor: the log depth bends across their triangles. Linear GS Z fixed it
-// on the Mac; see CLAUDE.md.)
+// the volume stays closed. (Their depth must interpolate straight across
+// such long triangles: soft_batch::depth is linear for 3D.)
 vec3 stretched(mat4 m, vec3 p, vec3 e) {
     float wa = (m * vec4(p, 1.0)).w;
     float wb = (m * vec4(p + e, 1.0)).w;
@@ -184,7 +183,8 @@ void main() {
     float x = (q.x + 0.5 * w) / u_screen.x - w;
     float y = w - (q.y + 0.5 * w) / u_screen.y;
     float gz = clamp(q.z / w, 0.0, 4294967296.0);
-    float d = min(log2(gz + 1.0) / 32.0, 1.0);
+    // soft_batch::depth: linear in two pieces.
+    float d = min(gz < 262144.0 ? gz / 16777216.0 : 0.015625 + (gz - 262144.0) * 2.2920665451074952e-10, 1.0);
     gl_Position = vec4(x * u_screen.z, y, (2.0 * d - 1.0) * w, w);
 }
 ";

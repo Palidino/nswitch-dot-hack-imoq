@@ -86,6 +86,7 @@ const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_CULL_FACE: u32 = 0x0B44;
 const GL_GREATER: u32 = 0x0204;
 const GL_EQUAL: u32 = 0x0202;
+const GL_LEQUAL: u32 = 0x0203;
 const GL_NOTEQUAL: u32 = 0x0205;
 const GL_ALWAYS: u32 = 0x0207;
 const GL_KEEP: u32 = 0x1E00;
@@ -126,6 +127,23 @@ uniform vec3 u_light[CHUNK];
 uniform vec3 u_stretch[CHUNK];
 uniform mat4 u_view;
 uniform vec4 u_screen;
+// A vertex moved by the stretch, but no nearer than w 16: a volume the
+// light carries past the camera (a stream's light toward it, the length
+// longer than the way to the camera) stops in front of it, as the GS's
+// is cut at the near plane and closed there (mc_DrawShadowClip); GL's
+// clipping would cut it open. Every face moves a vertex the same way, so
+// the volume stays closed. (Their depth must interpolate straight across
+// such long triangles: soft_batch::depth is linear for 3D.)
+vec3 stretched(mat4 m, vec3 p, vec3 e) {
+    float wa = (m * vec4(p, 1.0)).w;
+    float wb = (m * vec4(p + e, 1.0)).w;
+    float s = 1.0;
+    if (wb < 16.0) {
+        s = wa > 16.0 ? (wa - 16.0) / (wa - wb) : 0.0;
+    }
+    return p + e * s;
+}
+
 void main() {
     // The volume's slot in the chunk (int() of a whole number plus a
     // quarter, whether it truncates or rounds), and what the vertex is.
@@ -134,12 +152,13 @@ void main() {
     int i = int(slot + 0.25);
     vec3 light = u_light[i];
     vec3 stretch = u_stretch[i];
+    mat4 m = u_view * u_matrix[i];
     // mc_DrawShadow1's flag: lit when the light meets the face.
     float lit0 = dot(light, a_n0) < 0.0 ? 1.0 : 0.0;
     vec3 p;
     if (kind > 3.5) {
         // mc_DrawShadow2: an unlit face moves (the far cap).
-        p = a_p0 + stretch * (1.0 - lit0);
+        p = lit0 > 0.5 ? a_p0 : stretched(m, a_p0, stretch);
     } else {
         // mc_DrawShadow3: an edge between a lit and an unlit face, run as
         // its first face runs it when that one is lit.
@@ -153,10 +172,10 @@ void main() {
         float second = (kind > 0.5 && kind < 1.5) || kind > 2.5 ? 1.0 : 0.0;
         p = second > 0.5 ? b : a;
         if (kind > 1.5) {
-            p = p + stretch;
+            p = stretched(m, p, stretch);
         }
     }
-    vec4 q = u_view * (u_matrix[i] * vec4(p, 1.0));
+    vec4 q = m * vec4(p, 1.0);
     // As the models' (gl_models' finish): frame pixels to clip space, the
     // GS's Z to depth.
     q.z = q.z * 16.0;
@@ -164,7 +183,8 @@ void main() {
     float x = (q.x + 0.5 * w) / u_screen.x - w;
     float y = w - (q.y + 0.5 * w) / u_screen.y;
     float gz = clamp(q.z / w, 0.0, 4294967296.0);
-    float d = min(log2(gz + 1.0) / 32.0, 1.0);
+    // soft_batch::depth: linear in two pieces.
+    float d = min(gz < 262144.0 ? gz / 16777216.0 : 0.015625 + (gz - 262144.0) * 2.2920665451074952e-10, 1.0);
     gl_Position = vec4(x * u_screen.z, y, (2.0 * d - 1.0) * w, w);
 }
 ";
@@ -482,6 +502,12 @@ impl Shadows {
                 glEnableClientState(GL_VERTEX_ARRAY);
                 glEnableClientState(GL_COLOR_ARRAY);
                 glDisable(GL_DEPTH_TEST);
+                // The GS keeps only counts above 0 (the subtraction of 0x80
+                // takes the rest to 0): a count below 0 (7-bit, 64-127; a
+                // volume folding over itself under a low light) is cleared.
+                glStencilFunc(GL_LEQUAL, 0x40, 0x7f);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_ZERO);
+                quad(ALL, [0; 4]);
                 // TransShadowTex: the pixels counted, darkened by alpha x
                 // darkness / 0x80 of 0x80 (Cd - Cd As), the alpha written.
                 // The last copy sets them to 0, or closes them (0x80) when

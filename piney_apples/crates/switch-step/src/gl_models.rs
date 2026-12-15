@@ -80,6 +80,8 @@ uniform vec4 u_cols[3];
 uniform vec3 u_ambient;
 uniform vec4 u_uv;
 uniform vec4 u_screen;
+// The clip x scale of a wide window (1 when not wide); negative, the same
+// but vertices on the frame's left or right edge go to the window's.
 uniform float u_wide;
 uniform vec4 u_fog;
 uniform vec4 u_frame;
@@ -94,8 +96,10 @@ void finish(vec4 q, vec3 n) {
     float x = (q.x + 0.5 * w) / u_screen.x - w;
     float y = w - (q.y + 0.5 * w) / u_screen.y;
     float gz = clamp(q.z / w, 0.0, 4294967296.0);
-    float d = min(log2(gz + 1.0) / 32.0, 1.0);
-    gl_Position = vec4(x * u_wide, y, (2.0 * d - 1.0) * w, w);
+    // soft_batch::depth: linear in two pieces.
+    float d = min(gz < 262144.0 ? gz / 16777216.0 : 0.015625 + (gz - 262144.0) * 2.2920665451074952e-10, 1.0);
+    float edge = step(0.99 * w, abs(x)) * step(u_wide, 0.0);
+    gl_Position = vec4(mix(x * abs(u_wide), x, edge), y, (2.0 * d - 1.0) * w, w);
     vec4 c;
     if (u_light.x > 0.5) {
         vec3 col = u_ambient;
@@ -666,8 +670,14 @@ impl Models {
                 if changed(&mut u.screen, [m.width / 2.0, m.height / 2.0, func, fixed]) {
                     glUniform4fv(p.screen, 1, u.screen.as_ptr());
                 }
-                if changed(&mut u.wide, [self.wide]) {
-                    glUniform1f(p.wide, self.wide);
+                // Negative: vertices on the frame's edges go to the window's.
+                let wide = match m.wide_fit {
+                    piney_desktop::WideFit::Frame => self.wide,
+                    piney_desktop::WideFit::Stretch => 1.0,
+                    piney_desktop::WideFit::Edges => -self.wide,
+                };
+                if changed(&mut u.wide, [wide]) {
+                    glUniform1f(p.wide, wide);
                 }
                 if changed(&mut u.fog, m.fog) {
                     glUniform4fv(p.fog, 1, u.fog.as_ptr());

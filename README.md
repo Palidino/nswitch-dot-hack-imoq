@@ -25,15 +25,14 @@ what follows comes over from the Vita port, where it is checked further:
   GL for the 2D and effects, GLSL 1.20 shaders for models, shadows and
   movies
 - Sound: the PS2 mixer rendered on its own core into audout (48 kHz stereo)
-- Widescreen in The World and in the game's own 3D cutscenes, as on the
-  Vita
+- Widescreen in The World, the game's own 3D cutscenes, the title, the
+  desktop and The World's top page, as on the Vita
 
 Not done yet:
 
 - Much of the game has not been played on the Switch: the fields, frame
   rates in busier scenes
 - Docked play is drawn at 720p, scaled up
-- Long cutscene shadows show only in pieces (on the Vita too)
 
 If something goes wrong, `sdmc:/switch/dothack/log.txt` and `watch.txt`
 say how far it got and which thread stopped.
