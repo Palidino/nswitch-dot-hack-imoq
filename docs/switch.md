@@ -96,6 +96,9 @@ own buttons, so `ui.rs` draws the screens: the splash darkened, a panel of
 text in the system's shared font (pl's standard font, rasterized by
 fontdue) and a row of buttons, composed on the CPU and shown as one
 picture (`present::show`). The D-pad or left stick moves, A presses, B backs out.
+`ui::fatal` uses the same screens for a boot that can't go on (no disc
+image or an unreadable one, the port data not made, the game's thread
+stopped): the reason and a Quit button, in place of the red screen.
 They run after the port data and before the game (not with the `story` /
 `bench` flags); uploads run on a thread at priority 0x3B on the mixer's
 core, `SETTLE` after the card's last write (`card::WRITES`). HTTPS is

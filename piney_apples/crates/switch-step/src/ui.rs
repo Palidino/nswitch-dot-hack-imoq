@@ -267,6 +267,17 @@ impl Ui {
     }
 }
 
+/// The game can't start: `msg` with a Quit button, until it (or B) is
+/// pressed, or the system closes the app. The reason is in the log too.
+pub fn fatal(msg: &str) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    let mut ui = Ui::new();
+    ui.dialog(msg, &["Quit"], || false);
+    present::quit()
+}
+
 /// A rectangle of `rgb`.
 fn fill(img: &mut [u8], x: usize, y: usize, w: usize, h: usize, rgb: Rgb) {
     for row in y..(y + h).min(H) {

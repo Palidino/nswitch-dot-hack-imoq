@@ -85,6 +85,8 @@ The build runs on macOS (Apple Silicon); Linux should work with
 The first start takes longer: the game makes the data it needs from your
 disc image (its event scripts and tables, in `sdmc:/switch/dothack/piney/`).
 Saves go in `sdmc:/switch/dothack/card/`.
+If the disc image is missing, misnamed or can't be read, the game says so
+on screen (and names any other `.iso` it finds in the folder).
 
 ## HD textures (optional)
 

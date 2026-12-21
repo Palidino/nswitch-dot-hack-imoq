@@ -53,19 +53,17 @@ pub fn start(disc: &'static str, pad: Arc<Mutex<Raw>>, hud: f32) -> (Arc<Archive
         .spawn(move || run(disc, pad, hud, booted_tx, frames_tx));
     if let Err(e) = spawned {
         eprintln!("switch-step: the game's thread: {e}");
-        crate::present::failed();
+        crate::ui::fatal(&format!("The game could not start:\n{e}"));
     }
     match booted.recv() {
         Ok(Ok(archive)) => (archive, frames),
         Ok(Err(e)) => {
-            // No text on the screen yet: the reason goes to the TTY and the
-            // screen is red until START + SELECT.
             eprintln!("switch-step: {e}");
-            crate::present::failed();
+            crate::ui::fatal(&format!("The game could not start:\n{e}\n\nlog.txt in sdmc:/switch/dothack/ has the details."));
         }
         Err(_) => {
             eprintln!("switch-step: the game's thread stopped while booting");
-            crate::present::failed();
+            crate::ui::fatal("The game stopped while starting.\n\nlog.txt in sdmc:/switch/dothack/ says why.");
         }
     }
 }

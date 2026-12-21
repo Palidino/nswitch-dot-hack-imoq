@@ -375,6 +375,35 @@ fn shot(gpu: &gl_draw::Renderer, frame: u64) {
     }
 }
 
+/// What the screen says when [`DISC`] can't be opened (`err`, the
+/// reason): where the image goes, and any other `.iso` beside it that
+/// may be the one, misnamed.
+fn no_disc(err: &str) -> String {
+    let dir = Path::new(DISC).parent().unwrap_or(Path::new("sdmc:/"));
+    if Path::new(DISC).exists() {
+        return format!(
+            "The disc image could not be read:\n{err}\n\nIt has to be a copy of .hack//Infection's disc (SLUS-20267), \
+             as an .iso, at:\n{DISC}"
+        );
+    }
+    let mut others: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.to_ascii_lowercase().ends_with(".iso"))
+        .collect();
+    others.sort();
+    let mut msg = format!(
+        "No disc image found.\n\nCopy your own .hack//Infection disc (SLUS-20267), as an .iso, to the SD card \
+         as:\n{DISC}\n\nthen start the game again."
+    );
+    if let Some(first) = others.first() {
+        msg += &format!("\n\n{first} is there: rename it to infection.iso.");
+    }
+    msg
+}
+
 fn main() {
     // SAFETY: before any other thread starts.
     unsafe { std::env::set_var("PINEY_HOME", PINEY_HOME) };
@@ -408,7 +437,7 @@ fn main() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("switch-step: {DISC}: {e} (copy your disc image there)");
-            present::failed();
+            ui::fatal(&no_disc(&e.to_string()));
         }
     };
     piney_build::use_disc(volume, Path::new(DISC));
@@ -424,7 +453,11 @@ fn main() {
         Ok(false) => {}
         Err(e) => {
             eprintln!("switch-step: port data: {e}");
-            present::failed();
+            ui::fatal(&format!(
+                "The game's data could not be made from the disc image:\n{e}\n\nCheck that {DISC} is a whole, \
+                 unmodified copy of .hack//Infection (SLUS-20267), and that the SD card has room. log.txt in \
+                 sdmc:/switch/dothack/ has the details."
+            ));
         }
     }
     piney_data::store::use_disc(volume, PathBuf::from(DISC));
@@ -513,7 +546,7 @@ fn main() {
         };
         let Some(game::Stepped { frame, step, in_scene, menus, frame_rate, overlay, title: t }) = next else {
             eprintln!("switch-step: the game's thread stopped");
-            present::failed();
+            ui::fatal("The game stopped unexpectedly.\n\nlog.txt in sdmc:/switch/dothack/ says why.");
         };
         let t0 = std::time::Instant::now();
         let t1 = t0;

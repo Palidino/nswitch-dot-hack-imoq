@@ -496,23 +496,3 @@ pub fn finish() {
     // SAFETY: a GL call on the drawing thread, which holds the context.
     unsafe { glFinish() }
 }
-
-/// The game could not start: a red screen (the reason is in the log) until
-/// L + R + - + +, or the system closes the app.
-pub fn failed() -> ! {
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
-    loop {
-        // SAFETY: as in `swap`.
-        unsafe {
-            glClearColor(0.5, 0.0, 0.0, 1.0);
-            glClear(GL_COLOR_BUFFER_BIT);
-        }
-        swap(1);
-        let raw = poll();
-        if raw.buttons.bits() & crate::QUIT.bits() == crate::QUIT.bits() {
-            quit();
-        }
-    }
-}
