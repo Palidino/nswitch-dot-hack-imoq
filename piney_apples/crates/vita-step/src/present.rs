@@ -82,27 +82,11 @@ pub fn splash() {
     const GL_TEXTURE_2D: u32 = 0x0DE1;
     const GL_RGB: u32 = 0x1907;
     const GL_UNSIGNED_BYTE: u32 = 0x1401;
-    const GL_FLOAT: u32 = 0x1406;
     const GL_LINEAR: i32 = 0x2601;
     const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
     const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
-    const GL_TEXTURE_ENV: u32 = 0x2300;
-    const GL_TEXTURE_ENV_MODE: u32 = 0x2200;
-    const GL_REPLACE: i32 = 0x1E01;
-    const GL_VERTEX_ARRAY: u32 = 0x8074;
-    const GL_TEXTURE_COORD_ARRAY: u32 = 0x8078;
-    const GL_TRIANGLE_STRIP: u32 = 0x0005;
-    const GL_PROJECTION: u32 = 0x1701;
-    const GL_MODELVIEW: u32 = 0x1700;
-    const GL_DEPTH_TEST: u32 = 0x0B71;
-    const GL_SCISSOR_TEST: u32 = 0x0C11;
-    const GL_BLEND: u32 = 0x0BE2;
-    const GL_ALPHA_TEST: u32 = 0x0BC0;
-    // Clip-space corners; the texture's first row is the picture's top.
-    let pos: [f32; 8] = [-1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0];
-    let uv: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-    // SAFETY: GL calls on the current context; the pointers outlive the
-    // draw (glTexImage2D copies the texels).
+    // SAFETY: GL calls on the current context; glTexImage2D copies the
+    // texels.
     unsafe {
         let mut tex = 0u32;
         glGenTextures(1, &mut tex);
@@ -120,6 +104,62 @@ pub fn splash() {
             GL_UNSIGNED_BYTE,
             rgb.as_ptr().cast(),
         );
+        glBindTexture(GL_TEXTURE_2D, 0);
+        SPLASH_TEXTURE.store(tex, std::sync::atomic::Ordering::Relaxed);
+    }
+    draw_splash(false);
+}
+
+/// The splash's texture while the boot shows it (0: none).
+static SPLASH_TEXTURE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A frame of the splash under a system dialog (the cross saves'): vitaGL
+/// draws the dialog over it.
+pub fn dialog_frame() {
+    draw_splash(true);
+}
+
+/// The splash's texture let go of: the game draws from here on.
+pub fn splash_done() {
+    let tex = SPLASH_TEXTURE.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if tex != 0 {
+        // SAFETY: a GL call on the current context; nothing draws with it now.
+        unsafe { glDeleteTextures(1, &tex) };
+    }
+}
+
+/// The splash over the whole screen, then the swap (`dialog`: with the
+/// common dialog drawn over it).
+fn draw_splash(dialog: bool) {
+    let tex = SPLASH_TEXTURE.load(std::sync::atomic::Ordering::Relaxed);
+    const GL_TEXTURE_2D: u32 = 0x0DE1;
+    const GL_FLOAT: u32 = 0x1406;
+    const GL_TEXTURE_ENV: u32 = 0x2300;
+    const GL_TEXTURE_ENV_MODE: u32 = 0x2200;
+    const GL_REPLACE: i32 = 0x1E01;
+    const GL_VERTEX_ARRAY: u32 = 0x8074;
+    const GL_TEXTURE_COORD_ARRAY: u32 = 0x8078;
+    const GL_TRIANGLE_STRIP: u32 = 0x0005;
+    const GL_PROJECTION: u32 = 0x1701;
+    const GL_MODELVIEW: u32 = 0x1700;
+    const GL_DEPTH_TEST: u32 = 0x0B71;
+    const GL_SCISSOR_TEST: u32 = 0x0C11;
+    const GL_BLEND: u32 = 0x0BE2;
+    const GL_ALPHA_TEST: u32 = 0x0BC0;
+    // Clip-space corners; the texture's first row is the picture's top.
+    let pos: [f32; 8] = [-1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0];
+    let uv: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    // SAFETY: GL calls on the current context; the pointers outlive the
+    // draw.
+    unsafe {
+        if tex == 0 {
+            // No splash: a dark screen under the dialog.
+            glClearColor(0.05, 0.05, 0.08, 1.0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            vglSwapBuffers(u8::from(dialog));
+            return;
+        }
+        glBindTexture(GL_TEXTURE_2D, tex);
         glViewport(0, 0, SCREEN_W, SCREEN_H);
         glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
@@ -140,9 +180,8 @@ pub fn splash() {
         glDisableClientState(GL_VERTEX_ARRAY);
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);
         glDisable(GL_TEXTURE_2D);
-        vglSwapBuffers(0);
         glBindTexture(GL_TEXTURE_2D, 0);
-        glDeleteTextures(1, &tex);
+        vglSwapBuffers(u8::from(dialog));
     }
 }
 

@@ -22,6 +22,12 @@ glam.workspace = true
 # The disc's port data (its event scripts and tables), made on the
 # console from the disc at the first boot, as the desktop launcher makes it.
 piney-build = { path = "../piney-build" }
+# Cross saves through a GitHub gist.
+piney-cloud = { path = "../piney-cloud" }
+
+[build-dependencies]
+# The message dialog shim (src/dialog.c).
+cc = "1"
 
 [dev-dependencies]
 # field_probe's reference picture: the desktop's wgpu renderer.

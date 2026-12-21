@@ -90,6 +90,17 @@ pub fn slice_helper() {
     }
 }
 
+/// The calling thread moved to the mixer's core at a low priority (below
+/// the default): the cross saves' uploads (`cloud`), which wait on the
+/// network and may take the mixer's spare time, never the game's.
+pub fn background() {
+    // SAFETY: the calling thread (0) changed.
+    unsafe {
+        sceKernelChangeThreadCpuAffinityMask(0, CORE_1);
+        sceKernelChangeThreadPriority(0, 190);
+    }
+}
+
 /// `Audio::headless` on a thread of the second core, to join once the game
 /// has booted.
 pub fn load(disc: &'static str) -> std::thread::JoinHandle<Result<Audio, String>> {

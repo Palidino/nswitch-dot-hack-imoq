@@ -33,6 +33,8 @@ mod present;
 mod small_alloc;
 #[cfg(target_os = "vita")]
 mod sound;
+#[cfg(target_os = "vita")]
+mod cloud;
 
 /// Small blocks off newlib's locked malloc ([`small_alloc`]).
 #[cfg(target_os = "vita")]
@@ -132,7 +134,7 @@ pub(crate) fn story_pads() -> Vec<piney_input::Raw> {
         .collect()
 }
 
-const CARD: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/card" } else { "/tmp/dothack-card" };
+pub(crate) const CARD: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/card" } else { "/tmp/dothack-card" };
 
 /// Files and textures read from the disc that are kept before all are
 /// forgotten (the GPU keeps its own copies, `gl_draw::KEEP_FRAMES`).
@@ -426,6 +428,14 @@ fn main() {
             eprintln!("vita-step: port data: {e}");
             present::failed();
         }
+    }
+    // Cross saves: the link offer or the sync with the GitHub gist, before
+    // the game reads the card; then each save uploaded as the game makes
+    // it. Not in the test modes, which start without the player's card.
+    #[cfg(target_os = "vita")]
+    if !Path::new(STORY).exists() && !Path::new(BENCH).exists() {
+        cloud::at_boot();
+        cloud::uploads();
     }
     // The game on a thread of its own on the third core: it steps the
     // next frame while this thread batches and draws the one before.

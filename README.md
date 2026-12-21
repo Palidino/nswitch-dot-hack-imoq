@@ -123,6 +123,19 @@ turn them off without removing the folder,
 create an empty file named `sdmc:/switch/dothack/nohd`. The log says how
 many replacements it found and how many it has drawn.
 
+## Cross saves (optional)
+
+Your memory card can be kept in a secret gist on your own GitHub account,
+so a game saved on the Switch goes on on the Vita port (or the PC or
+Android ones) and back. At the first start the game offers to link: pick
+**Link GitHub**, then on a phone or PC go to `github.com/login/device` and
+type the code the Switch shows. From then on each start syncs before the
+game begins, and each save is uploaded a few seconds after it's made. When
+both sides changed since the last sync, you choose which to keep (the
+other stays in a backup or the gist's history). Hold **−** as the game
+starts to get the menu back (sync, unlink, play without syncing). The
+link only has GitHub's `gist` scope. Details: `docs/cross-saves.md`.
+
 ## Controls
 
 The PS2's buttons by position: B (bottom) is Cross, A Circle, Y Square,

@@ -252,6 +252,15 @@ impl MemoryCard for NoCard {
 /// when the save directory exists and `NoDirectory` otherwise. `make_dir`
 /// writes the slots and the index zeroed, without `icon.sys` and the icons;
 /// `format` changes nothing (it is asked only of an unformatted card).
+/// Not the game's: how many times a [`FilesCard`] has written its files
+/// (index, slots, sidecars, a new save directory), so a port can notice a
+/// save and upload it (piney-cloud's cross saves). The game steps the same.
+pub static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn wrote() {
+    WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FilesCard {
     /// The disc's volume: its directory and slot size.
@@ -320,6 +329,7 @@ impl MemoryCard for FilesCard {
     }
 
     fn write_index(&mut self, port: i32, index: &[u8; INDEX_SIZE]) -> bool {
+        wrote();
         match self.save_dir(port) {
             Some(d) if d.is_dir() => fs::write(d.join(own_dir_name(self.volume)), index).is_ok(),
             _ => false,
@@ -327,6 +337,7 @@ impl MemoryCard for FilesCard {
     }
 
     fn write_slot(&mut self, port: i32, slot: usize, data: &[u8]) -> bool {
+        wrote();
         match self.save_dir(port) {
             Some(d) if d.is_dir() && slot < INFO_COUNT => fs::write(d.join(slot_file_name(slot)), data).is_ok(),
             _ => false,
@@ -347,6 +358,7 @@ impl MemoryCard for FilesCard {
 
     fn write_beside(&mut self, port: i32, slot: usize, data: Option<&[u8]>) -> bool {
         let Some(d) = self.save_dir(port).filter(|d| d.is_dir() && slot < INFO_COUNT) else { return false };
+        wrote();
         let gone = |p: &Path| fs::remove_file(p).is_ok() || !p.exists();
         let (path, legacy) = (d.join(beside_file_name(slot)), d.join(legacy_beside_file_name(slot)));
         let written = match data {
@@ -365,6 +377,7 @@ impl MemoryCard for FilesCard {
 
     fn make_dir(&mut self, port: i32) -> bool {
         let Some(d) = self.save_dir(port) else { return false };
+        wrote();
         if fs::create_dir_all(&d).is_err() {
             return false;
         }

@@ -221,39 +221,55 @@ fn egl_failed(what: &str) -> ! {
 /// The splash ([`SPLASH`]) over the whole screen, shown until the game's
 /// first frame replaces it: the boot (the disc's index, the port data at
 /// the first start, the shaders) takes seconds. Nothing when the file is
-/// missing or the wrong size.
+/// missing or the wrong size. Kept ([`splash_rgb`]) for the cross saves'
+/// screens drawn over it, until [`splash_done`].
 pub fn splash() {
     let Ok(rgb) = std::fs::read(SPLASH) else { return };
     if rgb.len() != (SCREEN_W * SCREEN_H * 3) as usize {
         return;
     }
+    show(&rgb);
+    *SPLASH_RGB.lock().unwrap_or_else(|e| e.into_inner()) = Some(rgb);
+}
+
+/// The splash's pixels while the boot shows it.
+static SPLASH_RGB: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+/// The texture [`show`] draws (0: none yet).
+static PICTURE: AtomicU32 = AtomicU32::new(0);
+
+/// The splash's pixels (raw RGB at the screen's size), if there is one.
+pub fn splash_rgb() -> Option<Vec<u8>> {
+    SPLASH_RGB.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The splash and [`show`]'s texture let go of: the game draws from here on.
+pub fn splash_done() {
+    SPLASH_RGB.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let tex = PICTURE.swap(0, Relaxed);
+    if tex != 0 {
+        // SAFETY: a GL call on the drawing thread; nothing draws with it now.
+        unsafe { glDeleteTextures(1, &tex) };
+    }
+}
+
+/// `rgb` (raw RGB at the screen's size) over the whole screen, then the
+/// swap; [`show_again`] draws it again.
+pub fn show(rgb: &[u8]) {
+    debug_assert_eq!(rgb.len(), (SCREEN_W * SCREEN_H * 3) as usize);
     const GL_TEXTURE_2D: u32 = 0x0DE1;
     const GL_RGB: u32 = 0x1907;
     const GL_UNSIGNED_BYTE: u32 = 0x1401;
-    const GL_FLOAT: u32 = 0x1406;
     const GL_LINEAR: i32 = 0x2601;
     const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
     const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
-    const GL_TEXTURE_ENV: u32 = 0x2300;
-    const GL_TEXTURE_ENV_MODE: u32 = 0x2200;
-    const GL_REPLACE: i32 = 0x1E01;
-    const GL_VERTEX_ARRAY: u32 = 0x8074;
-    const GL_TEXTURE_COORD_ARRAY: u32 = 0x8078;
-    const GL_TRIANGLE_STRIP: u32 = 0x0005;
-    const GL_PROJECTION: u32 = 0x1701;
-    const GL_MODELVIEW: u32 = 0x1700;
-    const GL_DEPTH_TEST: u32 = 0x0B71;
-    const GL_SCISSOR_TEST: u32 = 0x0C11;
-    const GL_BLEND: u32 = 0x0BE2;
-    const GL_ALPHA_TEST: u32 = 0x0BC0;
-    // Clip-space corners; the texture's first row is the picture's top.
-    let pos: [f32; 8] = [-1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0];
-    let uv: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-    // SAFETY: GL calls on the current context; the pointers outlive the
-    // draw (glTexImage2D copies the texels).
+    // SAFETY: GL calls on the drawing thread; glTexImage2D copies the
+    // texels.
     unsafe {
-        let mut tex = 0u32;
-        glGenTextures(1, &mut tex);
+        let mut tex = PICTURE.load(Relaxed);
+        if tex == 0 {
+            glGenTextures(1, &mut tex);
+            PICTURE.store(tex, Relaxed);
+        }
         glBindTexture(GL_TEXTURE_2D, tex);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -268,6 +284,35 @@ pub fn splash() {
             GL_UNSIGNED_BYTE,
             rgb.as_ptr().cast(),
         );
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    show_again();
+}
+
+/// The last picture [`show`] was given, drawn again, then the swap (a
+/// frame of a screen that waits on the player or the network).
+pub fn show_again() {
+    const GL_TEXTURE_2D: u32 = 0x0DE1;
+    const GL_FLOAT: u32 = 0x1406;
+    const GL_TEXTURE_ENV: u32 = 0x2300;
+    const GL_TEXTURE_ENV_MODE: u32 = 0x2200;
+    const GL_REPLACE: i32 = 0x1E01;
+    const GL_VERTEX_ARRAY: u32 = 0x8074;
+    const GL_TEXTURE_COORD_ARRAY: u32 = 0x8078;
+    const GL_TRIANGLE_STRIP: u32 = 0x0005;
+    const GL_PROJECTION: u32 = 0x1701;
+    const GL_MODELVIEW: u32 = 0x1700;
+    const GL_DEPTH_TEST: u32 = 0x0B71;
+    const GL_SCISSOR_TEST: u32 = 0x0C11;
+    const GL_BLEND: u32 = 0x0BE2;
+    const GL_ALPHA_TEST: u32 = 0x0BC0;
+    let tex = PICTURE.load(Relaxed);
+    // Clip-space corners; the texture's first row is the picture's top.
+    let pos: [f32; 8] = [-1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0];
+    let uv: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    // SAFETY: GL calls on the drawing thread; the pointers outlive the
+    // draw.
+    unsafe {
         glViewport(0, 0, SCREEN_W, SCREEN_H);
         glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
@@ -276,21 +321,23 @@ pub fn splash() {
         for cap in [GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_BLEND, GL_ALPHA_TEST] {
             glDisable(cap);
         }
-        glClearColor(1.0, 1.0, 1.0, 1.0);
+        glClearColor(0.05, 0.05, 0.08, 1.0);
         glClear(GL_COLOR_BUFFER_BIT);
-        glEnable(GL_TEXTURE_2D);
-        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
-        glEnableClientState(GL_VERTEX_ARRAY);
-        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-        glVertexPointer(2, GL_FLOAT, 0, pos.as_ptr().cast());
-        glTexCoordPointer(2, GL_FLOAT, 0, uv.as_ptr().cast());
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        glDisableClientState(GL_VERTEX_ARRAY);
-        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
-        glDisable(GL_TEXTURE_2D);
+        if tex != 0 {
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glEnable(GL_TEXTURE_2D);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+            glEnableClientState(GL_VERTEX_ARRAY);
+            glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+            glVertexPointer(2, GL_FLOAT, 0, pos.as_ptr().cast());
+            glTexCoordPointer(2, GL_FLOAT, 0, uv.as_ptr().cast());
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            glDisableClientState(GL_VERTEX_ARRAY);
+            glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+            glDisable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
         eglSwapBuffers(DISPLAY.load(Relaxed), SURFACE.load(Relaxed));
-        glBindTexture(GL_TEXTURE_2D, 0);
-        glDeleteTextures(1, &tex);
     }
 }
 

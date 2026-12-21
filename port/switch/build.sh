@@ -50,13 +50,41 @@ mkdir -p "$out/romfs"
 libc_version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/patches/libc/Cargo.toml" | head -1)
 (cd "$src" && cargo +nightly update -q -p libc --precise "$libc_version" 2>/dev/null || true)
 
+# ring (rustls's crypto, for the cross saves' HTTPS) builds its assembly
+# only for the systems it lists, and lists "horizon" only for 32-bit ARM
+# (the 3DS). The Switch's AArch64 ABI is Linux's (ELF, AAPCS64), so the
+# Switch builds a copy of the registry's ring with "horizon" added to its
+# Linux list.
+ring_version=$(sed -n '/^name = "ring"$/{n;s/^version = "\(.*\)"$/\1/p;}' "$src/Cargo.lock")
+ring_src=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"ring-$ring_version" 2>/dev/null | head -1)
+if [ -z "$ring_src" ]; then
+    (cd "$src" && cargo fetch -q)
+    ring_src=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"ring-$ring_version" | head -1)
+fi
+ring_nx="$src/target/ring-horizon/ring-$ring_version"
+if [ ! -f "$ring_nx/.horizon" ]; then
+    rm -rf "$ring_nx"
+    mkdir -p "$(dirname "$ring_nx")"
+    cp -R "$ring_src" "$ring_nx"
+    sed -i '' 's/^const LINUX_ABI: &\[&str\] = &\[$/&\
+    "horizon",/' "$ring_nx/build.rs"
+    grep -q '^    "horizon",$' "$ring_nx/build.rs" || { echo "ring: could not add horizon"; exit 1; }
+    touch "$ring_nx/.horizon"
+fi
+
 echo "== switch-step for $target"
+# The patches take libc and ring out of the registry in Cargo.lock: put the
+# lock back afterwards.
+cp "$src/Cargo.lock" "$out/Cargo.lock.keep"
 (cd "$src" && cargo +nightly build --release \
     -Z build-std=std,panic_abort -Z json-target-spec \
     --target "$target_json" \
     -p switch-step --features switch \
     --config "patch.crates-io.libc.path='$here/patches/libc'" \
-    --config "target.$target.rustflags=['-C','link-arg=-T$here/switch.ld','-C','target-cpu=cortex-a57']")
+    --config "patch.crates-io.ring.path='$ring_nx'" \
+    --config "target.$target.rustflags=['-C','link-arg=-T$here/switch.ld','-C','target-cpu=cortex-a57']") \
+    || { cp "$out/Cargo.lock.keep" "$src/Cargo.lock"; exit 1; }
+cp "$out/Cargo.lock.keep" "$src/Cargo.lock"
 
 elf="$out/switch-step.elf"
 cp "$src/target/$target/release/switch-step" "$elf"

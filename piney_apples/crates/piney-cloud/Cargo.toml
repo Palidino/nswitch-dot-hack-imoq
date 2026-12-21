@@ -1,0 +1,21 @@
+[package]
+name = "piney-cloud"
+version = "0.1.0"
+description = "Cross saves: a memory card folder kept in a secret GitHub gist, linked by GitHub's device flow."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# HTTPS with its own TLS (rustls, ring's crypto) and its own root
+# certificates (webpki-roots): consoles' system stores are not reachable.
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+serde = { workspace = true }
+serde_json = "1"
+base64 = "0.22"
+flate2.workspace = true
+# SHA-256 for the folders' hashes (already here as rustls's crypto).
+ring = "0.17"
+
+[lints]
+workspace = true

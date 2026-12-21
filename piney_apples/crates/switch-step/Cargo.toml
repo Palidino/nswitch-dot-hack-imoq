@@ -27,6 +27,13 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # (RAR5), both pure Rust.
 miniz_oxide = "0.8"
 rar-codec = "0.4"
+# Cross saves through a GitHub gist (src/cloud.rs), shared with the Vita.
+piney-cloud = { path = "../piney-cloud" }
+# The cross-save screens' text: the Switch's own shared font, rasterized.
+fontdue = "0.9"
+# ring's random bytes (TLS): getrandom 0.2 lists horizon only for the 3DS,
+# so the Switch registers libnx's (horizon.rs).
+getrandom = { version = "0.2", features = ["custom"] }
 
 [features]
 # The binary only builds for the Switch (port/switch/build.sh turns this

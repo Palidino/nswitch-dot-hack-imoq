@@ -88,7 +88,7 @@ pub enum WideFit {
 /// wallpaper is stretched and its bars and panels meet the sides.
 const WIDE_FITS: &[(&str, &[u32], WideFit)] = &[
     // Press Start and the menu.
-    ("title1_st1", &[15, 19, 23, 27, 29, 31, 33, 443, 468], WideFit::Stretch),
+    ("title1_st1", &[15, 19, 23, 27, 29, 31, 33, 443, 455, 468], WideFit::Stretch),
     // The menu leaving after New Game.
     ("title1", &[201, 205, 209, 213, 215, 217, 557, 560, 563, 566, 569, 582], WideFit::Stretch),
     // The desktop's wallpapers (Accessory picks one; the dark left column

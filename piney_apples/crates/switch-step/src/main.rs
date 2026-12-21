@@ -29,6 +29,7 @@ use piney_input::Buttons;
 
 mod bench;
 mod check;
+mod cloud;
 mod game;
 mod gl_draw;
 mod gl_procs;
@@ -37,6 +38,7 @@ mod horizon;
 mod movie;
 mod present;
 mod sound;
+mod ui;
 mod watch;
 
 /// The whole disc, as the console reads it.
@@ -128,7 +130,7 @@ pub(crate) fn story_pads() -> Vec<piney_input::Raw> {
 }
 
 /// The folder standing for memory card slot 1.
-const CARD: &str = "sdmc:/switch/dothack/card";
+pub(crate) const CARD: &str = "sdmc:/switch/dothack/card";
 
 /// Files and textures read from the disc that are kept before all are
 /// forgotten (the GPU keeps its own copies, `gl_draw::KEEP_FRAMES`).
@@ -426,6 +428,14 @@ fn main() {
         }
     }
     piney_data::store::use_disc(volume, PathBuf::from(DISC));
+    // Cross saves: the link offer or the sync with the GitHub gist, before
+    // the game reads the card; then each save uploaded as the game makes
+    // it. Not in the test modes, which start without the player's card.
+    if !Path::new(STORY).exists() && !Path::new(BENCH).exists() {
+        cloud::at_boot();
+        cloud::uploads();
+    }
+    present::splash_done();
     // The game on a thread of its own on the third core: it steps the
     // next frame while this thread batches and draws the one before.
     let view = present::view();

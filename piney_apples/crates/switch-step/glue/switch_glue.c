@@ -167,3 +167,33 @@ u32 glue_watch_start(const u32 *stage, const u64 *rounds, u32 count, const u64 *
         rc = threadStart(&watch_thread);
     return rc;
 }
+
+// ---- Cross saves (cloud.rs) ----------------------------------------------
+
+// The BSD sockets (std's TCP, the resolver) for the cross saves' HTTPS.
+// 0 when up.
+u32 glue_net_init(void) { return socketInitializeDefault(); }
+
+// The system's shared font (its standard Latin one), copied out: its
+// TrueType bytes at *data (malloc'd, the caller frees) and their length.
+// 0 when copied.
+u32 glue_font(void **data, u64 *size) {
+    *data = NULL;
+    *size = 0;
+    Result rc = plInitialize(PlServiceType_User);
+    if (R_FAILED(rc)) return rc;
+    PlFontData font;
+    rc = plGetSharedFontByType(&font, PlSharedFontType_Standard);
+    if (R_SUCCEEDED(rc)) {
+        void *copy = malloc(font.size);
+        if (copy) {
+            memcpy(copy, font.address, font.size);
+            *data = copy;
+            *size = font.size;
+        } else {
+            rc = 1;
+        }
+    }
+    plExit();
+    return rc;
+}

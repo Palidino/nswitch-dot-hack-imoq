@@ -84,8 +84,22 @@ libdrm_nouveau 1.0.1, devkitA64 GCC 15.2.0, newlib 4.6.0.
 - **Files.** fsdev has no `fchmod` (`--wrap=fchmod` returns success) and
   will not rename onto an existing file (`--wrap=rename` removes the target
   and tries again; not atomic).
-- `getrandom` (std's hash seeds) on `randomGet`; `sysconf` (page size,
+- `getrandom` (std's hash seeds) on `randomGet`, and registered as
+  getrandom 0.2's custom source for ring (the cross saves' TLS); `sysconf` (page size,
   three cores); empty `_init` / `_fini` (no crti.o in a rust-lld link).
+
+## Cross saves
+
+`cloud.rs` and `ui.rs`: the Vita's cross saves (piney-cloud, a GitHub gist;
+`docs/cross-saves.md`). The Switch has no system dialog an NRO can give its
+own buttons, so `ui.rs` draws the screens: the splash darkened, a panel of
+text in the system's shared font (pl's standard font, rasterized by
+fontdue) and a row of buttons, composed on the CPU and shown as one
+picture (`present::show`). The D-pad or left stick moves, A presses, B backs out.
+They run after the port data and before the game (not with the `story` /
+`bench` flags); uploads run on a thread at priority 0x3B on the mixer's
+core, `SETTLE` after the card's last write (`card::WRITES`). HTTPS is
+ureq + rustls with ring's assembly (build.sh's ring copy) and webpki-roots.
 
 ## GL entry points
 

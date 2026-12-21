@@ -225,6 +225,15 @@ pub unsafe extern "C" fn getrandom(buf: *mut c_void, len: usize, _flags: u32) ->
     len as isize
 }
 
+/// getrandom 0.2's (ring's, for the cross saves' TLS): its own list has
+/// horizon only for the 3DS.
+fn random_bytes(buf: &mut [u8]) -> Result<(), getrandom::Error> {
+    // SAFETY: `buf` is writable for its length.
+    unsafe { randomGet(buf.as_mut_ptr().cast(), buf.len()) };
+    Ok(())
+}
+getrandom::register_custom_getrandom!(random_bytes);
+
 /// newlib has no `sysconf` in this toolchain's build for what std asks.
 #[unsafe(no_mangle)]
 pub extern "C" fn sysconf(name: c_int) -> c_long {

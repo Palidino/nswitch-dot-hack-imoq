@@ -110,3 +110,17 @@ README.md is the public overview; docs/switch.md how it fits together.
   `sound::load` calls `set_streamed(true)` (BGM and movie sound read as
   they play). Cargo.lock: the Vita's plus libc 0.2.191 and switch-step.
   Built; not yet run on the console.
+- 2026-12-21: vita 787779e4 (title1_st1 model 455, the title's opening
+  dim, stretched wide) and the Vita's (then uncommitted) cross saves:
+  `piney-cloud` (a GitHub gist, device-flow link; docs/cross-saves.md,
+  copied with Switch notes) and `card::WRITES` in piney-desktop's card.rs.
+  The Switch's side: `switch-step/src/cloud.rs` (the Vita's flow, - for
+  SELECT) and `ui.rs` (screens drawn with GL and the system's shared font
+  through fontdue: no system dialog with custom buttons for an NRO);
+  glue's `glue_net_init` (sockets) and `glue_font` (pl). ring needs a
+  copy with horizon in its Linux-ABI list (build.sh, as the Vita's
+  build.sh does for vita) and getrandom 0.2 a custom source (horizon.rs).
+  build.sh now restores Cargo.lock after the build (the libc and ring
+  patches rewrite it). On the console (user, 2026-12-21): a Vita and a
+  Switch with different saves, one picked at the conflict, then both
+  stayed in sync.
