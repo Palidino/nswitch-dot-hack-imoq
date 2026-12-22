@@ -4,7 +4,7 @@
 //! the four North American discs the `DATA/GCMN.PRG` hash the port checks
 //! anyway ([`Volume::detect`]). piney-apples shows [`Verdict::message`].
 
-use std::fs::File;
+use piney_data::disc_file::DiscFile as File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -73,7 +73,7 @@ pub fn identify(path: &Path) -> Verdict {
 }
 
 fn look(path: &Path) -> Result<Verdict, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let size = piney_data::disc_file::len(path).map_err(|e| e.to_string())?;
     let Some(claimed) = claimed_size(path)? else { return Ok(Verdict::NotHack) };
     if size < claimed {
         return Err(format!("the image is {size} bytes; its file system says {claimed}"));

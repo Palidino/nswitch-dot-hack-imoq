@@ -53,6 +53,16 @@ minute from piney-gen's saved locations (`piney-gen/saved/`); while it is
 made, `ui::working` says "Preparing .hack//X". The port data folder is
 `piney/data/<game>-<size>`, an older one named for the file still used.
 
+An image over FAT32's 4 GB (Quarantine's, 4.5 GB) can be a folder of parts
+named like the image (`quarantine.iso/00`, `01`, ...): `piney_data::
+disc_file::split::DiscFile` reads the parts as one file (sorted by name,
+shorter first; hidden files skipped), and `disc_file::len` sums them.
+piney-build's `disc.rs` and piney-game's `states/file.rs` read the image
+through it too. A Switch-only change to piney_apples, like soft.rs's
+`PS2_NAMER` (harmless elsewhere; the Vita keeps its own `DiscFile`).
+Checked on the Mac: Quarantine split at 0xFFFF0000 reads all 108 files
+byte-identical, and its port data matches the whole image's.
+
 ## The toolchain
 
 Rust has no Switch target with std, so the port has its own:

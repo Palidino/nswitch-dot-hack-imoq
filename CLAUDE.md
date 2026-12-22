@@ -135,6 +135,12 @@ README.md is the public overview; docs/switch.md how it fits together.
   used here) and its `gl_draw::SCREEN_FRAMEBUFFER`, the rename to
   .hack//IMOQ (`dothack-imoq.nro`, title `.hack//IMOQ`; the SD folder
   stays `sdmc:/switch/dothack/`) and the new art (no Infection title).
-  The Vita's `dialog.rs` is its own; ours is `ui.rs`. Quarantine's image
-  (4.5 GB) needs exFAT or an archive-bit split on the Switch: untested.
+  The Vita's `dialog.rs` is its own; ours is `ui.rs`.
   Built; not yet run on the console. Vita master synced at 8fbd6021.
+- 2026-12-21 (Switch only, not in the Vita's repo): split images for
+  FAT32: a folder named `X.iso` of parts read as one image
+  (`piney-data/src/disc_file.rs` `split`; piney-build `disc.rs` and
+  piney-game `states/file.rs` read through it). With soft.rs's
+  `PS2_NAMER`, the second piney_apples file that differs from the Vita's
+  (plus those two callers). Mac check: Quarantine split, every file and
+  the port data identical. Not yet run on the console.

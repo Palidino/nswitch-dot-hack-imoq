@@ -13,8 +13,9 @@
 //! made of libnx.
 //!
 //! On the SD card, under `sdmc:/switch/dothack/`: the games' disc images
-//! (any names ending in `.iso`, told apart by what is on them; with more
-//! than one, a picker at start, [`pick_disc`]); `piney/`, its port data (made
+//! (any names ending in `.iso`, told apart by what is on them; an image
+//! over 4 GB on FAT32 as a folder of parts; with more than one, a picker
+//! at start, [`pick_disc`]); `piney/`, its port data (made
 //! from the disc at the first boot); `card/`, memory card slot 1 (made at
 //! start); `log.txt`, what the runner prints; `hd/`, if there, a PCSX2 HD
 //! texture pack's files ([`hd`]).
@@ -69,7 +70,8 @@ fn disc_dir() -> &'static Path {
 }
 
 /// The `.iso` files in [`DISC`]'s folder (not macOS's `._` leftovers),
-/// sorted by name.
+/// sorted by name; a folder named `.iso` is an image split in parts, for
+/// FAT32 (`piney_data::disc_file::split`).
 fn iso_files() -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(disc_dir())
         .into_iter()
@@ -78,7 +80,7 @@ fn iso_files() -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|p| {
             let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            name.ends_with(".iso") && !name.starts_with("._") && p.is_file()
+            name.ends_with(".iso") && !name.starts_with("._") && (p.is_file() || p.is_dir())
         })
         .collect();
     files.sort();

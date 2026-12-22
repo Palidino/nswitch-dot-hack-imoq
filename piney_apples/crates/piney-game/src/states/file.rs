@@ -212,7 +212,7 @@ pub fn identity(disc: &Path) -> Result<Identity, String> {
         }
         None => {
             h.update(b"image");
-            h.update(&std::fs::metadata(disc).map_err(|e| e.to_string())?.len().to_le_bytes());
+            h.update(&piney_data::disc_file::len(disc).map_err(|e| e.to_string())?.to_le_bytes());
             if let Some(dir) = piney_data::home::image_data(disc) {
                 hash_folder(&mut h, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             }

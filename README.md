@@ -50,9 +50,7 @@ say how far it got and which thread stopped.
   (SLUS-20562, about 3.7 GB), **.hack//Outbreak** (SLUS-20563, 3.8 GB) and
   **.hack//Quarantine** (SLUS-20564, 4.5 GB). Each needs Infection's disc
   image beside it. Quarantine's is over FAT32's 4 GB limit: on a FAT32
-  card it has to be split the way Switch homebrew splits big files (a
-  folder of parts with the archive bit set, which the system reads as one
-  file), or the card formatted exFAT.
+  card, split it (below) or format the card exFAT.
 - Free space on the SD card for the images you copy, plus a few MB
 
 ## Building
@@ -94,6 +92,23 @@ The build runs on macOS (Apple Silicon); Linux should work with
    gets far less memory than a game's slot. With more than one disc image
    there, it asks which game to play, after the cross-save screens (the
    last one played is picked at first).
+
+### Images over 4 GB on FAT32
+
+A FAT32 card can't hold a file over 4 GB, and Quarantine's image is 4.5 GB.
+Split it into parts under 4 GB and put them in a folder named like the
+image, ending in `.iso` (`sdmc:/switch/dothack/quarantine.iso/`). The parts
+are read in name order, so any names that sort that way work: `00`, `01`
+as Switch tools make them, `partaa`, `partab` from `split`, or
+`.001`, `.002` from 7-Zip's Split file. On a Mac or Linux:
+
+```sh
+mkdir quarantine.iso
+split -b 4000m Quarantine.iso quarantine.iso/part
+```
+
+then copy the `quarantine.iso` folder to `sdmc:/switch/dothack/`. A folder
+with the archive bit set (as some Switch tools leave it) works as well.
 
 A game's first start takes longer: it makes the data it needs from your
 disc image (its event scripts and tables, in `sdmc:/switch/dothack/piney/`).

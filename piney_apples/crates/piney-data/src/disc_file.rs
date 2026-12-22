@@ -7,12 +7,19 @@
 //! (`STREAM/STRCMN.BIN`, `STR1.BIN`) and the movies lie past that line, so
 //! the image is read through the kernel's own 64-bit calls instead
 //! (`sceIoOpen`, `sceIoPread`, `sceIoLseek`).
+//!
+//! Elsewhere an image can also be split ([`split`]): a folder named like
+//! the image (`quarantine.iso/`) holding its parts in order (`00`, `01`,
+//! ...), read as one file. That is how an image over 4 GB (Quarantine's,
+//! 4.5 GB) goes on a FAT32 SD card for the Switch: the folder Switch
+//! homebrew makes for big files (with the archive bit set the system reads
+//! it as one file anyway; without, as here).
 
 use std::io;
 use std::path::Path;
 
 #[cfg(not(target_os = "vita"))]
-pub use std::fs::File as DiscFile;
+pub use split::DiscFile;
 
 #[cfg(target_os = "vita")]
 pub use vita::DiscFile;
@@ -21,6 +28,9 @@ pub use vita::DiscFile;
 pub fn len(path: &Path) -> io::Result<u64> {
     #[cfg(not(target_os = "vita"))]
     {
+        if path.is_dir() {
+            return split::parts(path).map(|p| p.iter().map(|(_, len)| len).sum());
+        }
         std::fs::metadata(path).map(|m| m.len())
     }
     #[cfg(target_os = "vita")]
@@ -112,6 +122,141 @@ mod vita {
         fn drop(&mut self) {
             // SAFETY: `fd` was opened by `open` and is closed only here.
             unsafe { sceIoClose(self.fd) };
+        }
+    }
+}
+
+#[cfg(not(target_os = "vita"))]
+pub mod split {
+    //! A disc image as one file or as a folder of parts.
+
+    use std::fs::File;
+    use std::io::{self, Read, Seek, SeekFrom};
+    use std::path::{Path, PathBuf};
+
+    /// A folder's parts, in order, with their lengths: its files (not
+    /// hidden ones, macOS's `._` and `.DS_Store`), sorted by name with
+    /// shorter names first (`9` before `10`; `00`, `01` as they are).
+    pub fn parts(dir: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
+        let mut parts = Vec::new();
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let meta = std::fs::metadata(e.path())?;
+            if meta.is_file() {
+                parts.push((name, e.path(), meta.len()));
+            }
+        }
+        if parts.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{}: no parts in the folder", dir.display())));
+        }
+        parts.sort_by(|a, b| (a.0.len(), &a.0).cmp(&(b.0.len(), &b.0)));
+        Ok(parts.into_iter().map(|(_, p, len)| (p, len)).collect())
+    }
+
+    /// The image, whole or in parts; [`Read`] and [`Seek`] as one file.
+    pub struct DiscFile {
+        /// Each part: where it starts in the image, its file, its length.
+        parts: Vec<(u64, File, u64)>,
+        pos: u64,
+        len: u64,
+    }
+
+    impl DiscFile {
+        /// `path`: the image's file, or a folder of its parts ([`parts`]).
+        pub fn open(path: impl AsRef<Path>) -> io::Result<DiscFile> {
+            let path = path.as_ref();
+            let mut list = Vec::new();
+            let mut at = 0;
+            if path.is_dir() {
+                for (p, len) in parts(path)? {
+                    list.push((at, File::open(&p)?, len));
+                    at += len;
+                }
+            } else {
+                let f = File::open(path)?;
+                let len = f.metadata()?.len();
+                list.push((0, f, len));
+                at = len;
+            }
+            Ok(DiscFile { parts: list, pos: 0, len: at })
+        }
+
+        /// The image's length in bytes.
+        pub fn len(&self) -> io::Result<u64> {
+            Ok(self.len)
+        }
+    }
+
+    impl Read for DiscFile {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.len || buf.is_empty() {
+                return Ok(0);
+            }
+            // The part holding `pos`: the last that starts at or before it.
+            let i = self.parts.partition_point(|(start, _, _)| *start <= self.pos) - 1;
+            let (start, file, len) = &mut self.parts[i];
+            let within = self.pos - *start;
+            let n = buf.len().min((*len - within) as usize);
+            file.seek(SeekFrom::Start(within))?;
+            let got = file.read(&mut buf[..n])?;
+            self.pos += got as u64;
+            Ok(got)
+        }
+    }
+
+    impl Seek for DiscFile {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            let pos = match to {
+                SeekFrom::Start(p) => Some(p),
+                SeekFrom::End(d) => self.len.checked_add_signed(d),
+                SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            };
+            let Some(pos) = pos else {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "seek before the image's start"));
+            };
+            self.pos = pos;
+            Ok(pos)
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn parts_read_as_one_file() {
+            let dir = std::env::temp_dir().join(format!("piney-split-{}", std::process::id()));
+            let img = dir.join("game.iso");
+            std::fs::create_dir_all(&img).unwrap();
+            let whole: Vec<u8> = (0..10_000u32).map(|i| (i * 7 % 251) as u8).collect();
+            // Out of order on disk, 10 after 9 by length; a macOS leftover.
+            let cuts = [("0", 0..3000), ("1", 3000..3001), ("9", 3001..7000), ("10", 7000..10_000)];
+            for (name, r) in cuts.iter().rev() {
+                std::fs::write(img.join(name), &whole[r.clone()]).unwrap();
+            }
+            std::fs::write(img.join("._0"), b"junk").unwrap();
+            assert_eq!(super::super::len(&img).unwrap(), 10_000);
+            let mut f = DiscFile::open(&img).unwrap();
+            let mut all = Vec::new();
+            f.read_to_end(&mut all).unwrap();
+            assert_eq!(all, whole);
+            for at in [0u64, 2999, 3000, 3001, 6990, 9_990] {
+                let mut buf = [0u8; 20];
+                f.seek(SeekFrom::Start(at)).unwrap();
+                let n = (10_000 - at).min(20) as usize;
+                f.read_exact(&mut buf[..n]).unwrap();
+                assert_eq!(&buf[..n], &whole[at as usize..at as usize + n]);
+            }
+            f.seek(SeekFrom::End(-5)).unwrap();
+            let mut tail = Vec::new();
+            f.read_to_end(&mut tail).unwrap();
+            assert_eq!(tail, whole[9_995..]);
+            std::fs::remove_dir_all(&dir).unwrap();
         }
     }
 }
