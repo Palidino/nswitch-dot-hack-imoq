@@ -142,6 +142,15 @@ unsafe fn keep_depth(load: bool, store: bool) {
 #[cfg(not(target_os = "vita"))]
 unsafe fn keep_depth(_load: bool, _store: bool) {}
 
+/// The framebuffer that stands for the screen: 0 (the window's own) but on
+/// the Mac's `vita_view`, which draws into one of the Vita's size and
+/// shows it scaled in its window.
+pub static SCREEN_FRAMEBUFFER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn screen() -> u32 {
+    SCREEN_FRAMEBUFFER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 const GL_FRAMEBUFFER: u32 = 0x8D40;
 const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
 const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;
@@ -791,18 +800,18 @@ impl Renderer {
                 }
                 glBindFramebuffer(GL_FRAMEBUFFER, fbo);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                glBindFramebuffer(GL_FRAMEBUFFER, screen());
                 self.frame_copy = Some((tex, fbo, cw, ch));
             }
             let Some((_, fbo, _, _)) = self.frame_copy else { return };
             // The scene after the blit reads the depth back (and stores it,
             // should the frame copy again).
             glDisable(GL_SCISSOR_TEST);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, screen());
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
             glBlitFramebuffer(wx, wy, wx + ww, wy + wh, 0, 0, cw, ch, GL_COLOR_BUFFER_BIT, GL_NEAREST as u32);
             self.keep_depth(true, more);
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, screen());
             glViewport(wx, wy, ww, wh);
             glEnable(GL_SCISSOR_TEST);
             glScissor(wx, wy, ww, wh);
@@ -840,17 +849,17 @@ impl Renderer {
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB as i32, cw, ch, 0, GL_RGB, GL_UNSIGNED_BYTE, std::ptr::null());
                 glBindFramebuffer(GL_FRAMEBUFFER, fbo);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                glBindFramebuffer(GL_FRAMEBUFFER, screen());
                 *slot = Some((tex, fbo, cw, ch));
             }
             let Some((_, fbo, _, _)) = *slot else { return };
             glDisable(GL_SCISSOR_TEST);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, screen());
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
             let filter = if linear { GL_LINEAR } else { GL_NEAREST };
             glBlitFramebuffer(wx, wy, wx + ww, wy + wh, 0, 0, cw, ch, GL_COLOR_BUFFER_BIT, filter as u32);
             self.keep_depth(true, more);
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, screen());
             glViewport(wx, wy, ww, wh);
             glEnable(GL_SCISSOR_TEST);
             glScissor(wx, wy, ww, wh);

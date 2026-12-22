@@ -242,6 +242,14 @@ pub fn splash_rgb() -> Option<Vec<u8>> {
     SPLASH_RGB.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The splash again, with no screen over it (the last screen's picture
+/// would stay up while the game boots).
+pub fn splash_again() {
+    if let Some(rgb) = splash_rgb() {
+        show(&rgb);
+    }
+}
+
 /// The splash and [`show`]'s texture let go of: the game draws from here on.
 pub fn splash_done() {
     SPLASH_RGB.lock().unwrap_or_else(|e| e.into_inner()).take();

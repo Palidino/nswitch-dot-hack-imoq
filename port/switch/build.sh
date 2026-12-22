@@ -1,12 +1,13 @@
 #!/bin/sh
-# Build .hack//Infection for the Nintendo Switch as homebrew: switch-step
-# (piney_apples's crates/switch-step, the game's Session drawn with OpenGL
-# through devkitPro's Mesa) as port/switch/build/dothack-infection.nro.
+# Build .hack//IMOQ (Infection, Mutation, Outbreak, Quarantine) for the
+# Nintendo Switch as homebrew: switch-step (piney_apples's crates/switch-step,
+# the game's Session drawn with OpenGL through devkitPro's Mesa) as
+# port/switch/build/dothack-imoq.nro.
 #
 #   sh port/switch/build.sh
 #
-# The NRO holds nothing of the game's: copy your disc image to
-# sdmc:/switch/dothack/infection.iso; the first start makes its port data.
+# The NRO holds nothing of the games': copy your disc images (any .iso
+# names) to sdmc:/switch/dothack/; a game's first start makes its port data.
 #
 # Needs: Rust nightly with rust-src, LLVM's clang (Homebrew `llvm`), ffmpeg,
 # and devkitPro's Switch libraries in toolchain/ (port/switch/toolchain.sh
@@ -94,12 +95,12 @@ cp "$src/target/$target/release/switch-step" "$elf"
 ffmpeg -v error -y -i "$here/art/pic0.webp" -vf scale=1280:720:flags=lanczos -f rawvideo -pix_fmt rgb24 "$out/romfs/splash.rgb"
 ffmpeg -v error -y -i "$here/art/icon0.png" -vf scale=256:256:flags=lanczos -q:v 2 "$out/icon.jpg"
 
-"$tools/nacptool" --create ".hack//Infection" "piney apples (Switch port)" "$version" "$out/control.nacp"
-"$tools/elf2nro" "$elf" "$out/dothack-infection.nro" \
+"$tools/nacptool" --create ".hack//IMOQ" "piney apples (Switch port)" "$version" "$out/control.nacp"
+"$tools/elf2nro" "$elf" "$out/dothack-imoq.nro" \
     --nacp="$out/control.nacp" --icon="$out/icon.jpg" --romfsdir="$out/romfs"
 
-ls -l "$out/dothack-infection.nro"
-echo "On the Switch: copy $out/dothack-infection.nro to sdmc:/switch/dothack/,"
-echo "  and your disc image to sdmc:/switch/dothack/infection.iso (once)."
+ls -l "$out/dothack-imoq.nro"
+echo "On the Switch: copy $out/dothack-imoq.nro to sdmc:/switch/dothack/,"
+echo "  and your disc images there too (once; any .iso names, Infection's needed)."
 echo "Start it from the homebrew menu, best launched over a game (hold R)"
-echo "for the whole memory. The first start makes the port data in sdmc:/switch/dothack/piney."
+echo "for the whole memory. A game's first start makes its port data in sdmc:/switch/dothack/piney."

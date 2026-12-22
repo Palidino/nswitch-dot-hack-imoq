@@ -20,6 +20,7 @@ pub mod registry;
 pub mod render;
 pub mod ride_seek;
 pub mod rtownpc;
+pub mod saved;
 pub mod sinit;
 pub mod source;
 pub mod syms;

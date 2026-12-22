@@ -10,7 +10,7 @@ moved to the Switch. The engine crates are unchanged; the runner's files:
 
 | File | From the Vita | Switch changes |
 | --- | --- | --- |
-| `main.rs` | yes | SD-card paths (`sdmc:/switch/dothack/`), cores, the memory line; registers the disc for the tables (below) |
+| `main.rs` | yes | SD-card paths (`sdmc:/switch/dothack/`), cores, the memory line; registers the disc for the tables (below); the game picker drawn by `ui.rs` (below) |
 | `game.rs` | yes | sound always on; no core hop for movies |
 | `gl_draw.rs`, `gl_models.rs`, `gl_shadows.rs`, `movie.rs`, `check.rs` | yes | the desktop-GL path (the one the Mac's OSMesa probes check): GLSL `#version 120`, no GXM depth store/load; `c_char` for GL strings (unsigned on aarch64) |
 | `bench.rs` | yes | none |
@@ -39,6 +39,19 @@ the disc (`piney_build::use_disc`, then `piney_data::store::use_disc` once
 `piney_build::image_data` has made the port data), and the tables are read
 from `sdmc:/switch/dothack/piney/`, as the desktop launcher does. Nothing of
 the game's is in the NRO.
+
+### The four games
+
+As on the Vita: every `.iso` in `sdmc:/switch/dothack/` is opened and told
+apart by its disc (`main.rs` `images`; macOS's `._` files skipped, a file
+named for its game first between two copies). With more than one game
+there, `pick_disc` asks after the cross-save screens (a button each, the
+last pick from `game.txt` chosen at first, B quits); the test modes play the
+last pick. A later volume's port data is made with Infection's disc
+registered too (and the other volumes found, for a full search), in under a
+minute from piney-gen's saved locations (`piney-gen/saved/`); while it is
+made, `ui::working` says "Preparing .hack//X". The port data folder is
+`piney/data/<game>-<size>`, an older one named for the file still used.
 
 ## The toolchain
 
@@ -99,7 +112,7 @@ picture (`present::show`). The D-pad or left stick moves, A presses, B backs out
 `ui::fatal` uses the same screens for a boot that can't go on (no disc
 image or an unreadable one, the port data not made, the game's thread
 stopped): the reason and a Quit button, in place of the red screen.
-They run after the port data and before the game (not with the `story` /
+They run before the game picker and the port data (not with the `story` /
 `bench` flags); uploads run on a thread at priority 0x3B on the mixer's
 core, `SETTLE` after the card's last write (`card::WRITES`). HTTPS is
 ureq + rustls with ring's assembly (build.sh's ring copy) and webpki-roots.

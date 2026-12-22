@@ -148,15 +148,18 @@ pub fn shape(words: &[u32]) -> Vec<u32> {
 /// side of it; the blocks sorted, adjacent ones joined, and a final
 /// `(len(a), len(b), 0)`.
 pub fn matching_blocks<T: Eq + Hash + Copy>(a: &[T], b: &[T]) -> Vec<(usize, usize, usize)> {
-    let mut b2j: HashMap<T, Vec<usize>> = HashMap::new();
+    let mut b2j: HashMap<T, Vec<usize>, foldhash::fast::FixedState> = HashMap::default();
     for (j, &x) in b.iter().enumerate() {
         b2j.entry(x).or_default().push(j);
     }
-    let longest = |alo: usize, ahi: usize, blo: usize, bhi: usize| -> (usize, usize, usize) {
+    // difflib's `j2len` (the match ending at each `j` of the row before)
+    // and `newj2len` as flat rows over `b`, with the places set noted so
+    // they go back to 0: a map a row was most of the generator's time.
+    let (mut row, mut next) = (vec![0usize; b.len()], vec![0usize; b.len()]);
+    let (mut set, mut next_set) = (Vec::new(), Vec::new());
+    let mut longest = |alo: usize, ahi: usize, blo: usize, bhi: usize| -> (usize, usize, usize) {
         let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0);
-        let mut j2len: HashMap<usize, usize> = HashMap::new();
         for (i, x) in a.iter().enumerate().take(ahi).skip(alo) {
-            let mut next = HashMap::new();
             if let Some(js) = b2j.get(x) {
                 for &j in js {
                     if j < blo {
@@ -165,15 +168,25 @@ pub fn matching_blocks<T: Eq + Hash + Copy>(a: &[T], b: &[T]) -> Vec<(usize, usi
                     if j >= bhi {
                         break;
                     }
-                    let k = j.checked_sub(1).and_then(|p| j2len.get(&p)).copied().unwrap_or(0) + 1;
-                    next.insert(j, k);
+                    let k = j.checked_sub(1).map_or(0, |p| row[p]) + 1;
+                    next[j] = k;
+                    next_set.push(j);
                     if k > bestsize {
                         (besti, bestj, bestsize) = (i + 1 - k, j + 1 - k, k);
                     }
                 }
             }
-            j2len = next;
+            for &j in &set {
+                row[j] = 0;
+            }
+            set.clear();
+            std::mem::swap(&mut row, &mut next);
+            std::mem::swap(&mut set, &mut next_set);
         }
+        for &j in &set {
+            row[j] = 0;
+        }
+        set.clear();
         // Nothing is junk: only equal neighbours extend the match.
         while besti > alo && bestj > blo && a[besti - 1] == b[bestj - 1] {
             (besti, bestj, bestsize) = (besti - 1, bestj - 1, bestsize + 1);

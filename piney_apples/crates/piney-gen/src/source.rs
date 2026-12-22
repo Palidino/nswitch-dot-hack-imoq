@@ -108,6 +108,11 @@ pub fn syms(v: Vol) -> Result<Option<(String, String)>, String> {
     if let Some(t) = MADE.with(|m| m.borrow().get(&v).cloned()) {
         return Ok(Some((t, format!("{}'s carried names", v.tag()))));
     }
+    // Saved for these discs: no transfer.
+    if let Some(text) = crate::saved::syms_text(v)? {
+        MADE.with(|m| m.borrow_mut().insert(v, text.clone()));
+        return Ok(Some((text, format!("{}'s saved names", v.tag()))));
+    }
     // The transfer opens the volume's programs without names; they are
     // dropped after, so the ones opened next carry them.
     MAKING.with(|m| m.borrow_mut().push(v));
@@ -116,6 +121,7 @@ pub fn syms(v: Vol) -> Result<Option<(String, String)>, String> {
     crate::volume::forget(v);
     crate::xfer::forget(v);
     let text = text?;
+    crate::saved::note_syms(v, &text)?;
     MADE.with(|m| m.borrow_mut().insert(v, text.clone()));
     Ok(Some((text, format!("{}'s carried names", v.tag()))))
 }

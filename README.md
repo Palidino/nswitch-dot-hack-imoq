@@ -1,16 +1,18 @@
-# nswitch-dot-hack-imoq
+# .hack//IMOQ for the Nintendo Switch
 
-A native Nintendo Switch homebrew port of **.hack//Infection** (PS2, 2002),
-played from your own copy of the game, built as an **NRO** for the
-homebrew menu.
+A native Nintendo Switch homebrew port of the four .hack games (PS2,
+2002-2003): **.hack//Infection**, **Mutation**, **Outbreak** and
+**Quarantine**, played from your own copies of the games, built as an
+**NRO** for the homebrew menu. Infection is the furthest along; the other
+three are in early testing.
 
 There is no emulation here. The game runs on
 [piney apples](https://github.com/Toyz/piney_apples), a Rust rewrite of the
-.hack games' engine that plays the original disc. This is the
+.hack games' engine that plays the original discs. This is the
 [Vita port](https://github.com/Palidino/dot_hack_imoq) moved to the Switch: the same engine
 and the same GPU drawing code (its desktop OpenGL path), with the console
 around it rewritten for libnx. No game data ships with it: the game is read
-from your disc image at run time.
+from your disc images at run time.
 
 ## Status
 
@@ -26,13 +28,14 @@ what follows comes over from the Vita port, where it is checked further:
   movies
 - Sound: the PS2 mixer rendered on its own core into audout (48 kHz stereo)
 - Widescreen in The World, the game's own 3D cutscenes, the title, the
-  desktop and The World's top page, as on the Vita
+  desktop and The World's top page, as on the Vita (Mutation's title too)
 - HD textures from a PCSX2 texture pack (Switch only; see below)
 
 Not done yet:
 
 - Much of the game has not been played on the Switch: the fields, frame
   rates in busier scenes
+- Mutation, Outbreak and Quarantine have not been tried on the Switch
 - Docked play is drawn at 720p, scaled up
 
 If something goes wrong, `sdmc:/switch/dothack/log.txt` and `watch.txt`
@@ -42,9 +45,15 @@ say how far it got and which thread stopped.
 
 - A Switch that runs homebrew (Atmosphère) with the homebrew menu
 - A disc image (`.iso`) of the North American **.hack//Infection**
-  (SLUS-20267), dumped from a disc you own. It is about 2.6 GB, so it fits
-  on a FAT32 card.
-- About 2.7 GB free on the SD card
+  (SLUS-20267), dumped from a disc you own. It is about 2.6 GB.
+- Optionally, the later parts, which are in early testing: **.hack//Mutation**
+  (SLUS-20562, about 3.7 GB), **.hack//Outbreak** (SLUS-20563, 3.8 GB) and
+  **.hack//Quarantine** (SLUS-20564, 4.5 GB). Each needs Infection's disc
+  image beside it. Quarantine's is over FAT32's 4 GB limit: on a FAT32
+  card it has to be split the way Switch homebrew splits big files (a
+  folder of parts with the archive bit set, which the system reads as one
+  file), or the card formatted exFAT.
+- Free space on the SD card for the images you copy, plus a few MB
 
 ## Building
 
@@ -71,22 +80,26 @@ The build runs on macOS (Apple Silicon); Linux should work with
    sh port/switch/build.sh
    ```
 
-   This writes `port/switch/build/dothack-infection.nro`. It contains
+   This writes `port/switch/build/dothack-imoq.nro`. It contains
    nothing from the game.
 
 ## Installing
 
-1. Copy `dothack-infection.nro` to `sdmc:/switch/dothack/`.
-2. Copy your disc image to `sdmc:/switch/dothack/infection.iso`.
-3. Start **.hack//Infection** from the homebrew menu. Launch the menu over
+1. Copy `dothack-imoq.nro` to `sdmc:/switch/dothack/` (an older
+   `dothack-infection.nro` there can be deleted; saves and data stay).
+2. Copy your disc images into `sdmc:/switch/dothack/`. Any names ending in
+   `.iso` work: the game reads which game each one is from the disc.
+3. Start **.hack//IMOQ** from the homebrew menu. Launch the menu over
    a game (hold R while starting one) rather than from the album: an applet
-   gets far less memory than a game's slot.
+   gets far less memory than a game's slot. With more than one disc image
+   there, it asks which game to play, after the cross-save screens (the
+   last one played is picked at first).
 
-The first start takes longer: the game makes the data it needs from your
+A game's first start takes longer: it makes the data it needs from your
 disc image (its event scripts and tables, in `sdmc:/switch/dothack/piney/`).
 Saves go in `sdmc:/switch/dothack/card/`.
-If the disc image is missing, misnamed or can't be read, the game says so
-on screen (and names any other `.iso` it finds in the folder).
+If no disc image is there or one can't be read, the game says so on
+screen.
 
 ## HD textures (optional)
 
@@ -178,7 +191,7 @@ see `docs/switch.md`.
   and [PCSX2](https://github.com/PCSX2/pcsx2), whose texture names the HD
   loader follows
 
-.hack//Infection is © CyberConnect2 and Bandai Namco. This project is not
+The .hack games are © CyberConnect2 and Bandai Namco. This project is not
 affiliated with or endorsed by them, and contains none of the game's data.
 
 ## License

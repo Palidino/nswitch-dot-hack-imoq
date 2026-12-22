@@ -32,6 +32,14 @@ cc = "1"
 [dev-dependencies]
 # field_probe's reference picture: the desktop's wgpu renderer.
 piney-gs = { path = "../piney-gs" }
+# vita_view (the Vita's drawing in a window on the Mac): the window, its
+# OpenGL context, the keyboard and pads, and the sound through cpal.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+# The Mac's legacy OpenGL 2.1 context (NSOpenGLContext), made directly:
+# glutin asks for the core profiles only.
+objc2 = "0.6"
+piney-controls.workspace = true
+piney-audio = { path = "../piney-audio", features = ["output"] }
 
 [features]
 # The gl_probe example: gl_draw against Mesa's software OSMesa on a PC.
@@ -55,6 +63,9 @@ required-features = ["osmesa"]
 [[example]]
 name = "read_probe"
 required-features = ["osmesa"]
+
+[[example]]
+name = "vita_view"
 
 [package.metadata.vita]
 title_id = "DHACK0003"

@@ -28,10 +28,13 @@ type Values = Rc<Vec<Value>>;
 type Rows = Rc<Vec<(u32, u32, u32, u32)>>;
 /// A code range: its start, its words and their opcode keys.
 type Code = Rc<(u32, Vec<u32>, Vec<u16>)>;
+/// Where each opcode key is in a code range, in order.
+type AtKey = Rc<Vec<Vec<u32>>>;
 
 thread_local! {
     static CARRY: RefCell<HashMap<Vol, Rows>> = RefCell::new(HashMap::new());
     static CODE: RefCell<HashMap<(Vol, Option<&'static str>), Code>> = RefCell::new(HashMap::new());
+    static AT_KEY: RefCell<HashMap<(Vol, Option<&'static str>), AtKey>> = RefCell::new(HashMap::new());
     static EXTRACTED: RefCell<HashMap<(String, Vol), Values>> = RefCell::new(HashMap::new());
 }
 
@@ -132,6 +135,23 @@ fn code(v: Vol, overlay: Option<&'static str>) -> Code {
     })
 }
 
+/// [`code`]'s keys indexed: the places of each, ascending.
+fn at_key(v: Vol, overlay: Option<&'static str>) -> AtKey {
+    AT_KEY.with(|c| {
+        c.borrow_mut()
+            .entry((v, overlay))
+            .or_insert_with(|| {
+                let d = code(v, overlay);
+                let mut at = vec![Vec::new(); 1 << 14];
+                for (k, &key) in d.2.iter().enumerate() {
+                    at[usize::from(key)].push(k as u32);
+                }
+                Rc::new(at)
+            })
+            .clone()
+    })
+}
+
 /// (index of the lui, of its low half, the address built); a `$gp`-relative
 /// access is its own pair.
 fn pairs(ws: &[u32], gp: Option<u32>) -> Vec<(usize, usize, u32)> {
@@ -172,6 +192,7 @@ fn by_code_window(v: Vol, overlay: Option<&'static str>, inf: u32, window: usize
     let d = code(v, overlay);
     let vgp = ctx(v, overlay).p.gp;
     let (vws, vkeys) = (&d.1, &d.2);
+    let at = at_key(v, overlay);
     let mut found = std::collections::BTreeSet::new();
     for (si, sj) in sites {
         let (a, b) = (si.saturating_sub(window), (sj + window + 1).min(i.1.len()));
@@ -179,8 +200,15 @@ fn by_code_window(v: Vol, overlay: Option<&'static str>, inf: u32, window: usize
         if vws.len() < want.len() {
             continue;
         }
-        for k in 0..vws.len() - want.len() {
-            if vkeys[k] != want[0] || &vkeys[k..k + want.len()] != want {
+        // The places the window's rarest key is at, less its place in the
+        // window: the windows that can match, in the order the scan of
+        // every place found them.
+        let (off, rare) = want.iter().enumerate().min_by_key(|&(_, &key)| at[usize::from(key)].len()).unwrap();
+        for k in at[usize::from(*rare)].iter().filter_map(|&p| (p as usize).checked_sub(off)) {
+            if k >= vws.len() - want.len() {
+                break;
+            }
+            if &vkeys[k..k + want.len()] != want {
                 continue;
             }
             let (lui, low) = (vws[k + si - a], vws[k + sj - a]);
@@ -270,7 +298,9 @@ pub fn extract(g: &Group, v: Vol) -> Result<Rc<Vec<Value>>, String> {
     }
     crate::volume::load(Vol::Inf)?;
     crate::volume::load(v)?;
-    let inf = if v == Vol::Inf { None } else { Some(extract(g, Vol::Inf)?) };
+    // Infection's values, for choosing among candidates: only when a pick
+    // is not saved.
+    let mut inf: Option<Rc<Vec<Value>>> = None;
     let mut out = Vec::new();
     let mut found: HashMap<&str, u32> = HashMap::new();
     for (i, e) in g.entries.iter().enumerate() {
@@ -295,6 +325,11 @@ pub fn extract(g: &Group, v: Vol) -> Result<Rc<Vec<Value>>, String> {
             found.insert(e.name, infa);
             continue;
         }
+        if let Some(va) = crate::saved::pick(v, g.name, i) {
+            out.push(read_at(g, e, &c, va)?);
+            found.insert(e.name, va);
+            continue;
+        }
         let first = locate(v, e.overlay, infa)?;
         let mut cands: Vec<u32> = first.into_iter().collect();
         if !(e.carried && first.is_some()) {
@@ -316,6 +351,9 @@ pub fn extract(g: &Group, v: Vol) -> Result<Rc<Vec<Value>>, String> {
             let why = if errors.is_empty() { "not found: give it a finder".to_string() } else { errors.join("; ") };
             return Err(format!("{}: {}.{} (Infection 0x{infa:08x}): {why}", v.tag(), g.name, e.name));
         }
+        if inf.is_none() {
+            inf = Some(extract(g, Vol::Inf)?);
+        }
         let want = &inf.as_ref().unwrap()[i];
         let mut best = 0;
         let mut score = tried[0].1.likeness(want);
@@ -326,6 +364,7 @@ pub fn extract(g: &Group, v: Vol) -> Result<Rc<Vec<Value>>, String> {
             }
         }
         let (va, val) = tried.swap_remove(best);
+        crate::saved::note_pick(v, g.name, i, va);
         out.push(val);
         found.insert(e.name, va);
     }

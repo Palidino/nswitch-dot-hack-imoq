@@ -673,7 +673,14 @@ pub fn cached(v: Vol) -> Result<Rows, String> {
         if let Some(c) = MADE.with(|m| m.borrow().get(&v).cloned()) {
             return Ok((*c).clone());
         }
-        let c = Rc::new(carry(v)?);
+        let c = match crate::saved::carry(v) {
+            Some(rows) => Rc::new(rows),
+            None => {
+                let rows = carry(v)?;
+                crate::saved::note_carry(v, &rows);
+                Rc::new(rows)
+            }
+        };
         MADE.with(|m| m.borrow_mut().insert(v, c.clone()));
         return Ok((*c).clone());
     }

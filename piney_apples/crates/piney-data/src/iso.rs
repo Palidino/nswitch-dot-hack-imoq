@@ -65,14 +65,18 @@ impl Iso {
             return format_err("no primary volume descriptor at sector 16");
         }
         let root = record(&pvd[156..190], "")?.ok_or_else(|| Error::Format("empty root record".into()))?;
-        Ok(Iso {
+        let mut iso = Iso {
             source: Source::Image(file),
-            data: crate::home::image_data(path),
+            data: None,
             root,
             volume: None,
             deny_executable: false,
             image: Some(path.to_path_buf()),
-        })
+        };
+        // The port data's folder is named for the disc's game.
+        let volume = iso.volume().ok();
+        iso.data = crate::home::image_data_for(path, volume);
+        Ok(iso)
     }
 
     /// The disc with every read of its boot executable (`SLUS_*`) failing:

@@ -173,11 +173,25 @@ pub fn build() -> Option<PathBuf> {
     places().map(|p| p.build())
 }
 
-/// Where a disc image's port data lives ([`Places::image_data`]).
+/// Where a disc image's port data lives ([`Places::image_data`]): named
+/// for the game on the disc (`infection-9ae30000`), so the image's file can
+/// have any name.
 pub fn image_data(image: &Path) -> Option<PathBuf> {
+    let volume = crate::iso::Iso::open(image).ok().and_then(|mut i| i.volume().ok());
+    image_data_for(image, volume)
+}
+
+/// [`image_data`] with the disc's game already known (None: not one of the
+/// four, named for the file). A folder made before, named for the image's
+/// file, is used while it is there.
+pub(crate) fn image_data_for(image: &Path, volume: Option<crate::volume::Volume>) -> Option<PathBuf> {
     let len = crate::disc_file::len(image).ok()?;
     let stem = image.file_stem()?.to_string_lossy().into_owned();
-    places().map(|p| p.image_data(&stem, len))
+    let places = places()?;
+    let by_file = places.image_data(&stem, len);
+    let Some(v) = volume else { return Some(by_file) };
+    let by_game = places.image_data(&v.name().to_ascii_lowercase(), len);
+    Some(if !by_game.is_dir() && by_file.join("EVENTS.EVS").is_file() { by_file } else { by_game })
 }
 
 #[cfg(test)]

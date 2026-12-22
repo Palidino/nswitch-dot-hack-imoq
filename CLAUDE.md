@@ -1,15 +1,16 @@
-# switch-dothack
+# .hack//IMOQ for the Switch (repo folder switch-dothack)
 
-Porting .hack//Infection (PS2, SLUS-20267) to the Nintendo Switch as
-homebrew (an NRO), from the Vita port in `../vita-dothack`. The game logic
+Porting the four .hack games (PS2: Infection SLUS-20267, Mutation 20562,
+Outbreak 20563, Quarantine 20564) to the Nintendo Switch as homebrew (an
+NRO), from the Vita port in `../vita-dothack`; Infection first. The game logic
 is piney_apples (`piney_apples/`, a copy of vita-dothack's); the Switch
 runner is its crate `crates/switch-step` (made from `crates/vita-step`).
 README.md is the public overview; docs/switch.md how it fits together.
 
 ## State (2026-12-09)
 
-- `sh port/switch/build.sh` -> `port/switch/build/dothack-infection.nro`
-  (~19 MB). Runs on the user's console (2026-12-09): logos, movies, title,
+- `sh port/switch/build.sh` -> `port/switch/build/dothack-imoq.nro`
+  (~25 MB; named `dothack-infection.nro` before 2026-12-21). Runs on the user's console (2026-12-09): logos, movies, title,
   in-game with sound and sticks. The first runs hung at the first logo
   movie with the Vita's core layout (the game's thread hopping to core 0
   for movies); fixed by loosening it (docs/switch.md). No emulator on this
@@ -124,3 +125,16 @@ README.md is the public overview; docs/switch.md how it fits together.
   patches rewrite it). On the console (user, 2026-12-21): a Vita and a
   Switch with different saves, one picked at the conflict, then both
   stayed in sync.
+- 2026-12-21: vita 8ccda4fb-8fbd6021 (10 commits): the game picker and
+  disc images found by content (any `.iso` name; `main.rs` `images` /
+  `pick_disc`, last pick in `sdmc:/switch/dothack/game.txt`; the picker
+  is a `ui.rs` screen with four buttons, `ui::working` while a later
+  volume's port data is made), piney-gen's saved locations for all four
+  discs, data folders named for the game (`home::image_data`), Mutation's
+  wide title / menu fade / static, vita_view (a Mac tool, copied, not
+  used here) and its `gl_draw::SCREEN_FRAMEBUFFER`, the rename to
+  .hack//IMOQ (`dothack-imoq.nro`, title `.hack//IMOQ`; the SD folder
+  stays `sdmc:/switch/dothack/`) and the new art (no Infection title).
+  The Vita's `dialog.rs` is its own; ours is `ui.rs`. Quarantine's image
+  (4.5 GB) needs exFAT or an archive-bit split on the Switch: untested.
+  Built; not yet run on the console. Vita master synced at 8fbd6021.

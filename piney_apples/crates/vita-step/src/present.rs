@@ -119,6 +119,12 @@ pub fn dialog_frame() {
     draw_splash(true);
 }
 
+/// The splash again, with no dialog over it (the last dialog's picture
+/// would stay up while the port data is made).
+pub fn splash_again() {
+    draw_splash(false);
+}
+
 /// The splash's texture let go of: the game draws from here on.
 pub fn splash_done() {
     let tex = SPLASH_TEXTURE.swap(0, std::sync::atomic::Ordering::Relaxed);
@@ -153,7 +159,9 @@ fn draw_splash(dialog: bool) {
     // draw.
     unsafe {
         if tex == 0 {
-            // No splash: a dark screen under the dialog.
+            // No splash: a dark screen under the dialog (the whole of it,
+            // after the game's draws too).
+            glDisable(GL_SCISSOR_TEST);
             glClearColor(0.05, 0.05, 0.08, 1.0);
             glClear(GL_COLOR_BUFFER_BIT);
             vglSwapBuffers(u8::from(dialog));
@@ -405,19 +413,17 @@ pub fn finish() {
     unsafe { glFinish() }
 }
 
-/// The game could not start: a red screen (the reason is on the TTY) until
-/// L + R + SELECT + START.
-pub fn failed() -> ! {
-    loop {
-        // SAFETY: as in `swap`.
-        unsafe {
-            glClearColor(0.5, 0.0, 0.0, 1.0);
-            glClear(GL_COLOR_BUFFER_BIT);
-            vglSwapBuffers(0);
-        }
-        let raw = poll();
-        if raw.buttons.bits() & 0x090c == 0x090c {
-            quit();
-        }
-    }
+/// L + R + SELECT + START, held: quit.
+pub fn quit_held() -> bool {
+    poll().buttons.bits() & 0x090c == 0x090c
+}
+
+/// The game can't go on: `msg` on the screen (the system's message
+/// dialog) until OK, then the app closes. The TTY has it too.
+pub fn failed(msg: &str) -> ! {
+    eprintln!("vita-step: {}", msg.replace('\n', " "));
+    #[cfg(target_os = "vita")]
+    crate::dialog::fatal(msg);
+    #[cfg(not(target_os = "vita"))]
+    quit()
 }

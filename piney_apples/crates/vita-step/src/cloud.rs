@@ -16,7 +16,6 @@
 //! mixer's core. The link and the sync's state are in [`CLOUD`].
 #![allow(unsafe_code)]
 
-use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -24,14 +23,8 @@ use std::time::{Duration, Instant};
 use piney_cloud::github::{self, Poll};
 use piney_cloud::{Api, Choice, Cloud, Error, Step};
 
+use crate::dialog::{Buttons, choose, dialog, note, tell, working};
 use crate::present;
-
-unsafe extern "C" {
-    fn vita_step_dialog_open(msg: *const i8, ty: i32, b1: *const i8, b2: *const i8, b3: *const i8) -> i32;
-    fn vita_step_dialog_status() -> i32;
-    fn vita_step_dialog_end() -> i32;
-    fn vita_step_dialog_close();
-}
 
 /// The cross saves' own folder: `link.json` (the GitHub token, scope
 /// `gist`, and the gist's id), `synced.json`, `backups/`, `no-prompt`.
@@ -48,83 +41,6 @@ fn cloud() -> Cloud {
     Cloud::new(CLOUD, crate::CARD, DEVICE)
 }
 
-/// `SceMsgDialogButtonType`.
-#[derive(Clone, Copy)]
-enum Buttons {
-    Ok = 0,
-    YesNo = 1,
-    None = 2,
-    Cancel = 4,
-    Three = 5,
-}
-
-/// The button a dialog ended with: 1 (OK, Yes, the first of three), 2 (No,
-/// the second), 3 (the third), 0 (none: closed, or Cancel).
-type Pressed = i32;
-
-/// Shows `msg` and waits, drawing the splash under it, until a button is
-/// pressed, or `done` says to close it (checked a frame at a time).
-fn dialog(msg: &str, buttons: Buttons, labels: [&str; 3], mut done: impl FnMut() -> bool) -> Pressed {
-    let c = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
-    let (m, l) = (c(msg), labels.map(c));
-    // SAFETY: the strings are copied by the shim before it returns.
-    let r = unsafe { vita_step_dialog_open(m.as_ptr(), buttons as i32, l[0].as_ptr(), l[1].as_ptr(), l[2].as_ptr()) };
-    if r < 0 {
-        eprintln!("vita-step: cloud: message dialog: {r:#x}");
-        return 0;
-    }
-    let mut closing = false;
-    loop {
-        present::dialog_frame();
-        // SAFETY: the dialog opened above is the only one.
-        let status = unsafe { vita_step_dialog_status() };
-        if status == 2 {
-            // SAFETY: as above; finished.
-            return unsafe { vita_step_dialog_end() };
-        }
-        if !closing && done() {
-            closing = true;
-            // SAFETY: as above.
-            unsafe { vita_step_dialog_close() };
-        }
-    }
-}
-
-/// `msg` with OK.
-fn tell(msg: &str) {
-    dialog(msg, Buttons::Ok, ["", "", ""], || false);
-}
-
-/// `msg` with OK, gone by itself after `secs`.
-fn note(msg: &str, secs: u64) {
-    let until = Instant::now() + Duration::from_secs(secs);
-    dialog(msg, Buttons::Ok, ["", "", ""], || Instant::now() >= until);
-}
-
-/// `msg` with three buttons.
-fn choose(msg: &str, labels: [&str; 3]) -> Pressed {
-    dialog(msg, Buttons::Three, labels, || false)
-}
-
-/// `msg` (no buttons) shown while `work` runs on a thread of its own.
-fn working<T: Send + 'static>(msg: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
-    let (tx, rx) = mpsc::channel();
-    let t = std::thread::Builder::new().name("cloud".into()).stack_size(1 << 20).spawn(move || {
-        let _ = tx.send(work());
-    });
-    if t.is_err() {
-        eprintln!("vita-step: cloud: no thread");
-    }
-    let mut got = None;
-    dialog(msg, Buttons::None, ["", "", ""], || {
-        if got.is_none() {
-            got = rx.try_recv().ok();
-        }
-        got.is_some()
-    });
-    got.or_else(|| rx.recv().ok()).expect("the cloud thread answers")
-}
-
 /// Before the game starts: the link offer, the menu, or the sync
 /// ([module docs](self)). Never fails: the game starts after it whatever
 /// happened.
@@ -137,7 +53,6 @@ pub fn at_boot() {
         Some(l) if select => menu(&c, &l.login),
         Some(_) => sync(&c),
     }
-    present::splash_done();
 }
 
 const ABOUT: &str = "Cross saves keep your memory card in a secret gist on your GitHub account, so your game goes \

@@ -42,7 +42,7 @@ const TITLE_EVERY: u64 = 30;
 
 /// Boots the game on its thread; returns the disc's archive once it has
 /// booted, and where its frames come. `hud`: [`piney_desktop::HUD_WIDE`]
-/// in The World. A boot that fails shows the failure screen.
+/// in The World. A boot that fails says why on the screen and closes.
 pub fn start(disc: &'static str, pad: Arc<Mutex<Raw>>, hud: f32) -> (Arc<Archive>, Receiver<Stepped>) {
     let (booted_tx, booted) = std::sync::mpsc::sync_channel(1);
     // No frame waits: the next is stepped while this one is drawn.
@@ -52,21 +52,12 @@ pub fn start(disc: &'static str, pad: Arc<Mutex<Raw>>, hud: f32) -> (Arc<Archive
         .stack_size(4 << 20)
         .spawn(move || run(disc, pad, hud, booted_tx, frames_tx));
     if let Err(e) = spawned {
-        eprintln!("vita-step: the game's thread: {e}");
-        crate::present::failed();
+        crate::present::failed(&format!("The game could not start:\n{e}"));
     }
     match booted.recv() {
         Ok(Ok(archive)) => (archive, frames),
-        Ok(Err(e)) => {
-            // No text on the screen yet: the reason goes to the TTY and the
-            // screen is red until START + SELECT.
-            eprintln!("vita-step: {e}");
-            crate::present::failed();
-        }
-        Err(_) => {
-            eprintln!("vita-step: the game's thread stopped while booting");
-            crate::present::failed();
-        }
+        Ok(Err(e)) => crate::present::failed(&format!("The game could not start:\n{e}")),
+        Err(_) => crate::present::failed("The game stopped while starting."),
     }
 }
 

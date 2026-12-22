@@ -183,11 +183,10 @@ pub fn work_image(v: Volume) -> PathBuf {
 
 /// A group's file for a volume.
 fn bytes(v: Volume, name: &str) -> Vec<u8> {
+    // Infection's are built into the Vita's app; the later volumes' are
+    // read from their discs ([`use_disc`]), as elsewhere.
     #[cfg(target_os = "vita")]
-    {
-        if v != Volume::Inf {
-            panic!("{v} tables are not in this Vita build");
-        }
+    if v == Volume::Inf {
         return match name {
             "area" => include_bytes!("../../../work/data/infection/TABLES/area.bin").to_vec(),
             "battle" => include_bytes!("../../../work/data/infection/TABLES/battle.bin").to_vec(),

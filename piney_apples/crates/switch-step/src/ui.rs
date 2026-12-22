@@ -207,13 +207,18 @@ impl Ui {
     /// Shows `msg` with `buttons` and waits, a frame at a time, until one
     /// is pressed (A), B is, or `done` says to close the screen. With no
     /// buttons only `done` ends it.
-    pub fn dialog(&mut self, msg: &str, buttons: &[&str], mut done: impl FnMut() -> bool) -> Pressed {
+    pub fn dialog(&mut self, msg: &str, buttons: &[&str], done: impl FnMut() -> bool) -> Pressed {
+        self.dialog_at(msg, buttons, 0, done)
+    }
+
+    /// [`dialog`](Self::dialog) with button `start` (from 0) chosen at first.
+    pub fn dialog_at(&mut self, msg: &str, buttons: &[&str], start: usize, mut done: impl FnMut() -> bool) -> Pressed {
         let hint = match buttons.len() {
             0 => String::new(),
             1 => format!("A: {}", buttons[0]),
             _ => "Left / Right: move     A: select     B: back".to_owned(),
         };
-        let mut chosen = 0usize;
+        let mut chosen = start.min(buttons.len().saturating_sub(1));
         // Buttons already down when the screen opens (the last screen's A)
         // count only once let go of.
         let mut held = present::poll().buttons;
@@ -265,6 +270,26 @@ impl Ui {
             }
         }
     }
+}
+
+/// `msg` (no buttons, dots after it) shown while `work` runs on a thread
+/// of its own; its answer.
+pub fn working<T: Send + 'static>(msg: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("working".into()).stack_size(1 << 20).spawn(move || {
+        let _ = tx.send(work());
+    });
+    if let Err(e) = spawned {
+        fatal(&format!("The game could not start:\n{e}"));
+    }
+    let mut got = None;
+    Ui::new().dialog(msg, &[], || {
+        if got.is_none() {
+            got = rx.try_recv().ok();
+        }
+        got.is_some()
+    });
+    got.or_else(|| rx.recv().ok()).unwrap_or_else(|| fatal("The game stopped while starting."))
 }
 
 /// The game can't start: `msg` with a Quit button, until it (or B) is

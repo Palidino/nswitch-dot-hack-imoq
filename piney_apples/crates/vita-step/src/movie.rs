@@ -220,7 +220,7 @@ impl MovieGl {
             glViewport(0, 0, w, h);
             glUseProgram(m.convert);
             quad(m.quads[0]);
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, crate::gl_draw::SCREEN_FRAMEBUFFER.load(std::sync::atomic::Ordering::Relaxed));
             // The picture over the view.
             glClearColor(0.0, 0.0, 0.0, 1.0);
             glClear(GL_COLOR_BUFFER_BIT);
@@ -334,7 +334,7 @@ fn make((w, h): (i32, i32)) -> Result<Made, String> {
         glGenFramebuffers(1, &mut fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rgb, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, crate::gl_draw::SCREEN_FRAMEBUFFER.load(std::sync::atomic::Ordering::Relaxed));
         Ok(Made { convert, show, quads, sets, rgb, fbo, dims: (w, h), next: 0 })
     }
 }

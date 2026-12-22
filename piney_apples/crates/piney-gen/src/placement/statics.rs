@@ -224,20 +224,32 @@ fn scenes_for(named: &[(String, Vec<String>)], v: Vol) -> Result<Vec<Vec<String>
         None => piney_data::archive::Archive::new(crate::source::read(v, "DATA/DATA.BIN")?),
     }
     .map_err(|e| e.to_string())?;
-    let mut found = vec![Vec::new(); named.len()];
-    for m in archive.members() {
+    let members = archive.members();
+    let stem = |i: usize| {
+        let stem = members[i].name.to_lowercase();
+        stem.rsplit_once('.').map_or(stem.as_str(), |(s, _)| s).to_string()
+    };
+    // Saved for these discs (piney-gen's `saved`): which members, without
+    // inflating every one.
+    if let Some(saved) = crate::saved::scenes(v)
+        && saved.len() == named.len()
+        && saved.iter().flatten().all(|&i| (i as usize) < members.len())
+    {
+        return Ok(saved.iter().map(|ms| ms.iter().map(|&i| stem(i as usize)).collect()).collect());
+    }
+    let mut found: Vec<Vec<u32>> = vec![Vec::new(); named.len()];
+    for (i, m) in members.iter().enumerate() {
         let Ok(bytes) = archive.inflate(m) else { continue };
         let Ok(c) = piney_data::ccs::Ccs::parse(bytes) else { continue };
         let names: std::collections::HashSet<&str> = c.objects.iter().map(|o| o.name.as_str()).collect();
-        let stem = m.name.to_lowercase();
-        let stem = stem.rsplit_once('.').map_or(stem.as_str(), |(s, _)| s).to_string();
         for (k, (_, wanted)) in named.iter().enumerate() {
             if !wanted.is_empty() && wanted.iter().all(|w| names.contains(w.as_str())) {
-                found[k].push(stem.clone());
+                found[k].push(i as u32);
             }
         }
     }
-    Ok(found)
+    crate::saved::note_scenes(v, &found);
+    Ok(found.iter().map(|ms| ms.iter().map(|&i| stem(i as usize)).collect()).collect())
 }
 
 /// `DrawPass` from a row's type.
