@@ -130,7 +130,8 @@ kept. A refused token relinks to the same account's gist with the sync
 state kept (`Cloud::relink`). In the game, a refused token or a failed
 upload pauses it under a screen over its last frame (`cloud::take_warning`
 in the frame loop, `ui::Ui::over`, `sound::PAUSED` for silence), once per
-failure, "Not this session" for none; failed uploads are tried every 60 s.
+failure, as Yes / No (Yes relinks, or tries the upload again now; No: no
+more warnings until the game restarts); failed uploads are tried every 60 s.
 The `cloudwarn` flag file (`relink` or `offline`) shows one 20 s in.
 They run before the game picker and the port data (not with the `story` /
 `bench` flags); uploads run on a thread at priority 0x3B on the mixer's

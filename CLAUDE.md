@@ -154,3 +154,5 @@ README.md is the public overview; docs/switch.md how it fits together.
   built; screens rendered on the Mac; not yet run on the console. Vita
   files copied: piney-cloud lib.rs, `.cargo/config.toml` (SceRtc), and
   vita-step's cloud / gl_draw / main / present / sound.
+  Then (same day) the Vita's simpler warnings: Yes / No for both (Relink
+  now? / Try again now?; No silences them until restart).

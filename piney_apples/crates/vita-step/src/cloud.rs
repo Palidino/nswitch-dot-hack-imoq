@@ -317,8 +317,9 @@ pub fn warn_in_game(w: Warn) {
     match w {
         Warn::Relink => {
             let msg = "Cross saves: GitHub no longer accepts this Vita's sign-in (it expired or was revoked), so \
-                       your last save is only on this Vita.\n\nThe game is paused. Relink now?";
-            match choose(msg, ["Relink now", "Later", "Not this session"]) {
+                       your last save is only on this Vita.\n\nThe game is paused. Relink now?\n(No: no more \
+                       warnings until the game restarts.)";
+            match dialog(msg, Buttons::YesNo, ["", "", ""], || false) {
                 1 => {
                     if link_account(true) {
                         let report = working("Uploading your saves...", || match cloud().link() {
@@ -334,17 +335,39 @@ pub fn warn_in_game(w: Warn) {
                         }
                     }
                 }
-                3 => QUIET.store(true, Ordering::Relaxed),
-                _ => {}
+                _ => QUIET.store(true, Ordering::Relaxed),
             }
         }
         Warn::Failed(why) => {
-            let msg = format!(
-                "Cross saves: your last save could not reach GitHub ({why}).\n\nIt is kept on this Vita and \
-                 uploads by itself once it gets through. The game is paused."
-            );
-            if choose(&msg, ["OK", "Not this session", ""]) == 2 {
-                QUIET.store(true, Ordering::Relaxed);
+            let text = |why: &str| {
+                format!(
+                    "Cross saves: your last save could not reach GitHub{why}. It is kept on this Vita.\n\nThe \
+                     game is paused. Try again now?\n(No: it keeps trying every minute, with no more warnings \
+                     until the game restarts.)"
+                )
+            };
+            // The reason left out when the dialog would refuse the length.
+            let msg = Some(text(&format!(" ({why})"))).filter(|m| m.len() <= 230).unwrap_or_else(|| text(""));
+            match dialog(&msg, Buttons::YesNo, ["", "", ""], || false) {
+                1 => {
+                    let report = working("Uploading your saves...", || match cloud().link() {
+                        Some(l) => cloud().push(&Api::new(l.token)),
+                        None => Err(Error::Other("not linked".into())),
+                    });
+                    match report {
+                        Ok(r) => {
+                            FAILED_TOLD.store(false, Ordering::Relaxed);
+                            println!("vita-step: cloud: tried again; {}", r.said());
+                            note("Uploaded. Your saves are up to date on GitHub.", 3);
+                        }
+                        Err(Error::Unauthorized) => warn_in_game(Warn::Relink),
+                        Err(e) => tell(&format!(
+                            "Still could not reach GitHub ({}).\n\nIt keeps trying every minute while you play.",
+                            short(&e.to_string())
+                        )),
+                    }
+                }
+                _ => QUIET.store(true, Ordering::Relaxed),
             }
         }
     }
