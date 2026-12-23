@@ -19,6 +19,10 @@ unsafe extern "C" {
 
 /// Samples a channel per output call: 5.3 ms at 48 kHz.
 const GRAIN: usize = 256;
+/// While set, the output plays silence and the mixer waits (the game
+/// paused under a dialog).
+pub static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Samples rendered under one lock of the mixer: the game's thread, handing
 /// it events, waits at most this long.
 const CHUNK: usize = 64;
@@ -154,8 +158,13 @@ impl Sound {
                     let buf = &mut bufs[k];
                     k ^= 1;
                     let t = std::time::Instant::now();
-                    for part in buf.chunks_mut(2 * CHUNK) {
-                        a.render(part);
+                    if PAUSED.load(Ordering::Relaxed) {
+                        // Silence, the mixer where it was.
+                        buf.fill(0);
+                    } else {
+                        for part in buf.chunks_mut(2 * CHUNK) {
+                            a.render(part);
+                        }
                     }
                     m.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     n.fetch_add(GRAIN as u64, Ordering::Relaxed);

@@ -110,8 +110,26 @@ pub fn splash() {
     draw_splash(false);
 }
 
-/// The splash's texture while the boot shows it (0: none).
+/// The splash's texture while the boot shows it (0: none); while the game
+/// is paused under a dialog, the game's last picture ([`backdrop`]).
 static SPLASH_TEXTURE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether [`SPLASH_TEXTURE`] is a copy of the screen (its first row the
+/// bottom) rather than the splash.
+static BACKDROP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The dialogs from here on drawn over `tex`, a copy of the game's screen
+/// (`Renderer::screen_copy`), until [`backdrop_done`].
+pub fn backdrop(tex: u32) {
+    SPLASH_TEXTURE.store(tex, std::sync::atomic::Ordering::Relaxed);
+    BACKDROP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The game's picture let go of: the game draws again.
+pub fn backdrop_done() {
+    splash_done();
+    BACKDROP.store(false, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// A frame of the splash under a system dialog (the cross saves'): vitaGL
 /// draws the dialog over it.
@@ -154,7 +172,11 @@ fn draw_splash(dialog: bool) {
     const GL_ALPHA_TEST: u32 = 0x0BC0;
     // Clip-space corners; the texture's first row is the picture's top.
     let pos: [f32; 8] = [-1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0];
-    let uv: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let uv: [f32; 8] = if BACKDROP.load(std::sync::atomic::Ordering::Relaxed) {
+        [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    };
     // SAFETY: GL calls on the current context; the pointers outlive the
     // draw.
     unsafe {

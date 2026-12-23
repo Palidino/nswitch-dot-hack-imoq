@@ -144,3 +144,13 @@ README.md is the public overview; docs/switch.md how it fits together.
   `PS2_NAMER`, the second piney_apples file that differs from the Vita's
   (plus those two callers). Mac check: Quarantine split, every file and
   the port data identical. Not yet run on the console.
+- 2026-12-23: the Vita's (then uncommitted) cross-save messages: conflicts
+  show each copy's furthest slot and save time (`piney_cloud::
+  conflict_text`, local time from `glue_tz_offset`), a note after each
+  choice, `Cloud::relink` (same account keeps gist and sync state), the
+  offline / expired wording, and in-game warnings (game paused under a
+  `ui.rs` screen over its last frame, `sound::PAUSED`; uploads retried
+  every 60 s; `cloudwarn` flag file to test). piney-cloud's tests pass;
+  built; screens rendered on the Mac; not yet run on the console. Vita
+  files copied: piney-cloud lib.rs, `.cargo/config.toml` (SceRtc), and
+  vita-step's cloud / gl_draw / main / present / sound.

@@ -99,6 +99,7 @@ unsafe extern "C" {
     fn glDrawArrays(mode: u32, first: i32, count: i32);
     fn glDisableClientState(array: u32);
     fn glGenFramebuffers(n: i32, ids: *mut u32);
+    fn glDeleteFramebuffers(n: i32, ids: *const u32);
     fn glBindFramebuffer(target: u32, id: u32);
     fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, texture: u32, level: i32);
     fn glBlitFramebuffer(
@@ -490,6 +491,33 @@ impl Renderer {
             glReadPixels(view.x, view.y, view.w, view.h, 0x1908, 0x1401, px.as_mut_ptr().cast());
         }
         px
+    }
+
+    /// The window as drawn so far (`w` x `h`), copied into a new RGB
+    /// texture, its first row the window's bottom: the picture under a
+    /// system dialog while the game is paused (`present::backdrop`). The
+    /// caller deletes it.
+    pub fn screen_copy(&mut self, w: i32, h: i32) -> u32 {
+        let (mut tex, mut fbo) = (0, 0);
+        // SAFETY: GL calls on the drawing thread's context.
+        unsafe {
+            glGenTextures(1, &mut tex);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB as i32, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, std::ptr::null());
+            glGenFramebuffers(1, &mut fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+            glDisable(GL_SCISSOR_TEST);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, screen());
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+            glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST as u32);
+            glBindFramebuffer(GL_FRAMEBUFFER, screen());
+            glDeleteFramebuffers(1, &fbo);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+        tex
     }
 
     /// The batch drawn into `view`, after clearing the whole window to

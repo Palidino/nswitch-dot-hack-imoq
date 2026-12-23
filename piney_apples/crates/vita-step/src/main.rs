@@ -817,6 +817,24 @@ fn main() {
         if finish {
             present::finish();
         }
+        // A cross-save problem (a refused token, a failed upload): the game
+        // paused under its dialog. The game's thread waits on the next frame
+        // meanwhile; the sound plays silence; the picture just drawn stays
+        // under the dialog.
+        #[cfg(target_os = "vita")]
+        if let Some(w) = cloud::take_warning() {
+            println!("vita-step: cloud: pausing the game for {w:?}");
+            present::backdrop(gpu.screen_copy(960, 544));
+            sound::PAUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+            cloud::warn_in_game(w);
+            // The button that closed the dialog let go of first, or the game
+            // would take it (a line of dialogue skipped, an attack).
+            while present::poll().buttons.bits() != 0 {
+                present::dialog_frame();
+            }
+            sound::PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+            present::backdrop_done();
+        }
         let t5 = std::time::Instant::now();
         present::swap(frame_rate);
         let (finish_s, swap_s) = ((t5 - t4).as_secs_f64(), t5.elapsed().as_secs_f64());

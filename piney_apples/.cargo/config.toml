@@ -25,6 +25,7 @@ rustflags = [
   "-C", "link-arg=-lScePower_stub",
   "-C", "link-arg=-lSceKernelThreadMgr_stub",
   "-C", "link-arg=-lSceIofilemgr_stub",
+  "-C", "link-arg=-lSceRtc_stub",
   "-C", "link-arg=-lstdc++",
   "-C", "link-arg=-lm",
 ]

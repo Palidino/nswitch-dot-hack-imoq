@@ -122,6 +122,16 @@ picture (`present::show`). The D-pad or left stick moves, A presses, B backs out
 `ui::fatal` uses the same screens for a boot that can't go on (no disc
 image or an unreadable one, the port data not made, the game's thread
 stopped): the reason and a Quit button, in place of the red screen.
+A conflict shows each copy's furthest slot (name, level, play time, from
+the game's index; `piney_cloud::conflict_text`) and when each was saved, in
+the console's time zone (`glue_tz_offset`, libnx's
+`timeToCalendarTimeWithMyRule`); a note after the choice says what was
+kept. A refused token relinks to the same account's gist with the sync
+state kept (`Cloud::relink`). In the game, a refused token or a failed
+upload pauses it under a screen over its last frame (`cloud::take_warning`
+in the frame loop, `ui::Ui::over`, `sound::PAUSED` for silence), once per
+failure, "Not this session" for none; failed uploads are tried every 60 s.
+The `cloudwarn` flag file (`relink` or `offline`) shows one 20 s in.
 They run before the game picker and the port data (not with the `story` /
 `bench` flags); uploads run on a thread at priority 0x3B on the mixer's
 core, `SETTLE` after the card's last write (`card::WRITES`). HTTPS is

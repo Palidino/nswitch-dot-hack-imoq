@@ -61,6 +61,12 @@ impl Ui {
     /// The system's font and the splash, darkened (a flat colour without
     /// one).
     pub fn new() -> Ui {
+        Ui::over(present::splash_rgb())
+    }
+
+    /// As [`Ui::new`] over `picture` (raw RGB at the screen's size: the
+    /// game's last frame while it is paused), darkened.
+    pub fn over(picture: Option<Vec<u8>>) -> Ui {
         let font = system_font().and_then(|bytes| match Font::from_bytes(bytes, FontSettings::default()) {
             Ok(f) => Some(f),
             Err(e) => {
@@ -68,7 +74,7 @@ impl Ui {
                 None
             }
         });
-        let base = match present::splash_rgb() {
+        let base = match picture.filter(|p| p.len() == W * H * 3) {
             Some(mut rgb) => {
                 for v in &mut rgb {
                     *v = (u16::from(*v) * 3 / 10) as u8;

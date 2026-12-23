@@ -807,6 +807,29 @@ fn main() {
         if finish {
             present::finish();
         }
+        // A cross-save problem (a refused token, a failed upload): the game
+        // paused under its screen. The game's thread waits on the next frame
+        // meanwhile; the sound plays silence; the picture just drawn stays
+        // under the screen, darkened.
+        if let Some(w) = cloud::take_warning() {
+            println!("switch-step: cloud: pausing the game for {w:?}");
+            let (sw, sh) = (present::SCREEN_W, present::SCREEN_H);
+            let rows = gpu.read(gl_draw::Viewport { x: 0, y: 0, w: sw, h: sh, wide: None });
+            let rgb: Vec<u8> = rows
+                .chunks_exact(sw as usize * 4)
+                .rev()
+                .flat_map(|row| row.chunks_exact(4).flat_map(|px| [px[0], px[1], px[2]]))
+                .collect();
+            sound::PAUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+            cloud::warn_in_game(w, rgb);
+            // The button that closed the screen let go of first, or the game
+            // would take it (a line of dialogue skipped, an attack).
+            while present::poll().buttons.0 != 0 {
+                present::show_again();
+            }
+            sound::PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+            present::splash_done();
+        }
         let t5 = std::time::Instant::now();
         watch::stage(watch::Who::Draw, 8);
         present::swap(frame_rate);

@@ -111,7 +111,131 @@ pub struct Volume {
     pub local: Option<(Bundle, String)>,
     /// The gist's version, if it has the volume.
     pub remote: Option<Saved>,
+    /// The gist's copy itself, for a conflict (to show what is in it).
+    pub remote_copy: Option<Bundle>,
     pub step: Step,
+}
+
+impl Volume {
+    /// When this console's copy was last written, by its files' times
+    /// (Unix seconds; shown, never compared).
+    pub fn local_saved(&self, card: &Path) -> Option<u64> {
+        let dir = card.join(&self.dir);
+        fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.metadata().ok()?.modified().ok())
+            .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .max()
+    }
+}
+
+/// One used save slot, as the game's index lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slot {
+    /// 1-12, as the game numbers them.
+    pub number: usize,
+    pub name: String,
+    pub level: u8,
+    /// Play time, in seconds.
+    pub played: u32,
+}
+
+/// The used slots of a volume's copy, from its index (`<folder>/<folder>`:
+/// twelve 28-byte `ccSaveDataInfo` records). Empty when there is none.
+pub fn slots(copy: &Bundle, dir: &str) -> Vec<Slot> {
+    let Some((_, index)) = copy.files.iter().find(|(n, _)| n == dir) else { return Vec::new() };
+    index
+        .chunks_exact(28)
+        .take(12)
+        .enumerate()
+        .filter(|(_, r)| r[0] == 1)
+        .map(|(i, r)| {
+            let name = &r[4..0x16];
+            let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())];
+            Slot {
+                number: i + 1,
+                name: String::from_utf8_lossy(name).into_owned(),
+                level: r[1],
+                played: u32::from_le_bytes([r[0x18], r[0x19], r[0x1a], r[0x1b]]) / 60,
+            }
+        })
+        .collect()
+}
+
+/// The slot played longest (the furthest along), and the number of used
+/// slots: `Kite, Lv 23, 12:34 played`.
+pub fn furthest(copy: &Bundle, dir: &str) -> Option<(Slot, usize)> {
+    let all = slots(copy, dir);
+    let n = all.len();
+    all.into_iter().max_by_key(|s| s.played).map(|s| (s, n))
+}
+
+/// A conflict as a short message (system dialogs take ~240 bytes): what
+/// each copy holds, its furthest slot by play time, and which played
+/// longer. `here` is this console as the player calls it (`this Vita`);
+/// `offset`, its time zone in seconds, if known.
+pub fn conflict_text(v: &Volume, card: &Path, here: &str, offset: Option<i64>) -> String {
+    // Shorter as needed: without the other slots' count, then the times.
+    [(true, true), (false, true), (false, false)]
+        .into_iter()
+        .map(|(more, when)| conflict_text_with(v, card, here, offset, more, when))
+        .find(|t| t.len() <= CONFLICT_BYTES)
+        .unwrap_or_else(|| conflict_text_with(v, card, here, offset, false, false))
+}
+
+/// The longest [`conflict_text`].
+const CONFLICT_BYTES: usize = 230;
+
+fn conflict_text_with(v: &Volume, card: &Path, here: &str, offset: Option<i64>, more: bool, when: bool) -> String {
+    let line = |copy: Option<&Bundle>| match copy.and_then(|b| furthest(b, &v.dir)) {
+        Some((s, n)) => {
+            let more = if more && n > 1 { format!(" (+{} more)", n - 1) } else { String::new() };
+            (format!("{} Lv {}, {} played{more}", s.name, s.level, hours(s.played)), Some(s.played))
+        }
+        None => ("no saves read".to_owned(), None),
+    };
+    let (theirs, t) = line(v.remote_copy.as_ref());
+    let (ours, o) = line(v.local.as_ref().map(|l| &l.0));
+    let gh_when = v.remote.as_ref().map_or(String::new(), |r| match when {
+        true => format!(" ({}, {})", r.device, short_time(r.saved, offset)),
+        false => format!(" ({})", r.device),
+    });
+    let our_when = match v.local_saved(card) {
+        Some(s) if when => format!(" ({})", short_time(s, offset)),
+        _ => String::new(),
+    };
+    let mut here_cap = here.to_owned();
+    if let Some(c) = here_cap.get_mut(..1) {
+        c.make_ascii_uppercase();
+    }
+    let hint = match (t, o) {
+        (Some(t), Some(o)) if t > o => "GitHub's has more play time.".to_owned(),
+        (Some(t), Some(o)) if o > t => format!("{here_cap}'s has more play time."),
+        _ => String::new(),
+    };
+    format!("{} changed on {here} and on GitHub since the last sync.\n\nGitHub{gh_when}:\n{theirs}\n{here_cap}{our_when}:\n{ours}\n\n{hint}", title(&v.dir))
+        .trim_end()
+        .to_owned()
+}
+
+/// `12:34` (hours and minutes) for a play time in seconds.
+pub fn hours(secs: u32) -> String {
+    format!("{}:{:02}", secs / 3600, secs / 60 % 60)
+}
+
+/// `Dec 22 18:05` for Unix seconds moved by `offset` seconds (the
+/// console's time zone), `Dec 22 18:05 UTC` when the offset is unknown.
+pub fn short_time(secs: u64, offset: Option<i64>) -> String {
+    let t = secs.saturating_add_signed(offset.unwrap_or(0));
+    let full = utc(t);
+    // `2026-12-22 18:05 UTC`
+    let month: usize = full[5..7].parse().unwrap_or(1);
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let day = full[8..10].trim_start_matches('0');
+    let s = format!("{} {day} {}", MONTHS[month.clamp(1, 12) - 1], &full[11..16]);
+    if offset.is_some() { s } else { format!("{s} UTC") }
 }
 
 /// What [`Cloud::check`] found.
@@ -200,6 +324,26 @@ impl Cloud {
         Ok(link)
     }
 
+    /// Links again with a new `token` after GitHub stopped taking the old
+    /// one (expired or revoked): the same account keeps its gist and the
+    /// sync state, so only what really changed on both sides asks. Another
+    /// account starts afresh, as [`Cloud::finish_link`].
+    pub fn relink(&self, gists: &dyn Gists, token: &str) -> Result<Link, Error> {
+        let old = fs::read(self.dir.join("link.json")).ok().and_then(|b| serde_json::from_slice::<Link>(&b).ok());
+        let login = gists.login()?;
+        let Some(old) = old.filter(|o| o.login == login) else { return self.finish_link(gists, token) };
+        let mut link = Link { token: token.to_owned(), login, gist: old.gist };
+        // The gist kept, if it is still there; else found by its marker.
+        if let Some(id) = &link.gist
+            && matches!(gists.files(id), Err(Error::NotFound))
+        {
+            link.gist = None;
+        }
+        link.gist = Some(self.gist(gists, &mut link)?);
+        self.save_link(&link).map_err(|e| Error::Other(format!("saving the link: {e}")))?;
+        Ok(link)
+    }
+
     /// Forgets the link (the token is removed from this console; GitHub's
     /// own page revokes it).
     pub fn unlink(&self) {
@@ -254,8 +398,8 @@ impl Cloud {
     pub fn check(&self, gists: &dyn Gists) -> Result<Check, Error> {
         let mut link = self.link().ok_or_else(|| Error::Other("not linked".into()))?;
         let id = self.gist(gists, &mut link)?;
-        let meta = match gists.files(&id) {
-            Ok(files) => read_meta(&files),
+        let files = match gists.files(&id) {
+            Ok(files) => files,
             // Deleted on the web: find or make another.
             Err(Error::NotFound) => {
                 link.gist = None;
@@ -264,12 +408,20 @@ impl Cloud {
             }
             Err(e) => return Err(e),
         };
-        Ok(self.compare(id, meta))
+        Ok(self.compare_files(id, &files))
     }
 
     fn check_in(&self, gists: &dyn Gists, id: String) -> Result<Check, Error> {
-        let meta = read_meta(&gists.files(&id)?);
-        Ok(self.compare(id, meta))
+        Ok(self.compare_files(id.clone(), &gists.files(&id)?))
+    }
+
+    /// [`Cloud::compare`], with each conflict's gist copy kept.
+    fn compare_files(&self, gist: String, files: &github::Files) -> Check {
+        let mut check = self.compare(gist, read_meta(files));
+        for v in check.volumes.iter_mut().filter(|v| v.step == Step::Conflict) {
+            v.remote_copy = files.get(&card_file(&v.dir)).and_then(|t| Bundle::decode(t).ok());
+        }
+        check
     }
 
     fn compare(&self, gist: String, meta: Meta) -> Check {
@@ -293,7 +445,7 @@ impl Cloud {
                 let l = local.remove(&dir);
                 let r = meta.volumes.get(&dir).cloned();
                 let step = step(l.as_ref().map(|l| l.1.as_str()), r.as_ref().map(|r| r.hash.as_str()), synced.get(&dir).map(String::as_str));
-                Volume { dir, local: l, remote: r, step }
+                Volume { dir, local: l, remote: r, remote_copy: None, step }
             })
             .collect();
         Check { gist, meta, volumes }
@@ -559,6 +711,66 @@ mod tests {
         assert_eq!(switch.sync(&gh, Choice::Skip).0, [Step::Download]);
         assert_eq!(switch.slot().unwrap(), b"vita 30");
         assert!(vita.root.join("cloud/backups").read_dir().unwrap().count() >= 1);
+    }
+
+    /// The game's index with Kite in slot 2 (level 23, 12:34:56 played).
+    fn index(level: u8, secs: u32) -> Vec<u8> {
+        let mut idx = vec![0u8; 28 * 12];
+        let r = &mut idx[28..56];
+        r[0] = 1;
+        r[1] = level;
+        r[4..8].copy_from_slice(b"Kite");
+        r[0x18..0x1c].copy_from_slice(&(secs * 60).to_le_bytes());
+        idx
+    }
+
+    #[test]
+    fn a_relink_keeps_the_sync_state() {
+        let gh = Fake::default();
+        let vita = Console::new("vita5");
+        vita.save(b"a");
+        vita.cloud.finish_link(&gh, "old").unwrap();
+        vita.sync(&gh, Choice::Skip);
+        // The token stops working; the Vita saves meanwhile; relinked to the
+        // same account, the save just goes up (no conflict).
+        vita.save(b"b");
+        let l = vita.cloud.relink(&gh, "new").unwrap();
+        assert_eq!((l.token.as_str(), gh.gists.borrow().len()), ("new", 1));
+        assert_eq!(vita.sync(&gh, Choice::Skip).0, [Step::Upload]);
+    }
+
+    #[test]
+    fn a_conflict_shows_both_copies_slots() {
+        let gh = Fake::default();
+        let vita = Console::new("vita4");
+        let switch = Console::new("switch4");
+        let dir = "BASLUS-20267DOTHACK";
+        let write_index = |c: &Console, level, secs| {
+            fs::write(c.root.join("card").join(dir).join(dir), index(level, secs)).unwrap();
+        };
+        vita.save(b"a");
+        vita.cloud.finish_link(&gh, "t").unwrap();
+        vita.sync(&gh, Choice::Skip);
+        switch.cloud.finish_link(&gh, "t").unwrap();
+        switch.sync(&gh, Choice::Skip);
+        write_index(&switch, 24, 45_296 + 3600);
+        switch.cloud.push(&gh).unwrap();
+        write_index(&vita, 23, 45_296);
+        let c = vita.cloud.check(&gh).unwrap();
+        let v = &c.volumes[0];
+        assert_eq!(v.step, Step::Conflict);
+        let here = furthest(&v.local.as_ref().unwrap().0, dir).unwrap();
+        let there = furthest(v.remote_copy.as_ref().unwrap(), dir).unwrap();
+        assert_eq!((here.0.number, here.0.name.as_str(), here.0.level, here.1), (2, "Kite", 23, 1));
+        assert_eq!((hours(here.0.played), hours(there.0.played)), ("12:34".to_string(), "13:34".to_string()));
+        assert!(v.local_saved(&vita.root.join("card")).is_some());
+        let text = conflict_text(v, &vita.root.join("card"), "this Vita", Some(0));
+        println!("{text}\n({} bytes)", text.len());
+        assert!(text.contains("GitHub (switch4, ") && text.contains("Kite Lv 24, 13:34 played"));
+        assert!(text.ends_with("GitHub's has more play time."));
+        assert!(text.len() <= 230, "{} bytes", text.len());
+        assert_eq!(short_time(1_766_426_700, None), "Dec 22 18:05 UTC");
+        assert_eq!(short_time(1_766_426_700, Some(-5 * 3600)), "Dec 22 13:05");
     }
 
     #[test]

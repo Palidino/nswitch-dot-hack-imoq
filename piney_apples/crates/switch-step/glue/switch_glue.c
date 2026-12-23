@@ -197,3 +197,16 @@ u32 glue_font(void **data, u64 *size) {
     plExit();
     return rc;
 }
+
+/* The console's time zone, in seconds from UTC (for times shown). */
+u32 glue_tz_offset(s32 *offset) {
+    u64 now = 0;
+    Result rc = timeGetCurrentTime(TimeType_UserSystemClock, &now);
+    if (R_FAILED(rc)) return rc;
+    TimeCalendarTime cal;
+    TimeCalendarAdditionalInfo info;
+    rc = timeToCalendarTimeWithMyRule(now, &cal, &info);
+    if (R_FAILED(rc)) return rc;
+    *offset = info.offset;
+    return 0;
+}

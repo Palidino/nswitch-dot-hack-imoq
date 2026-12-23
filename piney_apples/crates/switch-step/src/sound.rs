@@ -92,6 +92,10 @@ pub fn load(disc: &'static str) -> std::thread::JoinHandle<Result<Audio, String>
         .expect("sound-load thread")
 }
 
+/// While set, the output plays silence and the mixer waits (the game
+/// paused under a cross-save screen).
+pub static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Sound {
     /// audout opened and the thread started rendering `audio`.
     pub fn start(audio: Audio) -> Result<Sound, String> {
@@ -112,8 +116,13 @@ impl Sound {
                 loop {
                     crate::watch::stage(crate::watch::Who::Sound, 1);
                     let t = std::time::Instant::now();
-                    for part in buf.chunks_mut(2 * CHUNK) {
-                        a.render(part);
+                    if PAUSED.load(Ordering::Relaxed) {
+                        // Silence, the mixer where it was.
+                        buf.fill(0);
+                    } else {
+                        for part in buf.chunks_mut(2 * CHUNK) {
+                            a.render(part);
+                        }
                     }
                     m.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     n.fetch_add(GRAIN as u64, Ordering::Relaxed);
