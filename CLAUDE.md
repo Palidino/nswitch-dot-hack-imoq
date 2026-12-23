@@ -156,3 +156,13 @@ README.md is the public overview; docs/switch.md how it fits together.
   vita-step's cloud / gl_draw / main / present / sound.
   Then (same day) the Vita's simpler warnings: Yes / No for both (Relink
   now? / Try again now?; No silences them until restart).
+- 2026-12-23: vita 815c84e6..31195028 (and the README's 89611366): R3
+  lock-on (`nolockon` flag file), D-Pad item shortcuts, L1 + face-button
+  skill shortcuts, L1 + D-Pad party orders with the L1 overlay, R1 sprint
+  (switched in OPTION), Fortune Wire at hand (upstream d6b87075's rule,
+  on through switch-step's `port_rules`, as vita-step's). All in shared
+  crates (piney-fieldui `quick.rs`, piney-input's `dpad`, piney-rules);
+  switch-step only gained the flag, `port_rules` and the piney-rules
+  dependency (R3 was already mapped from the right stick click). README's
+  Added controls in the Switch's button names. Built; not yet run on the
+  console. Vita master synced at 31195028.

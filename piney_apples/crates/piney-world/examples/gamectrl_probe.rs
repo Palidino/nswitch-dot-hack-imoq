@@ -329,6 +329,8 @@ fn ctrl_frame(volume: Volume, task: &mut Task, a: &mut Args) {
         forbid,
         forbid_chat_except: fce,
         pl_attack,
+        lock: false,
+        quick: None,
         area,
         field,
         dungeon_type,

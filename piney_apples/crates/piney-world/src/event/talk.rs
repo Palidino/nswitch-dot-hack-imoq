@@ -27,6 +27,12 @@ pub mod flags {
     pub const CHAOS_GATE: u32 = 0x2000;
 }
 
+/// Lock-on, a port addition (the game has none): R3 holds the command
+/// target on the enemy it is on until that enemy is down or leaves
+/// `ccSortCmnd`'s reach, or R3 is pushed again. The game never reads R3, so
+/// nothing changes until it is pushed; runners may turn it off.
+pub static LOCK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// `ccSortCmnd`'s reach: 3000.
 const SORT_REACH: F = 0x453b_8000;
 /// `ccCheckTargetRange`'s constants.
@@ -267,6 +273,14 @@ pub fn sort(leader: &Leader, cands: &mut [Cmnd]) -> Vec<usize> {
         out.insert(at, i);
     }
     out
+}
+
+/// The lock-on's hold ([`LOCK_ON`]; not the game's): within the reach
+/// `ccCheckTargetRange` gives out of a fight, whatever the heading, so
+/// turning or a fight starting keeps the lock.
+fn in_lock_reach(leader: &Leader, c: &Cmnd, eye: bool) -> bool {
+    let reach = if eye { REACH_EYE } else { REACH };
+    ee::le(c.dist, ee::add(ee::add(reach, leader.width), c.width))
 }
 
 /// `ccCheckTargetRange(t)`: 0 out of reach, 1 in reach, 2 in the wider
@@ -618,6 +632,14 @@ pub struct Targeting {
     pub fix: bool,
     /// The left stick's power last frame.
     pub pow_l_prev: u8,
+    /// The enemy [`LOCK_ON`] holds the target on (not the game's).
+    #[serde(default)]
+    pub lock: Option<CharId>,
+    /// The last frame reached the buttons with the player free to use an
+    /// item in a field or dungeon: the port's D-Pad shortcuts are live
+    /// (not the game's; [`Input::quick`]).
+    #[serde(default)]
+    pub free: bool,
     /// Frames since the task started (it waits 5).
     pub frames: u32,
     /// States 1-5: a menu was asked for; waiting for it to close.
@@ -677,6 +699,14 @@ pub struct Input {
     pub forbid_chat_except: bool,
     /// `ccMenu` +0xf4 `plAttack`.
     pub pl_attack: bool,
+    /// R3 pushed with [`LOCK_ON`] on (not the game's): lock the target, or
+    /// let go of the lock.
+    #[serde(default)]
+    pub lock: bool,
+    /// A D-Pad shortcut's direction pushed (0-3 up, right, down, left;
+    /// not the game's): its item's TARGET ([`Ctrl::Quick`]).
+    #[serde(default)]
+    pub quick: Option<u8>,
     /// `game.area` (+0x14: 0 town, 1 field, 2 dungeon), `game.field`
     /// (+0x24), `WORLD_MAN::GetDungeonType()`.
     pub area: i32,
@@ -740,6 +770,9 @@ pub enum Ctrl {
     /// attack was requested ([`Host::skill_request`]) and
     /// `cmndTargetFix` set; [`Out::pl_attack`] carries `plAttack`.
     Attack { who: CharId },
+    /// A D-Pad shortcut (not the game's): TARGET for its item, or the
+    /// buzz; then as [`Ctrl::Open`] until the menu closes.
+    Quick(u8),
     /// The party is wiped out (or `compulsionGameOver`): the task leaves
     /// its loop for the game over (0x0051791c on), which the caller runs.
     GameOver,
@@ -809,6 +842,7 @@ impl Targeting {
     ) -> Out {
         let mut out = Out { step: None, pl_attack: input.pl_attack, pause: None };
         self.map_test = false;
+        self.free = false;
         if self.over {
             if self.over_clear {
                 self.over_clear = false;
@@ -869,8 +903,27 @@ impl Targeting {
         let listed = |t: Option<CharId>| t.and_then(|t| cands.iter().position(|c| c.who == t));
         let prev_pow = self.pow_l_prev;
         self.pow_l_prev = input.pow_l;
+        // The lock (not the game's): kept while its enemy is up and within
+        // reach ([`in_lock_reach`]); R3 locks an enemy target or lets go.
+        let up_enemy = |t: CharId| {
+            listed(Some(t)).is_some_and(|i| {
+                let c = &cands[i];
+                c.flags & flags::ENEMY != 0 && c.cond.dead == 0 && in_lock_reach(leader, c, input.eye)
+            })
+        };
+        if self.lock.is_some_and(|l| !up_enemy(l)) || b.kite.cond.dead != 0 {
+            self.lock = None;
+        }
+        if input.lock {
+            self.lock = if self.lock.is_some() { None } else { self.target.filter(|&t| up_enemy(t)) };
+        }
         if !self.fix {
-            if b.kite.listed && host.skill_check() < 2 {
+            if let Some(l) = self.lock {
+                if b.kite.listed && host.skill_check() < 2 {
+                    self.pri = 0;
+                    self.change(Some(l), cands);
+                }
+            } else if b.kite.listed && host.skill_check() < 2 {
                 let mode = if self.target.is_none() {
                     self.pri = 0;
                     0
@@ -918,6 +971,18 @@ impl Targeting {
         }
         if b.kite.cond.dead != 0 {
             return self.clear_attack(out);
+        }
+        // The port's D-Pad shortcuts, in a field or dungeon where the
+        // personal menu could open (the events asked only on a push: the
+        // game's own calls stay as they were).
+        self.free = input.area != 0;
+        // The orders (slots 8-11) as CHAT's operation (10), the rest as
+        // PERSONAL's (11).
+        let operation = |d: u8| if d >= 8 { 10 } else { 11 };
+        if let Some(d) = input.quick.filter(|&d| self.free && host.check_operate(operation(d))) {
+            self.in_menu = true;
+            out.step = Some(Ctrl::Quick(d));
+            return out;
         }
         if input.action && host.check_operate(9) {
             let Some(t) = self.target else {
@@ -1013,6 +1078,9 @@ pub enum TalkRequest {
     /// Talking to a character an event took over (`add_target`): the event
     /// runs instead of a menu (`ccEvent::CheckOperate(9)`).
     Event { who: CharId },
+    /// A D-Pad shortcut's direction (not the game's): the field's menus
+    /// open TARGET for its item ([`crate::event::talk::Ctrl::Quick`]).
+    Quick { dir: u8 },
     /// A button asked for menu `menu` (`openReqNum`), `mode` 0 and
     /// `firstTime` 1: PERSONAL (0-2), CHAT (3) or OPTION (12).
     Open { menu: i16 },
@@ -1094,6 +1162,8 @@ mod tests {
             forbid: false,
             forbid_chat_except: false,
             pl_attack: false,
+            lock: false,
+            quick: None,
             area: 0,
             field: 0,
             dungeon_type: 0,
@@ -1245,6 +1315,54 @@ mod tests {
         assert_eq!(step(&mut t, &leader, &mut cands, &input, &mut ok), None);
         t.close_menu();
         assert!(!t.in_menu);
+    }
+
+    /// The port's lock-on: R3 holds the target on the nearer enemy as the
+    /// other comes nearer, lets go on a second push, and drops when the
+    /// locked enemy goes down.
+    #[test]
+    fn the_lock_holds_the_target() {
+        let v = |x: f32, y: f32| [x.to_bits(), y.to_bits(), 0, ee::ONE];
+        let w = 45f32.to_bits();
+        let leader = Leader { volume: piney_data::volume::Volume::Inf, pos_p: v(0.0, 0.0), dirc: [0; 4], width: w };
+        let (a, b) = (CharId::Scene(1), CharId::Scene(2));
+        let mut cands = vec![Cmnd::new(a, 0x20, w, v(0.0, -200.0)), Cmnd::new(b, 0x20, w, v(0.0, -400.0))];
+        let kite = LeaderState { listed: true, ..LeaderState::default() };
+        let mut t = Targeting { frames: 5, ..Targeting::default() };
+        let mut ok = |_| true;
+        let idle = town_input(0, false, false);
+        let lock = Input { lock: true, ..idle };
+        let mut go = |t: &mut Targeting, cands: &mut Vec<Cmnd>, input: &Input| {
+            frame_with(t, &leader, cands, input, &mut ok, kite, false);
+            t.target
+        };
+        assert_eq!(go(&mut t, &mut cands, &idle), Some(a));
+        assert_eq!(go(&mut t, &mut cands, &lock), Some(a));
+        assert_eq!(t.lock, Some(a));
+        // B comes nearer than A: the game would turn to B; the lock keeps A.
+        cands[1].pos_p = v(0.0, -100.0);
+        assert_eq!(go(&mut t, &mut cands, &idle), Some(a));
+        // A second push lets go: the nearest again.
+        assert_eq!(go(&mut t, &mut cands, &lock), Some(b));
+        assert_eq!(t.lock, None);
+        // Locked on A, A goes down: the lock goes and B is the target (a
+        // fight's reach is 150).
+        cands[0].pos_p = v(0.0, -60.0);
+        cands[1].pos_p = v(0.0, -130.0);
+        go(&mut t, &mut cands, &idle);
+        go(&mut t, &mut cands, &lock);
+        assert_eq!(t.lock, Some(a));
+        cands[0].cond.dead = 1;
+        assert_eq!(go(&mut t, &mut cands, &idle), Some(b));
+        assert_eq!(t.lock, None);
+        // Locked on B, B behind Kite: still held; B past the reach: let go.
+        go(&mut t, &mut cands, &lock);
+        cands[1].pos_p = v(0.0, 250.0);
+        assert_eq!(go(&mut t, &mut cands, &idle), Some(b));
+        assert_eq!(t.lock, Some(b));
+        cands[1].pos_p = v(0.0, 800.0);
+        go(&mut t, &mut cands, &idle);
+        assert_eq!(t.lock, None);
     }
 
     /// The map button's test comes after `menuClrWait`: an event's

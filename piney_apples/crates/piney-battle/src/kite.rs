@@ -219,6 +219,20 @@ pub struct Input {
     /// `ccMenu` exists (it does in the field): a hit shakes the party
     /// panel ([`crate::affect::AffectCtx::menu`]).
     pub menu: bool,
+    /// Not the game's: the port's sprint (R1 held out of battle with it
+    /// switched on): his speed at least [`SPRINT`].
+    pub sprint: bool,
+}
+
+/// The sprint's speed, as a condition's `speedValue` (1.5).
+pub const SPRINT: F = 0x3fc0_0000;
+
+/// His `speedValue`, or the sprint's when that is faster (a Speed
+/// Charm's 1.75 is). Both are positive floats, so their bits order as
+/// they do.
+fn speed_value(cx: &Cx, me: usize) -> F {
+    let v = cx.scene.chars[me].cond.speed_value;
+    if cx.input.sprint && v < SPRINT { SPRINT } else { v }
 }
 
 /// What Kite's code hands the rest of the game besides the calls that
@@ -944,7 +958,7 @@ pub fn anim_ctrl(cx: &mut Cx, me: usize) {
     }
     // The walk and run clips play faster with the lean.
     let speed_rate = cx.spc(me).speed_rate;
-    let speed_value = cx.scene.chars[me].cond.speed_value;
+    let speed_value = speed_value(cx, me);
     let spd = |k: F| geom::fptoui(mul(0x4380_0000, mul(mul(k, speed_rate), speed_value))) as u16;
     cx.p.frame_spd = match a {
         act::RUN => spd(0x3fb0_0000),
@@ -1413,7 +1427,7 @@ fn control_move_body(cx: &mut Cx, me: usize) -> i32 {
     }
     cx.spc(me).now_speed = 0;
     let dirc_l = cx.input.pad.dirc_l;
-    let speed_value = cx.scene.chars[me].cond.speed_value;
+    let speed_value = speed_value(cx, me);
     match cx.p.ctrl_type {
         0 => 'walk: {
             cx.spc(me).speed_rate = div(power, K255);
@@ -1884,7 +1898,7 @@ fn motion(cx: &mut Cx, me: usize) {
             K140
         };
         let tsp = cx.kt.tsp;
-        let speed_value = cx.scene.chars[me].cond.speed_value;
+        let speed_value = speed_value(cx, me);
         let s = cx.spc(me);
         let heading = s.dirc[2];
         let v = if f & RUN == 0 {

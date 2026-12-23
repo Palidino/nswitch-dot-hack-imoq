@@ -57,7 +57,7 @@ fn send(m: &mut MenuCtrl, obj: Obj) {
 
 /// Not the game's: the HUD scale's anchor ([`crate::spr::Anchor`]) for
 /// every packet the menu's sprites make from now on.
-fn set_anchor(m: &mut MenuCtrl, a: Anchor) {
+pub(crate) fn set_anchor(m: &mut MenuCtrl, a: Anchor) {
     for s in [
         &mut m.win,
         &mut m.win_pr,
@@ -225,6 +225,9 @@ pub fn disp(m: &mut MenuCtrl, x: &mut Ctx) {
     }
     if m.alpha != 0 {
         list_window(m, x, menu_idx, target.as_ref());
+        if m.menu == 12 {
+            crate::quick::sprint_hint(m);
+        }
     }
     // The dim.
     fade(&mut m.bg_status, &mut m.bg_alpha, 15, 104);
@@ -266,6 +269,7 @@ pub fn disp(m: &mut MenuCtrl, x: &mut Ctx) {
         enemy_bars(m, x);
     }
     protect_marks(m, x);
+    crate::quick::disp_l1(m, x);
     set_anchor(m, Anchor::TOP_BAND);
     banner(m, x, blink);
     set_anchor(m, Anchor::TOP_LEFT);
@@ -706,7 +710,10 @@ fn target_cursor(m: &mut MenuCtrl, x: &mut Ctx, target: Option<&CharInfo>) {
     }
     if t.is(targets(x.texts.volume)) && m.cursol_off == 0 {
         let enemy = t.is(0xe0);
-        if enemy {
+        if enemy && x.world.target_locked {
+            // The port's lock-on: the game's green (its `G` text colour).
+            m.target.set_colour(20);
+        } else if enemy {
             m.target.set_colour(2);
         } else if t.is(talkers(x.texts.volume)) {
             m.target.set_colour(17);

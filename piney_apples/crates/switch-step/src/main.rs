@@ -197,6 +197,9 @@ const GPU_SKIP: &str = "sdmc:/switch/dothack/gpuskip";
 /// 300 and 600 (`shot-NNNNNN.rgba`).
 const SHOT: &str = "sdmc:/switch/dothack/shot";
 
+/// Turns off the port's R3 lock-on (`piney_game::LOCK_ON`).
+const NO_LOCK_ON: &str = "sdmc:/switch/dothack/nolockon";
+
 /// Flag file: no shadows (for timing them).
 const NO_SHADOWS: &str = "sdmc:/switch/dothack/noshadows";
 
@@ -453,6 +456,7 @@ fn skip_undrawn() {
     piney_desktop::SHADOWS_DRAWN.store(false, Relaxed);
     // The shadow volumes go to the GPU unbuilt (gl_shadows) instead.
     piney_desktop::GPU_SHADOWS.store(!Path::new(NO_SHADOWS).exists(), Relaxed);
+    piney_game::LOCK_ON.store(!Path::new(NO_LOCK_ON).exists(), Relaxed);
     piney_desktop::soft::batch::DRAW_FRAME_READS.store(!Path::new(NO_READS).exists(), Relaxed);
     // Timing pieces of them: `shadow-skipN` (gl_draw's shadows::SKIP).
     for n in 1..4u8 {
@@ -994,5 +998,18 @@ pub(crate) fn boot(disc: &Path) -> Result<(Session, Arc<Archive>), String> {
     } else {
         Session::after_logos(PathBuf::from(disc), archive.clone(), true, Some(PathBuf::from(CARD)), true, 0, None)?
     };
+    let mut session = session;
+    piney_game::Mode::set_rules(&mut session, &port_rules());
     Ok((session, archive))
+}
+
+/// The port's rules (piney-rules) as the Switch plays, as the Vita's: each
+/// its default, and Fortune Wire at hand on (the action button on a trapped
+/// chest uses a Fortune Wire from the bag first). There is no settings page
+/// to change them.
+pub fn port_rules() -> piney_rules::Config {
+    let mut c = piney_rules::Config::default();
+    c.apply_line(&piney_rules::Config::line(piney_rules::bundled::fortune_wire::ID, true))
+        .expect("fortune_wire is a bundled rule");
+    c
 }

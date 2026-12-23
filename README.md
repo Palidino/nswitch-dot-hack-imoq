@@ -175,6 +175,49 @@ round range is stretched to the PS2's square one, so a full diagonal runs.
 
 Hold **L + R + − + +** to quit (or HOME, then close).
 
+### Added controls
+
+The port adds a few controls the PS2 games don't have. Each one only
+takes over a button once you set it up or switch it on; until then the
+game plays as it always did. (R3, which the games never used, is the
+exception: it is the lock-on from the start.)
+
+- **Lock-on (click the right stick):** holds the enemy you have
+  targeted, so attacks go to it even with others close by. The target
+  cursor turns green while locked. Click again to let go; it lets go too
+  when the enemy moves out of reach. To turn the lock-on off, create an
+  empty file named `sdmc:/switch/dothack/nolockon`.
+- **Items on the D-pad:** in the Items menu, hold **−** and press a
+  direction to put the highlighted item there (healing drinks, antidotes,
+  scrolls; press it again to take it off). In a field or dungeon, that
+  direction then opens the menu to pick who to use it on. With any item
+  set, the D-pad no longer walks; the left stick still does.
+- **Kite's skills on L + a face button:** in the Skills menu, hold
+  **−** and press X, A, B or Y (the PS2's triangle, circle, cross,
+  square) to put the highlighted skill there. In a field or dungeon, hold
+  **L** and press that button to use it. With any skill set, L no longer
+  turns the camera; the right stick still does.
+- **Party orders on L + the D-pad:** Up "First Aid!", Right "Attack!",
+  Down "Skills!", Left "Magic!", given to the whole party at once. Switch
+  them on with **−** on the Skill Usage page of the CHAT menu (Y in the
+  field).
+- **While L is held**, the orders show near the screen's left edge and
+  your skill shortcuts near its right, laid out like their buttons.
+- **Sprint (R):** switch it on with **−** in the Option menu (+). Then
+  hold **R** out of battle, in towns too, to run 1.5 times as fast. Out
+  of battle, R then no longer turns the camera; in battle it works as
+  before.
+
+The shortcuts and switches are kept per game in the memory card folder
+(`dpad-shortcuts-<game>.txt`), not in your saves.
+
+### Other changes
+
+- **Fortune Wire at hand:** opening a trapped chest with a Fortune Wire in
+  your bag uses the wire first, so the trap never goes off. Without a
+  wire, the chest opens as it always did. (From piney apples, where it is
+  an option; here it is always on.)
+
 To play The World in 4:3 instead of widescreen, create an empty file named
 `sdmc:/switch/dothack/narrow`. The Vita's other flag files (`bench`, `town`,
 `field`, `opening`, `shot`, ...) work the same under `sdmc:/switch/dothack/`;

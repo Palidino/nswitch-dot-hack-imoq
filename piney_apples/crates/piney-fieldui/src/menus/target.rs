@@ -28,23 +28,31 @@ struct Use {
     target_type: i64,
 }
 
+/// The list TARGET came from: a shortcut's ([`crate::quick`]), which opens
+/// it with no list before it.
+fn source(m: &MenuCtrl) -> i16 {
+    m.quick_from.unwrap_or_else(|| m.list().prev)
+}
+
+/// Back to the list TARGET came from; a shortcut's closes to the field.
+fn back(m: &mut MenuCtrl, x: &mut Ctx, prev: i16) -> Flow {
+    if m.quick_from.is_some() {
+        m.quick_from = None;
+        return crate::menus::personal::close(m, x);
+    }
+    m.back_to_prev(prev);
+    Flow::Done
+}
+
 fn what(m: &MenuCtrl, x: &Ctx) -> Use {
-    let prev = m.list().prev;
+    let prev = source(m);
     let pl = &m.lists[m.list_at(prev)];
     let mut u = Use { skill: -1, param: None, item: None, target_type: 0 };
     match prev {
         5 => {
             let list = items::item_list(&x.texts.items, x.save, 0, i32::from(pl.page));
             let it = list.get(pl.select.max(0) as usize).copied().unwrap_or(Item::NONE);
-            u.item = Some(it);
-            if (it.cat == 13 && it.id == 0) || (it.cat == 10 && it.id >= 18) {
-                return u;
-            }
-            let s = x.texts.items.item(i32::from(it.cat), i32::from(it.id)).map_or(-1, |p| p.skill);
-            u.skill = s;
-            if s >= 0 {
-                u.param = x.texts.items.skill(s).cloned();
-            }
+            return of_item(it, x);
         }
         4 => {
             let list = items::skill_list(&x.texts.items, x.save, 0, i32::from(pl.page));
@@ -58,6 +66,47 @@ fn what(m: &MenuCtrl, x: &Ctx) -> Use {
         u.target_type = i64::from(p.target_type as i32);
     }
     u
+}
+
+/// An item's use from Items: the Fortune Wire and the revival items
+/// choose by their own tests, the rest by their skill's `targetType`.
+fn of_item(it: Item, x: &Ctx) -> Use {
+    let mut u = Use { skill: -1, param: None, item: Some(it), target_type: 0 };
+    if (it.cat == 13 && it.id == 0) || (it.cat == 10 && it.id >= 18) {
+        return u;
+    }
+    let s = x.texts.items.item(i32::from(it.cat), i32::from(it.id)).map_or(-1, |p| p.skill);
+    u.skill = s;
+    if s >= 0 {
+        u.param = x.texts.items.skill(s).cloned();
+    }
+    if let Some(p) = &u.param {
+        u.target_type = i64::from(p.target_type as i32);
+    }
+    u
+}
+
+/// Not the game's: a rule's item used on the target the action button
+/// opened the menu on, instead of the menu (piney-rules'
+/// `Action::UseItem`), as [`use_it`] uses one from Items, the menu closing
+/// as an item used at once closes it. Only when the bag holds one and the
+/// Target menu would list this target for it; else None and the menu
+/// opens as ever.
+pub(crate) fn use_instead(m: &mut MenuCtrl, x: &mut Ctx, (cat, id): (i32, i32)) -> Option<Flow> {
+    let target = x.target.as_ref()?.handle;
+    let (Ok(c), Ok(i)) = (i8::try_from(cat), i16::try_from(id)) else { return None };
+    if crate::menus::getitem::item_count(x, 0, cat, id) <= 0 {
+        return None;
+    }
+    let it = Item { cat: c, id: i, num: 1 };
+    if !candidates(&of_item(it, x), x).iter().any(|c| c.handle == target) {
+        return None;
+    }
+    x.req.push(Request::TargetFix(true));
+    items::del_item(x.save, 0, cat, id, 1);
+    m.menu_status = 3;
+    crate::menus::useitem::call(m, x, target, it.code(), crate::menus::useitem::Resume::AtOnce);
+    Some(Flow::Done)
 }
 
 /// The candidates, in order.
@@ -145,7 +194,7 @@ fn sub_targets(m: &mut MenuCtrl, u: &Use, x: &Ctx) {
 
 pub fn target_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
     let i = m.list_at(m.menu);
-    let prev = m.lists[i].prev;
+    let prev = source(m);
     match m.proccess {
         2 => {
             let ok = x.save.ok();
@@ -154,7 +203,7 @@ pub fn target_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             push_msg_requests(x, req);
             if r != 0 {
                 m.msg.close();
-                m.back_to_prev(prev);
+                return back(m, x, prev);
             }
             return Flow::Done;
         }
@@ -215,8 +264,7 @@ pub fn target_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             x.req.push(Request::TargetFix(true));
             x.change_target(None);
             m.drain_status = 3;
-            m.back_to_prev(prev);
-            return Flow::Done;
+            return back(m, x, prev);
         }
         if !x.pushed_ok() {
             return Flow::Done;
@@ -229,7 +277,7 @@ pub fn target_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
 
 /// The use (0x00532590).
 fn use_it(m: &mut MenuCtrl, u: &Use, x: &mut Ctx) -> Flow {
-    let prev = m.list().prev;
+    let prev = source(m);
     let target = x.target.as_ref().map_or(0, |t| t.handle);
     match prev {
         5 => {
@@ -305,6 +353,7 @@ pub fn use_tail(m: &mut MenuCtrl, t: UseTail, x: &mut Ctx) -> Option<Cont> {
             next(UseTail::Settle(n + 1))
         }
         UseTail::Settle(_) => {
+            m.quick_from = None;
             m.menu_next = -1;
             m.menu_status = 3;
             m.bg_status = 3;

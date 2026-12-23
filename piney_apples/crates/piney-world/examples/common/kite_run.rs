@@ -133,6 +133,7 @@ impl KiteRun {
             menu_forbid: false,
             puppet_show: false,
             cmnd_target: false,
+            sprint: false,
             count: 0,
             event_area: false,
             dungeon: [0; 4],

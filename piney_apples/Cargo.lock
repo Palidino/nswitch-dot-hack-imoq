@@ -6666,6 +6666,7 @@ dependencies = [
  "piney-game",
  "piney-input",
  "piney-mpeg",
+ "piney-rules",
  "rar-codec",
  "xxhash-rust",
 ]
@@ -7500,6 +7501,7 @@ dependencies = [
  "piney-gs",
  "piney-input",
  "piney-mpeg",
+ "piney-rules",
  "winit",
 ]
 

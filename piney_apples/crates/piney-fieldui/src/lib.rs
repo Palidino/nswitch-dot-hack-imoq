@@ -20,6 +20,7 @@ pub mod menus;
 pub mod message;
 pub mod newgame;
 pub mod panel;
+pub mod quick;
 pub mod render;
 pub mod spr;
 pub mod tables;

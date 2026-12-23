@@ -12,6 +12,7 @@ piney-desktop.workspace = true
 piney-input.workspace = true
 piney-draw.workspace = true
 piney-game = { path = "../piney-game", default-features = false }
+piney-rules = { path = "../piney-rules" }
 # The game's sound, rendered by vita-step's own thread into sceAudio.
 piney-audio = { path = "../piney-audio", default-features = false }
 # Movies: their pictures shown from the decoder's planes.

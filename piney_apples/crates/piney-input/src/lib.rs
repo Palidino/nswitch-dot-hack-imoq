@@ -156,6 +156,65 @@ pub struct Pad {
     /// 0x00102d80): no controller in the port. The port's keyboard is
     /// always one, so only a harness sets this.
     pub unplugged: bool,
+    /// The D-Pad itself, held and pressed this frame (`direct` and `push`
+    /// also carry the left stick's eighths), and whether the left stick is
+    /// out of its dead zone: for the port's D-Pad shortcuts.
+    #[serde(default)]
+    pub dpad: Buttons,
+    #[serde(default)]
+    pub dpad_push: Buttons,
+    #[serde(default)]
+    pub stick_l: bool,
+}
+
+impl Pad {
+    /// This pad with `buttons` taken out: not held, pushed, repeated or
+    /// let go, no pressure. For the D-Pad, [`Pad::without_dpad`].
+    pub fn without(&self, buttons: Buttons) -> Pad {
+        let mut p = *self;
+        p.direct = p.direct & !buttons;
+        p.push = p.push & !buttons;
+        p.repeat = p.repeat & !buttons;
+        p.unpush = p.unpush & !buttons;
+        // The pressure's order: right, left, up, down, triangle, circle,
+        // cross, square, L1, R1, L2, R2.
+        const ORDER: [Buttons; 12] = [
+            Buttons::RIGHT,
+            Buttons::LEFT,
+            Buttons::UP,
+            Buttons::DOWN,
+            Buttons::TRIANGLE,
+            Buttons::CIRCLE,
+            Buttons::CROSS,
+            Buttons::SQUARE,
+            Buttons::L1,
+            Buttons::R1,
+            Buttons::L2,
+            Buttons::R2,
+        ];
+        for (k, b) in ORDER.iter().enumerate() {
+            if buttons.intersects(*b) {
+                p.pow[k] = 0;
+            }
+        }
+        p
+    }
+
+    /// This pad with the D-Pad itself taken out: no direction bits from it
+    /// and, with the stick centred, no walking.
+    pub fn without_dpad(&self) -> Pad {
+        let real = self.dpad;
+        let mut p = *self;
+        p.direct = p.direct & !real;
+        p.push = p.push & !real;
+        p.repeat = p.repeat & !real;
+        p.unpush = p.unpush & !real;
+        p.dpad_push = Buttons::NONE;
+        if !self.stick_l && !real.is_empty() {
+            (p.dirc_l, p.pow_l) = (0.0, 0);
+        }
+        p
+    }
 }
 
 /// `dircTbl` (0x003484a0): the D-pad's direction by bits 12-15 (up, right,
@@ -230,6 +289,10 @@ impl Pad {
     /// `ccPad::Read` for one frame's report.
     pub fn read(&mut self, raw: &Raw) {
         let mut now = raw.buttons & Buttons(0xffff);
+        let real = now & Buttons::DPAD;
+        self.dpad_push = real & !self.dpad;
+        self.dpad = real;
+        self.stick_l = raw.analog && stick(raw.lx, raw.ly).is_some();
         let dpad_dirc = || f32::from_bits(DIRC_TBL[((now.0 >> 12) & 0xf) as usize]);
         if raw.analog {
             match stick(raw.lx, raw.ly) {

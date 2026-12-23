@@ -289,6 +289,15 @@ pub struct MenuCtrl {
     pub open_req: i16,
     /// +0x16 `mode`.
     pub mode: i16,
+    /// TARGET was opened by a shortcut ([`crate::quick`]; not the game's):
+    /// the list it reads as its own, Items (5) or Skills (4); it closes to
+    /// the field.
+    #[serde(default)]
+    pub quick_from: Option<i16>,
+    /// A shortcut pushed in the field, for this frame (as
+    /// [`crate::quick::FACE_SLOT`] numbers them).
+    #[serde(default)]
+    pub quick_req: Option<u8>,
     /// +0x18 `still`: the other tasks sleep and their layers are frozen.
     pub still: i16,
     /// +0x1a `proccess`, +0x1c `waitCount`: the open menu's step.
@@ -452,6 +461,11 @@ pub struct MenuCtrl {
     /// The OPTION pages' members (the Sound page's settings, +0x18c); see
     /// [`crate::menus::option`].
     pub option: crate::menus::option::OptionState,
+    /// Not the game's: a rule's item (category, id) to use on the target
+    /// the action button opened this menu on, instead of the menu
+    /// (piney-rules' `Action::UseItem`; [`crate::menus::target::use_instead`]).
+    #[serde(default)]
+    pub use_instead: Option<(i32, i32)>,
     /// A trace of calls for the harness (feature `trace`).
     #[cfg(feature = "trace")]
     pub trace: Vec<String>,
@@ -503,6 +517,8 @@ impl MenuCtrl {
             drain_status: 0,
             open_req: -1,
             mode: 0,
+            quick_from: None,
+            quick_req: None,
             still: 0,
             proccess: 0,
             wait_count: 0,
@@ -592,6 +608,7 @@ impl MenuCtrl {
             draws: Vec::new(),
             chat: crate::chat_msg::ChatMsg::new(),
             option: Default::default(),
+            use_instead: None,
             #[cfg(feature = "trace")]
             trace: Vec::new(),
         }
@@ -763,6 +780,9 @@ impl MenuCtrl {
             crate::disp::disp(self, x);
             return std::mem::take(&mut self.draws);
         }
+        if let Some(d) = self.quick_req.take() {
+            crate::quick::open_target(self, usize::from(d), x);
+        }
         if self.open_req >= 0 {
             let n = self.open_req;
             if n & 0x1000 != 0 {
@@ -868,6 +888,7 @@ impl MenuCtrl {
     /// `OpenMenu(t)` (0x00525b40).
     pub fn open_menu(&mut self, t: i16, x: &mut Ctx) {
         self.open_req = -1;
+        self.quick_from = None;
         self.menu_next = t;
         self.menu = t;
         let n = self.list_at(t);

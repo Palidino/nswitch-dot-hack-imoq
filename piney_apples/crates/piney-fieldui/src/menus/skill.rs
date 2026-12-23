@@ -67,16 +67,31 @@ pub fn skill_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             m.proccess += 1;
         }
         1 => {
+            // SELECT held: the skill shortcuts' (crate::quick; not the
+            // game's): a face button puts the skill on it, and the list
+            // neither moves nor takes OK or cancel.
+            let assigning = m.menu == 4 && x.pad.direct.contains(piney_input::Buttons::SELECT);
             let old_page = m.lists[i].page;
             let pn = i32::from(m.lists[i].page_num);
-            m.select_scr(pn, 0, 0, x);
+            if !assigning {
+                m.select_scr(pn, 0, 0, x);
+            }
             if old_page != m.lists[i].page {
                 m.kanji_alpha = -24;
                 drain_page_status(m);
             }
             let list = set_skill_list_fit(m, x, 0);
-            let cancel = x.pushed_cancel();
-            let ok = !cancel && x.pushed_ok();
+            if assigning && let Some(f) = crate::quick::face_of_bits(x.pad.push.bits()) {
+                let sel = list.get(m.lists[i].select.max(0) as usize).copied().unwrap_or(-1);
+                if sel >= 0 {
+                    crate::quick::assign_skill(f, sel);
+                    x.se(SE_OK);
+                } else {
+                    x.se(crate::ctrl::SE_BUZZ);
+                }
+            }
+            let cancel = !assigning && x.pushed_cancel();
+            let ok = !assigning && !cancel && x.pushed_ok();
             if cancel {
                 x.se(SE_BACK);
             } else if ok {
@@ -286,6 +301,19 @@ pub fn skill_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
         m.font.dx = 221.0;
         m.font.dy = y;
         make_num(&mut m.font, 3, p.cost);
+        if m.menu == 4
+            && let Some(f) = crate::quick::face_of_skill(skill)
+        {
+            // The face button the skill is on (crate::quick).
+            set_type(&mut m.win, 2);
+            m.win.set_colour(7);
+            m.win.set_alpha(m.kanji_alpha);
+            m.win.dx = 259.0;
+            m.win.dy = y - 2.0;
+            m.win.make_packet(QUICK_FACE_CELLS[f]);
+            set_type(&mut m.win, 1);
+            m.win.set_colour(page_colour(m));
+        }
         row += 1;
         if row >= 8 {
             m.setting_text[kanji] = std::mem::take(&mut buf);
@@ -299,4 +327,11 @@ pub fn skill_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
     if row != 0 {
         m.setting_text[kanji] = buf;
     }
+    if m.menu == 4 {
+        crate::menus::item::quick_hint_box(m, 21, &QUICK_FACE_CELLS, b": SHORTCUT, L1 TO USE");
+    }
 }
+
+/// The window's cells for triangle, circle, cross and square (the
+/// controller page's).
+const QUICK_FACE_CELLS: [i32; 4] = [17, 16, 19, 18];

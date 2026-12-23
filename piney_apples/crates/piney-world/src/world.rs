@@ -160,6 +160,12 @@ pub struct World {
     pub(crate) phase: Phase,
     pub(crate) requests: Vec<Request>,
     pub(crate) targeting: talk::Targeting,
+    /// A D-Pad shortcut pushed, for the next targeting frame (the port's).
+    #[serde(default)]
+    pub(crate) quick: Option<u8>,
+    /// R1 held for the port's sprint this frame ([`World::set_sprint`]).
+    #[serde(default)]
+    pub(crate) sprint: bool,
     pub(crate) talks: Vec<talk::TalkRequest>,
     pub(crate) menu_view: talk::MenuView,
     pub(crate) asleep: bool,
@@ -342,6 +348,8 @@ impl World {
             phase: Phase::FadeOut(0),
             requests,
             targeting: talk::Targeting::default(),
+            quick: None,
+            sprint: false,
             talks: Vec::new(),
             menu_view: talk::MenuView::default(),
             asleep: false,
@@ -613,6 +621,8 @@ impl World {
             phase,
             requests,
             targeting: talk::Targeting::default(),
+            quick: None,
+            sprint: false,
             talks: Vec::new(),
             menu_view: talk::MenuView::default(),
             asleep: false,
@@ -1707,6 +1717,8 @@ impl World {
             forbid: m.forbid,
             forbid_chat_except: m.forbid_chat_except,
             pl_attack: m.pl_attack,
+            lock: talk::LOCK_ON.load(std::sync::atomic::Ordering::Relaxed) && pad.push.contains(B::R3),
+            quick: self.quick.take(),
             area: self.carry.scene.area,
             field: self.carry.scene.field,
             // `ccGame.dungeonType`: a lake's (8, 9) PERSONAL is the field's,
@@ -1773,6 +1785,7 @@ impl World {
         match out.step {
             None | Some(talk::Ctrl::Attack { .. }) => {}
             Some(talk::Ctrl::Open(menu)) => self.talks.push(talk::TalkRequest::Open { menu }),
+            Some(talk::Ctrl::Quick(dir)) => self.talks.push(talk::TalkRequest::Quick { dir }),
             Some(talk::Ctrl::Action(a)) => {
                 // ccEvent::CheckOperate(9)'s test: a target's type is a bit
                 // of the character's base type flags (the Chaos Gate, type
@@ -1855,6 +1868,28 @@ impl World {
         self.targeting.target
     }
 
+    /// A D-Pad shortcut's direction pushed this frame, for the next
+    /// [`talk::Targeting::frame`] (the port's; see `piney_fieldui::quick`).
+    pub fn set_quick(&mut self, dir: Option<u8>) {
+        self.quick = dir;
+    }
+
+    /// R1 held for the port's sprint (`piney_fieldui::quick`): Kite runs
+    /// at least 1.5 times as fast out of battle.
+    pub fn set_sprint(&mut self, on: bool) {
+        self.sprint = on;
+    }
+
+    /// The D-Pad shortcuts were live at the last frame's buttons.
+    pub fn quick_free(&self) -> bool {
+        self.targeting.free
+    }
+
+    /// The command target is held by the lock-on ([`talk::LOCK_ON`]).
+    pub fn target_locked(&self) -> bool {
+        self.targeting.lock.is_some() && self.targeting.lock == self.targeting.target
+    }
+
     /// The event targets as [`World::set_event_targets`] left them.
     pub fn event_targets(&self) -> &[(i16, i16)] {
         &self.event_targets
@@ -1880,6 +1915,7 @@ impl World {
     pub fn clear_command_targets(&mut self) {
         self.targeting.target = None;
         self.targeting.prev = None;
+        self.targeting.lock = None;
     }
 
     /// `remove_trap`'s `effRemoveTrap(cmndTarget.pos, -1, -1)` (case 123):
@@ -3229,6 +3265,7 @@ impl World {
             menu_type: self.menu_type,
             menu_forbid: self.menu_view.forbid,
             cmnd_target: self.targeting.target.is_some(),
+            sprint: self.sprint,
             count: self.count,
             effect_sw: self.condition_fx,
         }
@@ -4333,6 +4370,8 @@ struct TaskInfo {
     menu_type: i32,
     menu_forbid: bool,
     cmnd_target: bool,
+    #[serde(default)]
+    sprint: bool,
     count: u32,
     effect_sw: bool,
 }
@@ -4365,6 +4404,7 @@ fn tasks<'a>(
         menu_forbid: i.menu_forbid,
         puppet_show,
         cmnd_target: i.cmnd_target,
+        sprint: i.sprint,
         count: i.count,
         event_area,
         dungeon,

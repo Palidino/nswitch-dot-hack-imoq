@@ -119,6 +119,9 @@ pub struct Tasks<'a> {
     pub puppet_show: bool,
     /// `cmndTarget != 0`.
     pub cmnd_target: bool,
+    /// Not the game's: R1 held for the port's sprint (out of battle only:
+    /// [`kite::Input::sprint`]).
+    pub sprint: bool,
     /// `ccSys.count`.
     pub count: u32,
     /// `WORLD_MAN::CheckEventArea()`.
@@ -1701,6 +1704,7 @@ impl Combat {
                 dne: false,
                 bounds,
                 menu: true,
+                sprint: x.sprint && self.battle.in_battle == 0,
             };
             let cell = RefCell::new(&mut stage);
             let mut host = kite::Host {

@@ -137,7 +137,8 @@ impl PadButton {
     }
 
     /// Whether the game reads it: every button but the stick clicks (no
-    /// part of the port tests L3 or R3).
+    /// part of the game tests L3 or R3; the port's lock-on reads R3 apart
+    /// from the button assignment).
     pub const fn game_reads(self) -> bool {
         !matches!(self, PadButton::L3 | PadButton::R3)
     }

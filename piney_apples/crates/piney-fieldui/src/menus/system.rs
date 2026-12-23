@@ -117,6 +117,12 @@ pub fn system_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             m.proccess += 1;
         }
         1 => {
+            // SELECT in OPTION: the port's R1 sprint on or off
+            // (crate::quick; not the game's).
+            if m.menu == 12 && x.pad.push.contains(piney_input::Buttons::SELECT) {
+                crate::quick::toggle_sprint();
+                x.se(SE_OK);
+            }
             m.select(0, 0, true, x);
             if no_row_6(m, x) && m.list().select == 6 && x.pushed_ok() {
                 x.se(SE_BUZZ);

@@ -163,7 +163,7 @@ every 300 frames. A crash shows Atmosphère's report.
 
 Flag files (empty files in `sdmc:/switch/dothack/`) are the Vita's:
 `narrow`, `opening`, `town`, `playtown`, `field`, `shot` (raw 1280 x 720
-RGBA), `noreads`, `noshadows`, `bench`; and the Switch's own `nohd` and `hdfull`.
+RGBA), `noreads`, `noshadows`, `nolockon` (no R3 lock-on), `bench`; and the Switch's own `nohd` and `hdfull`.
 
 To try a new build, copy only the NRO. `nxlink` (`toolchain/bin` does not
 build it yet) or an FTP homebrew makes that quicker.

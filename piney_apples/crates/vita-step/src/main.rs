@@ -213,6 +213,8 @@ const FINISH: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/finish" } e
 const SHOT: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/shot" } else { "/tmp/dothack-shot" };
 
 /// Flag file: no shadows (for timing them).
+/// Turns off the port's R3 lock-on (`piney_game::LOCK_ON`).
+const NO_LOCK_ON: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/nolockon" } else { "/tmp/dothack-nolockon" };
 const NO_SHADOWS: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/noshadows" } else { "/tmp/dothack-noshadows" };
 
 /// With this file there, The World is drawn 4:3 like the rest; without,
@@ -478,6 +480,7 @@ fn skip_undrawn() {
     piney_desktop::SHADOWS_DRAWN.store(false, Relaxed);
     // The shadow volumes go to the GPU unbuilt (gl_shadows) instead.
     piney_desktop::GPU_SHADOWS.store(!Path::new(NO_SHADOWS).exists(), Relaxed);
+    piney_game::LOCK_ON.store(!Path::new(NO_LOCK_ON).exists(), Relaxed);
     piney_desktop::soft::batch::DRAW_FRAME_READS.store(!Path::new(NO_READS).exists(), Relaxed);
     // Timing pieces of them: `shadow-skipN` (gl_draw's shadows::SKIP).
     for n in 1..4u8 {
@@ -1038,5 +1041,18 @@ pub(crate) fn boot(disc: &Path) -> Result<(Session, Arc<Archive>), String> {
     } else {
         Session::after_logos(PathBuf::from(disc), archive.clone(), true, Some(PathBuf::from(CARD)), true, 0, None)?
     };
+    let mut session = session;
+    piney_game::Mode::set_rules(&mut session, &port_rules());
     Ok((session, archive))
+}
+
+/// The port's rules (piney-rules) as the Vita plays: each its default,
+/// and Fortune Wire at hand on (the action button on a trapped chest uses a
+/// Fortune Wire from the bag first). There is no settings page to change
+/// them.
+pub fn port_rules() -> piney_rules::Config {
+    let mut c = piney_rules::Config::default();
+    c.apply_line(&piney_rules::Config::line(piney_rules::bundled::fortune_wire::ID, true))
+        .expect("fortune_wire is a bundled rule");
+    c
 }

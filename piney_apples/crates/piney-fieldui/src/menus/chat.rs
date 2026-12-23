@@ -60,7 +60,7 @@ fn report_changes(m: &MenuCtrl, x: &mut Ctx) {
 }
 
 /// Every member (slots 1 and 2) gets the order.
-fn order_all(x: &mut Ctx, cmd: i32) {
+pub(crate) fn order_all(x: &mut Ctx, cmd: i32) {
     for k in 1..3 {
         if let Some(c) = &x.world.party[k] {
             x.req.push(Request::ChatCmd { member: c.handle, cmd });
@@ -114,6 +114,12 @@ pub fn chat_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             keys(m, x, true)
         }
         20 => {
+            // SELECT on Skill Usage: the port's L1 + D-Pad orders on or off
+            // (crate::quick; not the game's).
+            if m.lists[i].page == 0 && x.pad.push.contains(piney_input::Buttons::SELECT) {
+                crate::quick::toggle_orders();
+                x.se(SE_OK);
+            }
             let old = m.lists[i].page;
             m.select_scr(3, 0, 0, x);
             if old != m.lists[i].page {
@@ -357,6 +363,11 @@ pub fn chat_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
                         let c = grey(m, s);
                         row_text(m, s as usize, piece(&t.chat_str, s), c);
                     }
+                    // The port's L1 + D-Pad orders and how SELECT turns
+                    // them on or off (crate::quick).
+                    let text: &[u8] =
+                        if crate::quick::orders_on() { b": L1 + D-PAD ORDERS ON" } else { b": L1 + D-PAD ORDERS OFF" };
+                    crate::menus::item::quick_hint_box(m, 18, &[], text);
                 }
                 1 => {
                     let tactics = i32::from(x.save.save.u8(TACTICS) as i8);

@@ -111,6 +111,8 @@ pub use launcher::{BUILD, version};
 /// its [`Event`]s taken after each.
 pub use mode::{Event, Mode};
 pub use session::Session;
+/// The port's R3 lock-on (on by default; nothing changes until R3 is pushed).
+pub use piney_world::event::talk::LOCK_ON;
 
 /// A disc as the game opens it: its data files, never its boot executable
 /// ([`Iso::without_executable`]).

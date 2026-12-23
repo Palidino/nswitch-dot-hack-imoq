@@ -340,6 +340,11 @@ mod mac {
                 other => panic!("START={other}: town, opening, field or story:N"),
             }
             .unwrap_or_else(|e| panic!("start: {e}"));
+            // As vita-step's port_rules: Fortune Wire at hand on.
+            let mut session = session;
+            let mut rules = piney_rules::Config::default();
+            rules.apply_line(&piney_rules::Config::line(piney_rules::bundled::fortune_wire::ID, true)).unwrap();
+            piney_game::Mode::set_rules(&mut session, &rules);
             let audio = if std::env::var_os("MUTE").is_some() {
                 None
             } else {

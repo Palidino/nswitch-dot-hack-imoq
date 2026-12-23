@@ -70,6 +70,10 @@ pub struct AreaMode {
     st: FieldState,
     setup: Setup,
     frames: u64,
+    /// L1 held while the shortcuts have it (draw only: the field UI shows
+    /// what L1 gives).
+    #[serde(default)]
+    quick_l1: bool,
     events: Vec<Event>,
     /// Where a change of scene was asked to go (raised once; the title
     /// shows it).
@@ -332,6 +336,7 @@ impl AreaMode {
             st,
             setup,
             frames: 0,
+            quick_l1: false,
             events,
             leaving: None,
             unported: None,
@@ -856,6 +861,8 @@ impl AreaMode {
             party_id,
             target,
             target_prev,
+            target_locked: self.world.target_locked(),
+            quick_l1: self.quick_l1,
             sorted,
             player_dead: kite.is_some_and(|k| c.dead(k)),
             player_skill,
@@ -1089,6 +1096,9 @@ impl AreaMode {
         if let Some((who, speaker)) = speaker {
             self.ui.talk_to(Some(TalkTarget { handle: who.handle(), who: speaker }));
         }
+        if let TalkRequest::Menu { menu, who } = &t {
+            self.rules_operate(*menu, *who);
+        }
         let area = self.world.scene().area;
         // openReqNum, mode, firstTime.
         let c = &mut self.ui.ctrl;
@@ -1099,6 +1109,7 @@ impl AreaMode {
         };
         match t {
             TalkRequest::Open { menu } => open(menu, 0),
+            TalkRequest::Quick { dir } => c.quick_req = Some(dir),
             TalkRequest::ClearAttack => c.pl_attack = 0,
             TalkRequest::Talk { .. } => open(22, 1),
             TalkRequest::Shop { shop, .. } => open(
@@ -1119,6 +1130,44 @@ impl AreaMode {
                     vm.mng.operate_target = self.world.command_target_ref();
                 }
                 self.world.close_menu();
+            }
+        }
+    }
+
+    /// Not the game's: the rules' `Operate` hook as the action button opens
+    /// `menu` on `who` (docs/port/rules.md); an item a rule asks to use
+    /// instead goes to the menu task, which uses it only when the bag
+    /// holds one and the item is for that target.
+    fn rules_operate(&mut self, menu: u16, who: CharId) {
+        use piney_rules::hook::{ObjectKind, Operate, Target, Trap};
+        use piney_rules::{Action, Hook, HookKind};
+        if !self.world.state().rules.listening(HookKind::Operate) {
+            return;
+        }
+        let target = match who {
+            CharId::Member(code) => Target::Member(code),
+            CharId::Npc(code) => Target::Npc(code),
+            _ => {
+                let flags = self.world.char_info(who).map_or(0, |c| c.flags);
+                match (ObjectKind::of_flags(flags), self.world.scene_index(who)) {
+                    (Some(kind), Some(i)) => {
+                        let c = self.world.combat();
+                        let row = c.ctrl.entry_obj(i).map_or(-1, |o| o.gim_id);
+                        let trapped = matches!(kind, ObjectKind::TrappedBox | ObjectKind::TrappedBreakable);
+                        let trap = trapped.then(|| Trap::of_skill(c.scene.chars[i].skill_id));
+                        Target::Object { kind, row, trap }
+                    }
+                    _ => Target::Other(flags),
+                }
+            }
+        };
+        let volume = self.world.volume();
+        let state = self.world.state_mut();
+        let actions = state.rules.hook(volume, &Hook::Operate(Operate { target, menu }), &mut state.save);
+        for a in actions {
+            match a {
+                Action::UseItem { cat, id } => self.ui.ctrl.use_instead = Some((cat, id)),
+                a => tracing::warn!("{a:?} is not taken at Operate"),
             }
         }
     }
@@ -1770,6 +1819,51 @@ impl Mode for AreaMode {
 
     fn step(&mut self, pad: &Pad) -> Frame {
         let _prof = piney_data::prof::scope(piney_data::prof::AREA_STEP);
+        // The port's shortcuts (piney_fieldui::quick), with the player free
+        // in a field or dungeon: with the orders on (SELECT in CHAT's Skill
+        // Usage) L1 with a direction gives the party an order; with an item
+        // set, the D-Pad is theirs, not the walk's; with a skill set, the
+        // face buttons are theirs while L1 is held; with either of the
+        // last two, L1 is theirs, not the camera's. And the R1 sprint.
+        let stripped;
+        let pad = {
+            use piney_fieldui::quick;
+            use piney_input::Buttons as B;
+            let free = self.world.quick_free() && !self.asleep;
+            let mut p = *pad;
+            let mut slot = None;
+            if free && quick::orders_on() && p.direct.contains(B::L1) {
+                slot = quick::dir_of_bits(pad.dpad_push.bits()).map(|d| d as u8 + quick::ORDER_SLOT);
+                p = p.without_dpad();
+            }
+            if free && quick::any() {
+                slot = slot.or(quick::dir_of_bits(pad.dpad_push.bits()).map(|d| d as u8));
+                p = p.without_dpad();
+            }
+            if free && quick::any_skill() && p.direct.contains(B::L1) {
+                let face = quick::face_of_bits(p.push.bits()).map(|f| f as u8 + quick::FACE_SLOT);
+                slot = slot.or(face);
+                p = p.without(B(quick::FACE_BITS));
+            }
+            self.quick_l1 = free && quick::takes_l1() && p.direct.contains(B::L1);
+            if free && quick::takes_l1() {
+                p = p.without(B::L1);
+            }
+            self.world.set_quick(slot);
+            // With the sprint on (SELECT in OPTION), R1 out of battle and
+            // out of the menus is the sprint's, in towns too, not the
+            // camera's.
+            let sprinting = quick::sprint_on()
+                && !self.asleep
+                && self.ui.menu_type() == -1
+                && self.world.combat().battle.in_battle == 0;
+            self.world.set_sprint(sprinting && p.direct.contains(B::R1));
+            if sprinting {
+                p = p.without(B::R1);
+            }
+            stripped = p;
+            if free || sprinting { &stripped } else { pad }
+        };
         self.frames += 1;
         self.st.pad = *pad;
         self.st.frame = self.frames;
