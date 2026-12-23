@@ -166,3 +166,13 @@ README.md is the public overview; docs/switch.md how it fits together.
   dependency (R3 was already mapped from the right stick click). README's
   Added controls in the Switch's button names. Built; not yet run on the
   console. Vita master synced at 31195028.
+- 2026-12-23: vita c5b059e9..05ce1a9a (committed only; the Vita's
+  uncommitted work left out): D-Pad items set with SELECT + a face button
+  too and shown at the bottom right; the port's settings
+  (`piney-settings.txt`, was `dpad-shortcuts-<game>.txt`) in each game's
+  save folder, carried by cross saves with the next save (piney-cloud
+  `bundle::RIDING`, out of the hash); learned skills (G.U.-style, START /
+  + in OPTION; sorted, START in Skills for best first). Shared crates
+  only, no switch-step change. README and docs/cross-saves.md updated.
+  Built; not run on the console (tested on the Vita). Vita master synced
+  at 05ce1a9a.

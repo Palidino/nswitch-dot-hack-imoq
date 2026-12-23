@@ -642,7 +642,7 @@ fn read_kite(t: &mut Toks, w: &mut Case) {
     let s = w.crew.spc.entry(me).or_default();
     s.body_hit.radius = t.u32();
     s.body_hit.height = t.u32();
-    w.input = Input { pad, cmnd_target, warp, dne, bounds, menu };
+    w.input = Input { pad, cmnd_target, warp, dne, bounds, menu, sprint: false };
     w.env = read_env(t);
     // The id the character's own copy keeps (affect's CheckSysMsgID).
     let id = w.crew.sys_msg_id(me);

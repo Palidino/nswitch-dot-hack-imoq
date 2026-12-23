@@ -270,6 +270,7 @@ pub fn disp(m: &mut MenuCtrl, x: &mut Ctx) {
     }
     protect_marks(m, x);
     crate::quick::disp_l1(m, x);
+    crate::quick::disp_items(m, x);
     set_anchor(m, Anchor::TOP_BAND);
     banner(m, x, blink);
     set_anchor(m, Anchor::TOP_LEFT);

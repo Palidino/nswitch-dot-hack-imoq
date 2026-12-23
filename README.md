@@ -189,9 +189,13 @@ exception: it is the lock-on from the start.)
   empty file named `sdmc:/switch/dothack/nolockon`.
 - **Items on the D-pad:** in the Items menu, hold **−** and press a
   direction to put the highlighted item there (healing drinks, antidotes,
-  scrolls; press it again to take it off). In a field or dungeon, that
-  direction then opens the menu to pick who to use it on. With any item
-  set, the D-pad no longer walks; the left stick still does.
+  scrolls; press it again to take it off). The face buttons work for this
+  too, each standing for the direction in its place: X up, A right, B
+  down, Y left. In a field or dungeon, that direction then opens the menu
+  to pick who to use it on, and the items you have set show in the
+  screen's bottom right, laid out like the D-pad, with how many you
+  carry. With any item set, the D-pad no longer walks; the left stick
+  still does.
 - **Kite's skills on L + a face button:** in the Skills menu, hold
   **−** and press X, A, B or Y (the PS2's triangle, circle, cross,
   square) to put the highlighted skill there. In a field or dungeon, hold
@@ -208,8 +212,29 @@ exception: it is the lock-on from the start.)
   of battle, R then no longer turns the camera; in battle it works as
   before.
 
-The shortcuts and switches are kept per game in the memory card folder
-(`dpad-shortcuts-<game>.txt`), not in your saves.
+### Learned skills
+
+Like the arts in .hack//G.U., Kite can keep the skills his equipment
+teaches instead of having to wear the piece. Every weapon and piece of
+armour he carries or wears, and could equip, adds its skills to a list
+he keeps for good. That covers pickups, chests, shops and trades, not
+just equipping. The list keeps growing whether the option is on or
+off. Switch it on with **+** in the Option menu: the Skills menu then
+holds every skill learned so far, each on its own page (Repth under
+Recovery and so on), as well as what his equipment gives now. Pages
+longer than the window scroll. They are sorted by element, then
+single target before area, then level and SP, with each element's
+summons last. **+** in the Skills menu puts the best of each element's
+single-target and area skills (the highest level) at the top of the
+page, then each element's best summon, then the rest. Off, the Skills
+menu is the game's. Only Kite learns this way; the party keeps the
+game's rules. A new game of the next volume starts with the previous
+volume's learned skills.
+
+The shortcuts, switches and learned skills are kept per game, in that
+game's save folder (`piney-settings.txt`). With cross saves they travel
+with your saves: a change to them goes up with your next save, and comes
+down on another console with that save.
 
 ### Other changes
 

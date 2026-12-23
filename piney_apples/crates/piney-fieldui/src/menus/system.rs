@@ -123,6 +123,11 @@ pub fn system_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
                 crate::quick::toggle_sprint();
                 x.se(SE_OK);
             }
+            // START there: the port's learned skills (crate::quick).
+            if m.menu == 12 && x.pad.push.contains(piney_input::Buttons::START) {
+                crate::quick::toggle_learned();
+                x.se(SE_OK);
+            }
             m.select(0, 0, true, x);
             if no_row_6(m, x) && m.list().select == 6 && x.pushed_ok() {
                 x.se(SE_BUZZ);

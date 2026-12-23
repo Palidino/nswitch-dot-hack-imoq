@@ -466,6 +466,8 @@ impl FieldUi {
             target_prev: world.target_prev.clone(),
         };
         self.draws = self.ctrl.frame(&mut x);
+        // The port's learned skills: Kite's bag and equipment looked at.
+        quick::learn(&x);
         // ccThBook (35) after ccThMenu (34): its sends behind the menu's.
         if let Some(mut b) = self.ctrl.book.take() {
             let draws = b.frame(&mut self.ctrl, &mut x);

@@ -74,7 +74,10 @@ pub fn item_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
         }
         1 => {
             // SELECT held: the D-Pad shortcuts' (crate::quick; not the
-            // game's), and the list stays where it is.
+            // game's), and the list stays where it is. A direction or the
+            // face button in its place (triangle up, circle right, cross
+            // down, square left) puts the item there, and no face button
+            // does its own work.
             let assigning = m.menu == 5 && x.pad.direct.contains(piney_input::Buttons::SELECT);
             let old_page = m.lists[i].page;
             let pn = i32::from(m.lists[i].page_num);
@@ -87,7 +90,8 @@ pub fn item_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             let list = set_item_list_fit(m, x, 0);
             let it = list.get(m.lists[i].select.max(0) as usize).copied().unwrap_or(Item::NONE);
             let push = x.pad.push.bits();
-            if assigning && let Some(d) = crate::quick::dir_of_bits(push) {
+            let dir = crate::quick::dir_of_bits(push).or_else(|| crate::quick::face_of_bits(push));
+            if assigning && let Some(d) = dir {
                 if crate::quick::takes(it) {
                     crate::quick::assign(d, it);
                     x.se(SE_OK);
@@ -95,14 +99,14 @@ pub fn item_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
                     x.se(crate::ctrl::SE_BUZZ);
                 }
             }
-            if push & 0x10 != 0 && (0..10).contains(&it.cat) {
+            if !assigning && push & 0x10 != 0 && (0..10).contains(&it.cat) {
                 x.se(SE_OK);
                 m.item_num = (i32::from(it.cat) << 16) | i32::from(it.id);
                 m.change_menu_to(64);
                 return Flow::Done;
             }
-            let cancel = x.pushed_cancel();
-            let ok = !cancel && x.pushed_ok();
+            let cancel = !assigning && x.pushed_cancel();
+            let ok = !assigning && !cancel && x.pushed_ok();
             if cancel {
                 x.se(SE_BACK);
                 let prev = m.lists[i].prev;
@@ -458,9 +462,11 @@ fn quick_mark(m: &mut MenuCtrl, it: Item, y: i32) {
 /// The arrows the small font draws for up, right, down and left.
 const QUICK_ARROWS: [u8; 4] = [b'v', b'>', b'v', b'<'];
 
-/// The shortcuts' reminder under the list: "SELECT + D-PAD: SHORTCUT".
+/// The shortcuts' reminder under the list: "SELECT + D-PAD/FACE:
+/// SHORTCUT, D-PAD TO USE" (a face button stands for the direction in its
+/// place), worded as the Skills list's.
 fn quick_hint(m: &mut MenuCtrl) {
-    quick_hint_box(m, 14, &[], b"+ D-PAD: SHORTCUT");
+    quick_hint_box(m, 25, &[], b"+ D-PAD/FACE: SHORTCUT, D-PAD TO USE");
 }
 
 /// A shortcuts' reminder in a frame of its own under a list, `w` cells
@@ -468,7 +474,26 @@ fn quick_hint(m: &mut MenuCtrl) {
 /// page draws, the window's button cells `buttons`, then `text` in the
 /// small font.
 pub(crate) fn quick_hint_box(m: &mut MenuCtrl, w: i32, buttons: &[i32], text: &[u8]) {
-    let (x0, y0) = (49.0, 288.0);
+    hint_box_at(m, w, SELECT_PICTURE, 288.0, buttons, text, None);
+}
+
+/// The window texture's SELECT and START pictures (u, v, width), as the
+/// controller page draws them.
+pub(crate) const SELECT_PICTURE: (i32, i32, i32) = (1024, 3776, 48);
+pub(crate) const START_PICTURE: (i32, i32, i32) = (1792, 3776, 39);
+
+/// [`quick_hint_box`] with `picture` first, `y0` down, and after the text
+/// a second picture and its text (`tail`).
+pub(crate) fn hint_box_at(
+    m: &mut MenuCtrl,
+    w: i32,
+    picture: (i32, i32, i32),
+    y0: f32,
+    buttons: &[i32],
+    text: &[u8],
+    tail: Option<((i32, i32, i32), &[u8])>,
+) {
+    let x0 = 49.0;
     let a = m.kanji_alpha;
     let c = if m.exception_disp == 1 { 7 } else { 0 };
     m.win.set_colour(c);
@@ -477,12 +502,13 @@ pub(crate) fn quick_hint_box(m: &mut MenuCtrl, w: i32, buttons: &[i32], text: &[
     m.win.dy = y0;
     crate::window::disp_square(&mut m.win, w, 0, None);
     let win = &mut m.win;
-    (win.wu, win.wv, win.wi, win.su, win.sv, win.sx, win.sy) = (1024, 3776, 1, 48, 12, 48.0, 12.0);
+    let (pu, pv, pw) = picture;
+    (win.wu, win.wv, win.wi, win.su, win.sv, win.sx, win.sy) = (pu, pv, 1, pw, 12, pw as f32, 12.0);
     win.set_colour(7);
     win.dx = x0 + 12.0;
     win.dy = y0 + 11.0;
     win.make_packet(0);
-    let mut tx = x0 + 66.0;
+    let mut tx = x0 + 18.0 + pw as f32;
     if !buttons.is_empty() {
         font_type(&mut m.font, 0);
         m.font.set_colour(7);
@@ -507,5 +533,17 @@ pub(crate) fn quick_hint_box(m: &mut MenuCtrl, w: i32, buttons: &[i32], text: &[
     m.font.dx = tx;
     m.font.dy = y0 + 10.0;
     m.font.make_str(text);
+    if let Some(((pu, pv, pw), more)) = tail {
+        let tx = m.font.dx + 12.0;
+        let win = &mut m.win;
+        (win.wu, win.wv, win.wi, win.su, win.sv, win.sx, win.sy) = (pu, pv, 1, pw, 12, pw as f32, 12.0);
+        win.set_colour(7);
+        win.set_alpha(a);
+        win.dx = tx;
+        win.dy = y0 + 11.0;
+        win.make_packet(0);
+        m.font.dx = tx + 6.0 + pw as f32;
+        m.font.make_str(more);
+    }
     font_type(&mut m.font, 1);
 }

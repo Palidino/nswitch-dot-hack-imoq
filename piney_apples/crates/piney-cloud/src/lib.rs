@@ -429,7 +429,7 @@ impl Cloud {
         let mut local: BTreeMap<String, (Bundle, String)> = BTreeMap::new();
         for (name, path) in bundle::volume_dirs(&self.card) {
             if let Ok(b) = Bundle::read(&path)
-                && !b.files.is_empty()
+                && !b.save().files.is_empty()
             {
                 let h = b.hash();
                 local.insert(name, (b, h));
@@ -521,13 +521,15 @@ impl Cloud {
         let remote = v.remote.as_ref().ok_or_else(|| Error::Other(format!("{}: nothing in the gist", v.dir)))?;
         let files = gists.files(gist)?;
         let text = files.get(&card_file(&v.dir)).ok_or_else(|| Error::Other(format!("{}: the gist lost its file", v.dir)))?;
-        let b = Bundle::decode(text).map_err(|e| Error::Other(format!("{}: {e}", v.dir)))?;
+        let mut b = Bundle::decode(text).map_err(|e| Error::Other(format!("{}: {e}", v.dir)))?;
         if b.hash() != remote.hash {
             return Err(Error::Other(format!("{}: the gist's file does not match its hash", v.dir)));
         }
         let path = self.card.join(&v.dir);
         if let Some((local, _)) = &v.local {
             self.back_up(&v.dir, local).map_err(|e| Error::Other(format!("backing up {}: {e}", v.dir)))?;
+            // A copy without the shortcuts keeps this console's.
+            b.keep_riding_from(local);
         }
         fs::create_dir_all(&self.card).map_err(|e| Error::Other(e.to_string()))?;
         b.write(&path).map_err(|e| Error::Other(format!("writing {}: {e}", path.display())))?;
@@ -711,6 +713,50 @@ mod tests {
         assert_eq!(switch.sync(&gh, Choice::Skip).0, [Step::Download]);
         assert_eq!(switch.slot().unwrap(), b"vita 30");
         assert!(vita.root.join("cloud/backups").read_dir().unwrap().count() >= 1);
+    }
+
+    /// The port's shortcuts file ride along with the save: changing them is
+    /// nothing to sync, they go up with the next save and come down with
+    /// it, and a copy without them leaves the console's own.
+    #[test]
+    fn shortcuts_ride_with_the_save() {
+        let gh = Fake::default();
+        let vita = Console::new("vita-keys");
+        let switch = Console::new("switch-keys");
+        let keys = |c: &Console| fs::read_to_string(c.root.join("card/BASLUS-20267DOTHACK/piney-settings.txt")).ok();
+        let set_keys = |c: &Console, t: &str| fs::write(c.root.join("card/BASLUS-20267DOTHACK/piney-settings.txt"), t).unwrap();
+        vita.save(b"level 10");
+        vita.cloud.finish_link(&gh, "t").unwrap();
+        switch.cloud.finish_link(&gh, "t").unwrap();
+        assert_eq!(vita.sync(&gh, Choice::Skip).0, [Step::Upload]);
+        assert_eq!(switch.sync(&gh, Choice::Skip).0, [Step::Download]);
+
+        // Shortcuts set on the Vita: nothing to upload until it saves.
+        set_keys(&vita, "up 10 3\n");
+        assert!(vita.cloud.push(&gh).unwrap().uploaded.is_empty());
+        assert_eq!(switch.sync(&gh, Choice::Skip).0, [Step::Same]);
+        assert_eq!(keys(&switch), None);
+        vita.save(b"level 11");
+        assert_eq!(vita.cloud.push(&gh).unwrap().uploaded.len(), 1);
+        assert_eq!(switch.sync(&gh, Choice::Skip).0, [Step::Download]);
+        assert_eq!(keys(&switch).as_deref(), Some("up 10 3\n"));
+
+        // Changed on the Switch and saved there: the Vita takes both.
+        set_keys(&switch, "up 10 4\n");
+        switch.save(b"level 12");
+        assert_eq!(switch.cloud.push(&gh).unwrap().uploaded.len(), 1);
+        assert_eq!(vita.sync(&gh, Choice::Skip).0, [Step::Download]);
+        assert_eq!(vita.slot().unwrap(), b"level 12");
+        assert_eq!(keys(&vita).as_deref(), Some("up 10 4\n"));
+
+        // A save from a build without them keeps the Vita's.
+        fs::remove_file(switch.root.join("card/BASLUS-20267DOTHACK/piney-settings.txt")).unwrap();
+        switch.save(b"level 13");
+        assert_eq!(switch.cloud.push(&gh).unwrap().uploaded.len(), 1);
+        assert_eq!(vita.sync(&gh, Choice::Skip).0, [Step::Download]);
+        assert_eq!(vita.slot().unwrap(), b"level 13");
+        assert_eq!(keys(&vita).as_deref(), Some("up 10 4\n"));
+        assert_eq!(vita.sync(&gh, Choice::Skip).0, [Step::Same]);
     }
 
     /// The game's index with Kite in slot 2 (level 23, 12:34:56 played).

@@ -17,6 +17,18 @@ use base64::Engine;
 
 const MAGIC: &[u8] = b"PINEYCARD1\n";
 
+/// Files of a save folder that ride along with the save but are not the
+/// save: the port's button shortcuts (`piney_fieldui::quick`). They travel
+/// in the folder's copy, but leave its hash alone, so changing them is no
+/// change to sync (they go up with the next save), and a copy without them
+/// (from a build before them) leaves the console's own in place.
+pub const RIDING: &[&str] = &["piney-settings.txt"];
+
+/// Whether `name` is one of the [`RIDING`] files.
+pub fn riding(name: &str) -> bool {
+    RIDING.contains(&name)
+}
+
 /// A folder's files, by name (no subfolders: a volume's save folder has
 /// none).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,9 +94,26 @@ impl Bundle {
     }
 
     /// The hash that tells versions apart: SHA-256 of the packed bytes, in
-    /// hex. Equal folders hash equal on every device.
+    /// hex, the [`RIDING`] files left out. Equal saves hash equal on every
+    /// device.
     pub fn hash(&self) -> String {
-        hex(ring::digest::digest(&ring::digest::SHA256, &self.pack()).as_ref())
+        hex(ring::digest::digest(&ring::digest::SHA256, &self.save().pack()).as_ref())
+    }
+
+    /// The folder without its [`RIDING`] files: the save itself.
+    pub fn save(&self) -> Bundle {
+        Bundle { files: self.files.iter().filter(|(n, _)| !riding(n)).cloned().collect() }
+    }
+
+    /// The [`RIDING`] files `from` has and this lacks, added (sorted by
+    /// name, as [`Bundle::read`] keeps them).
+    pub fn keep_riding_from(&mut self, from: &Bundle) {
+        for (n, d) in from.files.iter().filter(|(n, _)| riding(n)) {
+            if !self.files.iter().any(|(m, _)| m == n) {
+                self.files.push((n.clone(), d.clone()));
+            }
+        }
+        self.files.sort();
     }
 
     /// The gist's text: packed, gzipped, base64.
@@ -170,6 +199,17 @@ mod tests {
         assert!(text.len() < 1_000, "zeros compress: {}", text.len());
         assert_eq!(Bundle::decode(&text).unwrap(), b);
         assert_eq!(Bundle::decode(&text).unwrap().hash(), b.hash());
+    }
+
+    #[test]
+    fn the_shortcuts_leave_the_hash_alone() {
+        let save = Bundle { files: vec![("dhdata01".into(), vec![1, 2, 3])] };
+        let mut with = save.clone();
+        with.files.push(("piney-settings.txt".into(), b"up 10 3\n".to_vec()));
+        assert_eq!(with.hash(), save.hash());
+        let mut came = save.clone();
+        came.keep_riding_from(&with);
+        assert_eq!(came, with);
     }
 
     #[test]

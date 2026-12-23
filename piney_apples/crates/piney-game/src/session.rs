@@ -1114,8 +1114,15 @@ impl Session {
         let card: Box<dyn MemoryCard> = match &self.card {
             Some(dir) => {
                 let volume = disc.volume().map_err(|e| e.to_string())?;
-                // The port's D-Pad shortcuts, kept beside the card's saves.
-                piney_fieldui::quick::open(dir.join(format!("dpad-shortcuts-{volume:?}.txt").to_lowercase()));
+                // The port's shortcuts, kept in the game's save folder
+                // (beside it before the first save).
+                // The volume before's learned skills carry over.
+                let vol = volume.number();
+                piney_fieldui::quick::open(
+                    dir.join(piney_desktop::card::own_dir_name(volume)).join(piney_fieldui::quick::FILE),
+                    dir.join(format!("piney-settings-{volume:?}.txt").to_lowercase()),
+                    (vol > 1).then(|| dir.join(piney_desktop::card::dir_name(volume, vol - 1)).join(piney_fieldui::quick::FILE)),
+                );
                 Box::new(FilesCard::slot1(volume, dir.clone()))
             }
             None => Box::new(NoCard),

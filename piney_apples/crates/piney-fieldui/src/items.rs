@@ -23,6 +23,12 @@ pub const EVENT_STATUS: usize = 0x64f8;
 pub const ITEMS: usize = 40;
 pub const SKILL_SLOTS: usize = 20;
 
+/// The most a Skills page can hold: the game's lists hold [`SKILL_SLOTS`]
+/// in all, but with the port's learned skills (`crate::quick`) Kite's pages
+/// hold every one he has learned of their kind (Infection's equipment has
+/// up to 60 spells for a twin blade).
+pub const SKILL_PAGE: usize = 128;
+
 /// `ccSkillParam` (0x38 bytes), what the menus read of it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkillParam {
@@ -41,6 +47,20 @@ pub struct SkillParam {
     pub kind: u32,
     /// +0x34 `str`: the help, three lines.
     pub help: [Vec<u8>; 3],
+    /// +0x30 `level` (the port's learned skills sort by it).
+    #[serde(default)]
+    pub level: i16,
+}
+
+impl SkillParam {
+    /// The level the help shows ("Lv. 3 M: ..."), else the table's: two
+    /// summons' help gives a higher level than their row.
+    pub fn shown_level(&self) -> i16 {
+        match self.help[0].strip_prefix(b"Lv. ") {
+            Some([d, ..]) if d.is_ascii_digit() => i16::from(d - b'0'),
+            _ => self.level,
+        }
+    }
 }
 
 /// `ccItemParam` (0x14 bytes), or an equipment row's name, price (+0x40)
@@ -84,6 +104,7 @@ impl ItemTables {
                 cost: s.cost,
                 kind: s.ty as u32,
                 help: three(&s.str),
+                level: s.level,
             })
             .collect();
         let equip = |e: &piney_battle::param::EquipParam| ItemParam {
@@ -200,8 +221,12 @@ pub fn del_item(save: &mut SaveState, pc: usize, cat: i32, id: i32, n: i32) {
 /// `SetSkillList(pc, page, list, 0)` (0x00526ed0): member `pc`'s skills
 /// on a page of the Skills menu (0 attack, 1 magic, 2 recovery, 3
 /// strengthen, 4 weaken, 5 Data Drain), -1 past the end.
-pub fn skill_list(t: &ItemTables, save: &SaveState, pc: usize, page: i32) -> [i16; SKILL_SLOTS] {
-    let mut out = [-1i16; SKILL_SLOTS];
+///
+/// With the port's learned skills on (`crate::quick::learned_on`), Kite's
+/// pages 0-4 take every learned skill of their kind too, lowest first with
+/// the equipment's.
+pub fn skill_list(t: &ItemTables, save: &SaveState, pc: usize, page: i32) -> [i16; SKILL_PAGE] {
+    let mut out = [-1i16; SKILL_PAGE];
     let mut n = 0usize;
     if page == 5 {
         let mut drains = 0;
@@ -226,8 +251,15 @@ pub fn skill_list(t: &ItemTables, save: &SaveState, pc: usize, page: i32) -> [i1
         }
         return out;
     }
-    for k in 0..SKILL_SLOTS {
-        let s = save_skill(save, pc, k);
+    let mut had: Vec<i16> = (0..SKILL_SLOTS).map(|k| save_skill(save, pc, k)).collect();
+    if pc == 0 && crate::quick::learned_on() {
+        let mut all: Vec<i16> = had.iter().copied().filter(|&s| s >= 0).collect();
+        all.extend(crate::quick::known());
+        all.sort_unstable();
+        all.dedup();
+        had = all;
+    }
+    for s in had {
         if s < 0 {
             continue;
         }
@@ -242,12 +274,54 @@ pub fn skill_list(t: &ItemTables, save: &SaveState, pc: usize, page: i32) -> [i1
             4 => kind & 0x20000 != 0,
             _ => false,
         };
-        if take && n < SKILL_SLOTS {
+        if take && n < SKILL_PAGE {
             out[n] = s;
             n += 1;
         }
     }
+    if pc == 0 && crate::quick::learned_on() {
+        learned_order(t, &mut out[..n]);
+    }
     out
+}
+
+/// The learned skills' pages in order: by element (none first, then
+/// earth, water, fire, wood, thunder, darkness: the type bits' order),
+/// the element's summons (the help's "Summon") after the rest of it,
+/// single target before an area, level, SP, then the game's order (the
+/// skill's number: the Recovery, Support and Status pages carry no
+/// element, and their elemental ones are numbered earth to darkness).
+/// Best first (`crate::quick::best_first`): first each element's single
+/// and area groups' best (the highest level, then SP, then number), in
+/// that order, then each element's best summon, then the rest as before.
+pub fn learned_order(t: &ItemTables, list: &mut [i16]) {
+    let summon = |s: i16| t.skill(i32::from(s)).is_some_and(|p| p.help[0].trim_ascii_end().ends_with(b"Summon"));
+    let key = |s: i16| {
+        t.skill(i32::from(s)).map_or((i32::MAX, false, false, 0, 0, s), |p| {
+            let el = piney_battle::skill::skill_attribute(p.kind as i32);
+            (el, summon(s), p.target_range > 0.0, p.shown_level(), p.cost, s)
+        })
+    };
+    list.sort_by_key(|&s| key(s));
+    if !crate::quick::best_first() {
+        return;
+    }
+    // Sorted, each group's best is its last.
+    let group = |s: i16| {
+        let (el, sm, area, ..) = key(s);
+        (el, sm, area)
+    };
+    let picks: Vec<i16> = list
+        .iter()
+        .enumerate()
+        .filter(|&(k, &s)| list.get(k + 1).is_none_or(|&n| group(n) != group(s)))
+        .map(|(_, &s)| s)
+        .collect();
+    let (summons, best): (Vec<i16>, Vec<i16>) = picks.iter().partition(|&&s| summon(s));
+    let rest: Vec<i16> = list.iter().copied().filter(|s| !picks.contains(s)).collect();
+    for (slot, s) in list.iter_mut().zip(best.into_iter().chain(summons).chain(rest)) {
+        *slot = s;
+    }
 }
 
 /// How many entries a skill list holds, as `SetSkillList(.., 1)` counts

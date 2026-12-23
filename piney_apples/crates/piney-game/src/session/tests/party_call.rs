@@ -401,3 +401,189 @@ fn r1_sprints_when_on() {
         check(&mut s, "town");
     }
 }
+
+/// The port's learned skills: a piece Kite could wear put in his bag
+/// teaches its skills (kept with the switch off too); with the switch on
+/// they are on his Skills pages, on their kind's page, after the piece
+/// has gone; off, the pages are the game's.
+#[test]
+fn learned_skills_stay_after_the_piece_goes() {
+    let Some((mut s, mut f)) = story_to_field(0) else { return };
+    let mut log = Vec::new();
+    story_until(&mut s, &mut f, "menu_ban false", 60, &mut log);
+    let pages = |s: &Session| -> Vec<Vec<i16>> {
+        let Stage::Area(a) = &s.stage else { panic!("left the field") };
+        (0..5)
+            .map(|p| piney_fieldui::items::skill_list(&a.ui().texts().items, a.world().state(), 0, p))
+            .map(|l| l.into_iter().filter(|&k| k >= 0).collect())
+            .collect()
+    };
+    piney_fieldui::quick::set_learned_here(Some(false));
+    let game = pages(&s);
+    // A piece of armour Kite could wear with a skill he does not have.
+    let (cat, id, skill) = {
+        let Stage::Area(a) = &s.stage else { panic!("left the field") };
+        let raw = &a.ui().texts().pers.equip_raw;
+        let had: Vec<i16> = game.concat();
+        (6..10)
+            .flat_map(|cat| (0..200).map(move |id| (cat, id)))
+            .filter(|&(cat, id)| raw.level(cat, id) <= 2)
+            .find_map(|(cat, id)| {
+                raw.skills(cat, id).into_iter().find(|&k| k > 5 && !had.contains(&k)).map(|k| (cat, id, k))
+            })
+            .expect("a piece with a new skill")
+    };
+    let slot = {
+        let Stage::Area(a) = &s.stage else { panic!("left the field") };
+        (0..piney_fieldui::items::ITEMS)
+            .find(|&k| piney_fieldui::items::save_item(a.world().state(), 0, k).num == 0)
+            .expect("a free place in the bag")
+    };
+    let at = piney_data::save::by_id::item_list(0) + 4 * slot;
+    let put = |s: &mut Session, num: u8| {
+        let Stage::Area(a) = &mut s.stage else { panic!("left the field") };
+        let save = a.save_mut();
+        save.set_i16(at, if num == 0 { -1 } else { id as i16 });
+        save.set_u8(at + 2, if num == 0 { 0xff } else { cat as u8 });
+        save.set_u8(at + 3, num);
+    };
+    put(&mut s, 1);
+    let pad = Pad::default();
+    for _ in 0..20 {
+        s.step(&pad);
+        s.take_events();
+    }
+    assert!(piney_fieldui::quick::known().contains(&skill), "skill {skill} of piece {cat}/{id} not learned");
+    put(&mut s, 0);
+    for _ in 0..20 {
+        s.step(&pad);
+        s.take_events();
+    }
+    assert_eq!(pages(&s), game, "off: the game's pages");
+    piney_fieldui::quick::set_learned_here(Some(true));
+    let on = pages(&s);
+    piney_fieldui::quick::set_learned_here(None);
+    println!("piece {cat}/{id} skill {skill}; pages off {game:?}\non {on:?}");
+    assert!(on.iter().any(|p| p.contains(&skill)), "on: skill {skill} not on a page");
+    for (p, l) in game.iter().enumerate() {
+        assert!(l.iter().all(|k| on[p].contains(k)), "on: page {p} lost one of the game's");
+    }
+}
+
+/// Screenshots of the learned skills: OPTION's START line, then the Skills
+/// list's Magic page with every skill a twin blade could learn, scrolled,
+/// then START there: best first (the player's setting turned, then back).
+#[test]
+#[ignore]
+fn learned_skills_shots() {
+    let dir = std::env::var("PINEY_SHOTS").unwrap_or_else(|_| "/mnt/data/claude/scratch/learned".into());
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some((mut s, mut f)) = story_to_field(0) else { return };
+    let mut log = Vec::new();
+    story_until(&mut s, &mut f, "menu_ban false", 60, &mut log);
+    {
+        let Stage::Area(a) = &s.stage else { panic!("left the field") };
+        let raw = &a.ui().texts().pers.equip_raw;
+        let spc = piney_battle::param::SpcParam::from_save(&a.world().state().save, 0);
+        let all: Vec<piney_fieldui::items::Item> = (6..10)
+            .chain([0])
+            .flat_map(|cat| (0..300).map(move |id| piney_fieldui::items::Item { id, cat: cat as i8, num: 1 }))
+            .collect();
+        piney_fieldui::quick::learn_skills(&piney_fieldui::quick::wearable_skills(raw, &spc, all.into_iter()));
+    }
+    piney_fieldui::quick::set_learned_here(Some(true));
+    let presses: &[(u32, Buttons)] = &[
+        (10, Buttons::START),
+        (50, Buttons::CIRCLE),
+        (70, Buttons::TRIANGLE),
+        (110, Buttons::CROSS),
+        (140, Buttons::RIGHT),
+        (232, Buttons::START),
+    ];
+    let shots = [35, 125, 158, 230, 250];
+    let mut pad = Pad::default();
+    let still = Raw { analog: true, lx: 128, ly: 128, rx: 128, ry: 128, ..Raw::default() };
+    let mut gs: Option<piney_gs::Gs> = None;
+    piney_fieldui::quick::set_best_here(None);
+    for i in 0..260u32 {
+        let mut b = presses.iter().find(|p| p.0 == i).map_or(Buttons::NONE, |p| p.1);
+        if (160..215).contains(&i) && i % 3 == 0 {
+            b = Buttons::DOWN;
+        }
+        pad.read(&Raw { buttons: b, ..still });
+        let frame = s.step(&pad);
+        s.take_events();
+        if shots.contains(&i) {
+            let g = gs.get_or_insert_with(|| piney_gs::Gs::headless(piney_gs::Assets::new(s.archive.clone())).unwrap());
+            g.set_overlay(Mode::archive(&s));
+            g.render(&frame);
+            let (wd, ht) = g.target_size();
+            let path = format!("{dir}/learned-{i:03}.png");
+            std::fs::write(&path, piney_gs::png::encode(wd, ht, &g.read_back())).unwrap();
+            println!("{path}");
+        }
+    }
+    piney_fieldui::quick::set_learned_here(None);
+    piney_fieldui::quick::toggle_best();
+}
+
+/// A learned skill no piece Kite has gives is cast as the game's own: a
+/// skill aimed at the party that he can afford (from a piece he could
+/// wear) on a face button, L1 with it, OK on Kite: his SP goes down by its
+/// cost.
+#[test]
+fn a_learned_skill_casts() {
+    let Some((mut s, mut f)) = story_to_field(0) else { return };
+    let mut log = Vec::new();
+    story_until(&mut s, &mut f, "menu_ban false", 60, &mut log);
+    let (skill, cost, sp0) = {
+        let Stage::Area(a) = &mut s.stage else { panic!("left the field") };
+        let t = &a.ui().texts().items;
+        let had: Vec<i16> = (0..5).flat_map(|p| piney_fieldui::items::skill_list(t, a.world().state(), 0, p)).collect();
+        let raw = &a.ui().texts().pers.equip_raw;
+        let spc = piney_battle::param::SpcParam::from_save(&a.world().state().save, 0);
+        let all = (6..10).chain([0]).flat_map(|cat| (0..300).map(move |id| piney_fieldui::items::Item { id, cat: cat as i8, num: 1 }));
+        let c = a.world().combat();
+        let max = c.scene.chars[c.kite.unwrap()].max_sp;
+        let (skill, cost) = piney_fieldui::quick::wearable_skills(raw, &spc, all)
+            .into_iter()
+            .filter(|k| !had.contains(k))
+            .filter_map(|k| t.skill(i32::from(k)).map(|p| (k, p.target_type, p.cost)))
+            .find(|&(k, target, cost)| target & 3 != 0 && !(178..181).contains(&k) && cost <= i32::from(max))
+            .map(|(k, _, cost)| (k, cost))
+            .expect("a party skill to learn");
+        let c = a.world_mut().combat_mut();
+        let k = c.kite.unwrap();
+        c.scene.chars[k].sp = max;
+        (skill, cost, max)
+    };
+    piney_fieldui::quick::learn_skills(&[skill]);
+    piney_fieldui::quick::set_learned_here(Some(true));
+    piney_fieldui::quick::assign_skill(0, skill);
+    let mut pad = Pad::default();
+    let still = Raw { analog: true, lx: 128, ly: 128, rx: 128, ry: 128, ..Raw::default() };
+    let kite = |s: &Session| {
+        let Stage::Area(a) = &s.stage else { panic!("left the field") };
+        let c = a.world().combat();
+        let ch = &c.scene.chars[c.kite.unwrap()];
+        (ch.hp, ch.sp)
+    };
+    let mut low = sp0;
+    for i in 0..120u32 {
+        let b = match i {
+            10..14 => Buttons::L1,
+            14..18 => Buttons::L1 | Buttons::TRIANGLE,
+            40 => Buttons::CROSS,
+            _ => Buttons::NONE,
+        };
+        pad.read(&Raw { buttons: b, ..still });
+        s.step(&pad);
+        s.take_events();
+        low = low.min(kite(&s).1);
+    }
+    piney_fieldui::quick::assign_skill(0, skill);
+    piney_fieldui::quick::set_learned_here(None);
+    println!("skill {skill} cost {cost}: SP {sp0} -> {low}");
+    // SP comes back a point a second after.
+    assert_eq!(i32::from(low), i32::from(sp0) - cost, "SP");
+}

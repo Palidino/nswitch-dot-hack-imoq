@@ -8,7 +8,7 @@
 use piney_desktop::eef::from_int;
 
 use crate::ctrl::{Ctx, Flow, MenuCtrl, SE_BACK, SE_OK};
-use crate::items::{self, PLCOL, SKILL_SLOTS};
+use crate::items::{self, PLCOL, SKILL_PAGE};
 use crate::menus::check_operate;
 use crate::menus::system::{push_msg_requests, str_cat};
 use crate::spr::{font_type, make_num, set_clm};
@@ -29,7 +29,7 @@ fn idx(m: &MenuCtrl) -> usize {
 }
 
 /// `SetSkillList(0, page, list, 1)`: the list's count into `my`.
-pub fn set_skill_list_fit(m: &mut MenuCtrl, x: &Ctx, pc: usize) -> [i16; SKILL_SLOTS] {
+pub fn set_skill_list_fit(m: &mut MenuCtrl, x: &Ctx, pc: usize) -> [i16; SKILL_PAGE] {
     let i = idx(m);
     let page = i32::from(m.lists[i].page);
     let list = items::skill_list(&x.texts.items, x.save, pc, page);
@@ -79,6 +79,27 @@ pub fn skill_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             if old_page != m.lists[i].page {
                 m.kanji_alpha = -24;
                 drain_page_status(m);
+            }
+            // START in Kite's list with the learned skills on: each
+            // group's best first or not (crate::quick; not the game's).
+            // The cursor stays on its skill.
+            if m.menu == 4 && crate::quick::learned_on() && x.pad.push.contains(piney_input::Buttons::START) {
+                let page = i32::from(m.lists[i].page);
+                let on = items::skill_list(&x.texts.items, x.save, 0, page);
+                let sel = on.get(m.lists[i].select.max(0) as usize).copied().unwrap_or(-1);
+                crate::quick::toggle_best();
+                x.se(SE_OK);
+                let now = items::skill_list(&x.texts.items, x.save, 0, page);
+                if let Some(k) = now.iter().position(|&v| v == sel && v >= 0) {
+                    let l = &mut m.lists[i];
+                    let k = k as i16;
+                    l.select = k;
+                    if k < l.dy {
+                        l.dy = k;
+                    } else if k >= l.dy + l.y {
+                        l.dy = k - l.y + 1;
+                    }
+                }
             }
             let list = set_skill_list_fit(m, x, 0);
             if assigning && let Some(f) = crate::quick::face_of_bits(x.pad.push.bits()) {
@@ -270,26 +291,29 @@ pub fn skill_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
         }
         let Some(p) = x.texts.items.skill(i32::from(skill)).cloned() else { continue };
         str_cat(&mut buf, &p.name, 16);
-        let bit = 1u32 << s2;
-        if x.world.game.area == 0 || i32::from(sp) < p.cost {
-            m.reverse_head |= bit;
+        // The game's lists stop at 20, inside `reverse_head`'s bits; the
+        // learned skills' longer pages (crate::quick) keep the rest here.
+        let dim = if x.world.game.area == 0 || i32::from(sp) < p.cost {
+            true
         } else if items::check_skill_useful(
             &x.texts.items,
             &x.world,
             i32::from(skill),
             items::drain_off(x.texts.volume, &x.save.save),
         ) {
-            m.reverse_head &= !bit;
+            false
         } else {
-            m.reverse_head |= bit;
-            if m.menu == 72 && skill != 180 {
-                let pg = m.lists[i].page;
-                if x.world.game.in_battle != 0 || !(pg == 0 || pg == 1 || pg == 4) {
-                    m.reverse_head &= !bit;
-                }
+            let pg = m.lists[i].page;
+            !(m.menu == 72 && skill != 180 && (x.world.game.in_battle != 0 || !(pg == 0 || pg == 1 || pg == 4)))
+        };
+        if let Some(bit) = 1u32.checked_shl(s2 as u32).filter(|_| s2 < 32) {
+            if dim {
+                m.reverse_head |= bit;
+            } else {
+                m.reverse_head &= !bit;
             }
         }
-        let c = if m.reverse_head & bit != 0 { 0 } else { 7 };
+        let c = if dim { 0 } else { 7 };
         m.setting[kanji].set_colour(c);
         m.font.set_colour(c);
         m.setting[kanji].set_alpha(m.kanji_alpha);
@@ -327,7 +351,20 @@ pub fn skill_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
     if row != 0 {
         m.setting_text[kanji] = buf;
     }
-    if m.menu == 4 {
+    if m.menu == 4 && crate::quick::learned_on() {
+        // START's best first after the shortcuts' (crate::quick).
+        let best: &[u8] = if crate::quick::best_first() { b": BEST ON" } else { b": BEST OFF" };
+        let tail = Some((crate::menus::item::START_PICTURE, best));
+        crate::menus::item::hint_box_at(
+            m,
+            BEST_HINT_W,
+            crate::menus::item::SELECT_PICTURE,
+            288.0,
+            &QUICK_FACE_CELLS,
+            b": SHORTCUT, L1 TO USE",
+            tail,
+        );
+    } else if m.menu == 4 {
         crate::menus::item::quick_hint_box(m, 21, &QUICK_FACE_CELLS, b": SHORTCUT, L1 TO USE");
     }
 }
@@ -335,3 +372,6 @@ pub fn skill_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
 /// The window's cells for triangle, circle, cross and square (the
 /// controller page's).
 const QUICK_FACE_CELLS: [i32; 4] = [17, 16, 19, 18];
+
+/// The shortcuts' line with START's best first after it.
+const BEST_HINT_W: i32 = 30;
