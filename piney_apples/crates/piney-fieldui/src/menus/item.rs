@@ -330,7 +330,8 @@ pub fn item_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
     let pc = who.as_ref().map(|v| &v.1).or(x.world.player()).map_or(0, |c| c.id.max(0) as usize).min(17);
     let page = m.lists[i].page;
     let list = items::item_list(&x.texts.items, x.save, pc, i32::from(page));
-    // The counts: carried of 40, and (the player) the item box of 99.
+    // The counts: carried of the bag's size (the port's 90 for Kite, 40
+    // for the others), and (the player) the item box of 99.
     font_type(&mut m.font, 1);
     m.font.set_colour(7);
     m.font.set_alpha(m.alpha);
@@ -340,7 +341,7 @@ pub fn item_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
     m.font.dy = 56.0;
     make_num(&mut m.font, 2, carried);
     m.font.make_str(&slash);
-    make_num(&mut m.font, 2, 40);
+    make_num(&mut m.font, 2, piney_data::save::by_id::bag_len(pc) as i32);
     if is_player {
         let stored = held((0..99).map(|k| items::pl_item(x.save, k)));
         m.font.dx = 159.0;

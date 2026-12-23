@@ -40,7 +40,7 @@ impl Stock {
     /// Where the list starts and how many entries it has.
     pub fn place(self) -> (usize, usize) {
         match self {
-            Stock::Bag(n) => (super::by_id::item_list(n), BAG_SLOTS),
+            Stock::Bag(n) => (super::by_id::item_list(n), super::by_id::bag_len(n)),
             Stock::Storage => (offset::PL_ITEM_LIST, STORAGE_SLOTS),
         }
     }
@@ -91,7 +91,10 @@ impl SaveData {
         if k >= n {
             return None;
         }
-        let at = at + 4 * k;
+        let at = match stock {
+            Stock::Bag(c) => super::by_id::bag_slot(c, k),
+            Stock::Storage => at + 4 * k,
+        };
         let h = Held { id: self.i16(at), category: self.u8(at + 2) as i8, count: self.u8(at + 3) as i8 };
         (h.id >= 0 && h.category >= 0).then_some(h)
     }

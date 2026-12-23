@@ -24,6 +24,19 @@ pub const EXT: usize = SIZE;
 /// The record with its extension: the later volumes' slot file.
 pub const FULL: usize = SIZE + EXT_SIZE;
 
+/// Not the game's: Kite's bag holds [`KITE_BAG`] items (.hack//G.U.'s
+/// remaster's 90), the game's [`BAG_SLOTS`] in its list and the rest in a
+/// tail after the record ([`PORT_BAG`], [`by_id::bag_slot`]), kept on the
+/// card in the slot's rules sidecar (`piney_rules::sidecar`), not in the
+/// slot file: the card stays the game's.
+pub const KITE_BAG: usize = 90;
+/// Where the tail of Kite's bag starts: after the record.
+pub const PORT_BAG: usize = FULL;
+/// The tail's bytes: four a slot, as the game's list.
+pub const PORT_BAG_SIZE: usize = 4 * (KITE_BAG - BAG_SLOTS);
+/// The record and the tail.
+const ALL: usize = FULL + PORT_BAG_SIZE;
+
 /// The extension's members, as offsets into the record (save.md, "The
 /// extension"; the accessors of MUT 0x0017a010 - 0x0017b050).
 pub mod ext {
@@ -81,6 +94,16 @@ pub mod by_id {
 
     pub fn item_list(id: usize) -> usize {
         if id < IN_MAIN { offset::ITEM_LIST + 0xa0 * id } else { ext::ITEM_LIST + 0xa0 * (id - IN_MAIN) }
+    }
+    /// How many items character `id`'s bag holds: Kite's
+    /// [`super::KITE_BAG`] (the port's), the others' the game's 40.
+    pub fn bag_len(id: usize) -> usize {
+        if id == 0 { super::KITE_BAG } else { super::BAG_SLOTS }
+    }
+    /// Slot `k` of character `id`'s bag: the game's list, then for Kite
+    /// the port's tail ([`super::PORT_BAG`]).
+    pub fn bag_slot(id: usize, k: usize) -> usize {
+        if k < super::BAG_SLOTS { item_list(id) + 4 * k } else { super::PORT_BAG + 4 * (k - super::BAG_SLOTS) }
     }
     pub fn skill_list(id: usize) -> usize {
         if id < IN_MAIN { offset::SKILL_LIST + 40 * id } else { ext::SKILL_LIST + 40 * (id - IN_MAIN) }
@@ -265,7 +288,7 @@ pub const DT_LIST_WORDS: usize = 3;
 /// `ccSaveData`, as the game lays it out, and the later volumes' extension
 /// after it.
 #[derive(Clone, PartialEq, Eq)]
-pub struct SaveData(Box<[u8; FULL]>);
+pub struct SaveData(Box<[u8; ALL]>);
 
 /// Written as the card holds it: the [`FULL`] bytes.
 impl serde::Serialize for SaveData {
@@ -277,11 +300,13 @@ impl serde::Serialize for SaveData {
 impl<'de> serde::Deserialize<'de> for SaveData {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         let bytes: Vec<u8> = serde::Deserialize::deserialize(d)?;
-        let bytes: Box<[u8; FULL]> = bytes
-            .into_boxed_slice()
-            .try_into()
-            .map_err(|b: Box<[u8]>| serde::de::Error::invalid_length(b.len(), &"a save's bytes"))?;
-        Ok(SaveData(bytes))
+        // A state from before Kite's bag grew holds the record alone.
+        if bytes.len() != FULL && bytes.len() != ALL {
+            return Err(serde::de::Error::invalid_length(bytes.len(), &"a save's bytes"));
+        }
+        let mut s = SaveData::new();
+        s.0[..bytes.len()].copy_from_slice(&bytes);
+        Ok(s)
     }
 }
 
@@ -300,7 +325,27 @@ impl Default for SaveData {
 impl SaveData {
     /// All zero, as the constructor leaves it.
     pub fn new() -> Self {
-        SaveData(Box::new([0; FULL]))
+        let mut s = SaveData(Box::new([0; ALL]));
+        s.set_port_bag(None);
+        s
+    }
+
+    /// The tail of Kite's bag ([`PORT_BAG`]): None when it holds nothing.
+    pub fn port_bag(&self) -> Option<&[u8]> {
+        let tail = &self.0[PORT_BAG..];
+        tail.chunks(4).any(|s| s[0..2] != [0xff, 0xff]).then_some(tail)
+    }
+
+    /// The tail of Kite's bag set to `bytes` (a sidecar's), or emptied.
+    pub fn set_port_bag(&mut self, bytes: Option<&[u8]>) {
+        match bytes.filter(|b| b.len() == PORT_BAG_SIZE) {
+            Some(b) => self.0[PORT_BAG..].copy_from_slice(b),
+            None => {
+                for s in self.0[PORT_BAG..].chunks_mut(4) {
+                    s.copy_from_slice(&[0xff, 0xff, 0xff, 0]);
+                }
+            }
+        }
     }
 
     /// A slot file's (or a dump's) first [`SIZE`] bytes, and the extension
@@ -327,22 +372,22 @@ impl SaveData {
 
     /// The whole record: `ccSaveData` and the extension after it.
     pub fn record(&self) -> &[u8; FULL] {
-        &self.0
+        (&self.0[..FULL]).try_into().expect("the record")
     }
 
     pub fn record_mut(&mut self) -> &mut [u8; FULL] {
-        &mut self.0
+        (&mut self.0[..FULL]).try_into().expect("the record")
     }
 
     /// The extension's bytes (Mutation on).
     pub fn ext_bytes(&self) -> &[u8; EXT_SIZE] {
-        (&self.0[EXT..]).try_into().expect("the record holds the extension")
+        (&self.0[EXT..FULL]).try_into().expect("the record holds the extension")
     }
 
     /// What a volume's slot file holds: `ccSaveData`, and from Mutation on
     /// the extension after it.
     pub fn slot_bytes(&self, volume: crate::volume::Volume) -> &[u8] {
-        if volume == crate::volume::Volume::Inf { &self.0[..SIZE] } else { &self.0[..] }
+        if volume == crate::volume::Volume::Inf { &self.0[..SIZE] } else { &self.0[..FULL] }
     }
 
     /// The slot index's `sum`: the 16-bit sum of every byte of

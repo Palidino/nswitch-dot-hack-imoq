@@ -333,9 +333,12 @@ pub fn side_effect(
     out
 }
 
-/// Effect 29's search of Kite's item list.
+/// Effect 29's search of Kite's item list (all of the port's
+/// `KITE_BAG`: past the game's 40 the tail is empty unless he carries
+/// more).
 fn lose_item(save: &mut SaveData, rng: &mut dyn Rng) -> i32 {
-    let at = |i: usize| SAVE_ITEM_LIST + 4 * i;
+    let at = |i: usize| piney_data::save::by_id::bag_slot(0, i);
+    let len = piney_data::save::by_id::bag_len(0);
     let take = |save: &mut SaveData, i: usize| -> i32 {
         let id = save.i16(at(i));
         let cat = save.u8(at(i) + 2) as i8;
@@ -346,7 +349,7 @@ fn lose_item(save: &mut SaveData, rng: &mut dyn Rng) -> i32 {
         code
     };
     let start = (rng.rand() % 20) as usize;
-    for i in start..40 {
+    for i in start..len {
         let cat = save.u8(at(i) + 2) as i8;
         let id = save.i16(at(i));
         if cat < 0 || id < 0 {
@@ -357,7 +360,7 @@ fn lose_item(save: &mut SaveData, rng: &mut dyn Rng) -> i32 {
         }
         return take(save, i);
     }
-    for i in 0..40 {
+    for i in 0..len {
         let cat = save.u8(at(i) + 2) as i8;
         let id = save.i16(at(i));
         if cat < 0 || id < 0 || cat == 15 {
@@ -402,6 +405,6 @@ pub fn evolution(save: &mut SaveData, volume: i32) -> (Option<i32>, Option<i32>)
 
 /// Kite's item list slot `i` (`ccItemList`).
 pub fn item_slot(save: &SaveData, i: usize) -> (i16, i8, i8) {
-    let a = SAVE_ITEM_LIST + 4 * i;
+    let a = piney_data::save::by_id::bag_slot(0, i);
     (save.i16(a), save.u8(a + 2) as i8, save.u8(a + 3) as i8)
 }

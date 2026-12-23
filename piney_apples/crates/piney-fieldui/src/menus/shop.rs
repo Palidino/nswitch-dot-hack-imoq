@@ -440,7 +440,8 @@ fn held(list: impl Iterator<Item = Item>) -> i32 {
     list.filter(|it| it.cat >= 0 && it.id >= 0 && it.num > 0).count() as i32
 }
 
-/// The counts at the page's top: carried of 40, stored of 99.
+/// The counts at the page's top: carried of the bag's size (the port's
+/// 90 for Kite), stored of 99.
 fn counts(m: &mut MenuCtrl, x: &Ctx) {
     let slash = x.texts.slash.clone();
     let carried = held((0..items::ITEMS).map(|k| items::save_item(x.save, 0, k)));
@@ -448,7 +449,7 @@ fn counts(m: &mut MenuCtrl, x: &Ctx) {
     m.font.dy = 56.0;
     make_num(&mut m.font, 2, carried);
     m.font.make_str(&slash);
-    make_num(&mut m.font, 2, 40);
+    make_num(&mut m.font, 2, piney_data::save::by_id::bag_len(0) as i32);
     let stored = held((0..99).map(|k| items::pl_item(x.save, k)));
     m.font.dx = 159.0;
     m.font.dy = 56.0;

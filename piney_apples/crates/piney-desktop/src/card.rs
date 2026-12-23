@@ -1621,7 +1621,7 @@ mod tests {
         let rules = |bytes: &[u8], n: u32| {
             let mut s = piney_rules::State::default();
             s.set_saved(&n);
-            piney_rules::sidecar::write(&std::collections::BTreeMap::from([("toy", &s)]), bytes)
+            piney_rules::sidecar::write(&std::collections::BTreeMap::from([("toy", &s)]), None, bytes)
         };
         let side = |at: &Path, name: String| at.join(dir).join(name);
         fs::write(side(&src, beside_file_name(0)), rules(&kite, 1)).unwrap();

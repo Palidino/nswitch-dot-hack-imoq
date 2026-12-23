@@ -20,7 +20,9 @@ pub const DRAIN_EVOLUTION: usize = 0x6860;
 pub const PLCOL: usize = 0x6771;
 pub const EVENT_STATUS: usize = 0x64f8;
 /// Items a character carries, skills a character knows.
-pub const ITEMS: usize = 40;
+/// The most a bag holds: Kite's, the port's `KITE_BAG` (the game's 40;
+/// the others keep 40, [`save_item`] none past it).
+pub const ITEMS: usize = piney_data::save::KITE_BAG;
 pub const SKILL_SLOTS: usize = 20;
 
 /// The most a Skills page can hold: the game's lists hold [`SKILL_SLOTS`]
@@ -174,8 +176,14 @@ impl Item {
 
 /// `saveData.itemList[pc][k]` (`GetItemList`, MUT main 0x0017a9d0:
 /// characters 18-20 in the extension).
+///
+/// Kite's past the game's 40 are the port's tail (`by_id::bag_slot`); the
+/// others have none past 40.
 pub fn save_item(save: &SaveState, pc: usize, k: usize) -> Item {
-    let at = piney_data::save::by_id::item_list(pc) + 4 * k;
+    if k >= piney_data::save::by_id::bag_len(pc) {
+        return Item::NONE;
+    }
+    let at = piney_data::save::by_id::bag_slot(pc, k);
     let s = &save.save;
     Item { id: s.i16(at), cat: s.u8(at + 2) as i8, num: s.u8(at + 3) as i8 }
 }
@@ -205,7 +213,7 @@ pub fn del_item(save: &mut SaveState, pc: usize, cat: i32, id: i32, n: i32) {
     for k in 0..ITEMS {
         let it = save_item(save, pc, k);
         if i32::from(it.id) == id && i32::from(it.cat) == cat {
-            let at = piney_data::save::by_id::item_list(pc) + 4 * k;
+            let at = piney_data::save::by_id::bag_slot(pc, k);
             if n < i32::from(it.num) {
                 save.save.set_u8(at + 3, (i32::from(it.num) - n) as u8);
             } else {

@@ -149,14 +149,10 @@ fn shut(m: &mut MenuCtrl, x: &mut Ctx, after: After) -> Flow {
 }
 
 /// The bag's items of categories 0-9, in the bag's order (the save's
-/// 40 slots at +0x30: id, category, count).
+/// 40 slots at +0x30: id, category, count; then the port's tail).
 pub fn throwables(x: &Ctx) -> Vec<Item> {
-    let b = x.save.save.bytes();
-    (0..40)
-        .map(|k| {
-            let at = 0x30 + 4 * k;
-            Item { id: i16::from_le_bytes([b[at], b[at + 1]]), cat: b[at + 2] as i8, num: b[at + 3] as i8 }
-        })
+    (0..crate::items::ITEMS)
+        .map(|k| crate::items::save_item(x.save, 0, k))
         .filter(|it| (0..10).contains(&it.cat))
         .collect()
 }

@@ -104,6 +104,8 @@ impl SaveData {
             self.fill_items(by_id::item_list(c), 40);
             self.fill_i16(by_id::skill_list(c), 20, -1);
         }
+        // Not the game's: the tail of Kite's bag (`KITE_BAG`) emptied too.
+        self.set_port_bag(None);
         self.set_i32(PARTY_MEMBER_FLAG, 0);
         self.set_i32(PARTY_MEMBER_CALL, 0x3fffe);
         self.set_i32(PARTY_MEMBER_EXP, 0);

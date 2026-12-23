@@ -920,8 +920,8 @@ pub fn ai_use_item(
     let mut steps = use_item_request(t, scene, env, ch, target, code, 0, rng);
     let char_id = i32::from(scene.chars[ch].id());
     let (cat, id) = (code >> 16, code & 0xffff);
-    let n = list_at(char_id)
-        .and_then(|at| (0..ITEM_SLOTS).map(|k| get(save, at + 4 * k)).find(|&s| matches(s, cat, id)))
+    let n = bag_slots(char_id)
+        .and_then(|slots| slots.into_iter().map(|at| get(save, at)).find(|&s| matches(s, cat, id)))
         .map_or(0, |s| s.num);
     let left = consume_item_list(save, char_id, code);
     if t.volume != piney_data::volume::Volume::Inf {
@@ -987,6 +987,22 @@ fn list_at(ch: i32) -> Option<usize> {
     (at >= 0 && at as usize + 4 * ITEM_SLOTS <= piney_data::save::SIZE).then_some(at as usize)
 }
 
+/// Character `ch`'s slots: its list ([`list_at`]); Kite's past the game's
+/// 40 in the port's tail (`piney_data::save::KITE_BAG`).
+fn bag_slots(ch: i32) -> Option<Vec<usize>> {
+    let at = list_at(ch)?;
+    Some(if ch == 0 {
+        (0..piney_data::save::by_id::bag_len(0)).map(|k| piney_data::save::by_id::bag_slot(0, k)).collect()
+    } else {
+        (0..ITEM_SLOTS).map(|k| at + 4 * k).collect()
+    })
+}
+
+/// The storage's slots.
+fn pl_slots() -> Vec<usize> {
+    (0..PL_ITEM_SLOTS).map(|k| SAVE_PL_ITEM_LIST + 4 * k).collect()
+}
+
 /// The important-item count of row `id`, if it lies in the save.
 fn imp_at(id: i32) -> Option<usize> {
     let at = SAVE_IMP_ITEM_LIST as i64 + i64::from(id);
@@ -1003,18 +1019,19 @@ fn matches(s: Slot, cat: i32, id: i32) -> bool {
 /// the list is rebuilt in `order`: for each category, its items by row
 /// ascending, the first of equal rows first, from the list's front.
 #[allow(clippy::too_many_arguments)]
-fn add_to_list(save: &mut SaveData, at: usize, n: usize, order: &CategoryOrder, cat: i32, id: i32, num: i32, pl: bool) {
+fn add_to_list(save: &mut SaveData, slots: &[usize], order: &CategoryOrder, cat: i32, id: i32, num: i32, pl: bool) {
+    let n = slots.len();
     let mut tmp: Vec<Slot> = Vec::with_capacity(n);
     let mut pick: Option<usize> = None;
     for k in 0..n {
-        let s = get(save, at + 4 * k);
+        let s = get(save, slots[k]);
         tmp.push(s);
         // A later stack of the item wins over an earlier one; an empty
         // slot only while nothing has been picked.
         if matches(s, cat, id) || (pick.is_none() && s.id < 0) {
             pick = Some(k);
         }
-        put(save, at + 4 * k, EMPTY);
+        put(save, slots[k], EMPTY);
     }
     if let Some(k) = pick {
         let s = &mut tmp[k];
@@ -1042,36 +1059,37 @@ fn add_to_list(save: &mut SaveData, at: usize, n: usize, order: &CategoryOrder, 
             }
             let Some(k) = found else { break };
             tmp[k] = EMPTY;
-            if let Some(j) = (0..n).find(|&j| get(save, at + 4 * j).id < 0) {
-                put(save, at + 4 * j, Slot { id: best as i16, cat: c as i8, num: count });
+            if let Some(&j) = slots.iter().find(|&&j| get(save, j).id < 0) {
+                put(save, j, Slot { id: best as i16, cat: c as i8, num: count });
             }
         }
     }
 }
 
-fn del_from_list(save: &mut SaveData, at: usize, n: usize, cat: i32, id: i32, num: i32) {
-    for k in 0..n {
-        let mut s = get(save, at + 4 * k);
+fn del_from_list(save: &mut SaveData, slots: &[usize], cat: i32, id: i32, num: i32) {
+    for &at in slots {
+        let mut s = get(save, at);
         if matches(s, cat, id) {
             if num < i32::from(s.num) {
                 s.num = (i32::from(s.num) - num) as i8;
-                put(save, at + 4 * k, s);
+                put(save, at, s);
             } else {
-                put(save, at + 4 * k, EMPTY);
+                put(save, at, EMPTY);
             }
             return;
         }
     }
 }
 
-fn num_in_list(save: &SaveData, at: usize, n: usize, cat: i32, id: i32) -> i32 {
-    (0..n).map(|k| get(save, at + 4 * k)).find(|&s| matches(s, cat, id)).map_or(0, |s| i32::from(s.num))
+fn num_in_list(save: &SaveData, slots: &[usize], cat: i32, id: i32) -> i32 {
+    slots.iter().map(|&at| get(save, at)).find(|&s| matches(s, cat, id)).map_or(0, |s| i32::from(s.num))
 }
 
-fn free_slot(save: &SaveData, at: usize, n: usize) -> i32 {
-    (0..n)
-        .find(|&k| {
-            let s = get(save, at + 4 * k);
+fn free_slot(save: &SaveData, slots: &[usize]) -> i32 {
+    slots
+        .iter()
+        .position(|&at| {
+            let s = get(save, at);
             s.id < 0 && s.cat < 0
         })
         .map_or(-1, |k| k as i32)
@@ -1091,8 +1109,8 @@ pub fn add_item(save: &mut SaveData, order: &CategoryOrder, ch: i32, category: i
         }
         return;
     }
-    if let Some(at) = list_at(ch) {
-        add_to_list(save, at, ITEM_SLOTS, order, category, id, num, false);
+    if let Some(slots) = bag_slots(ch) {
+        add_to_list(save, &slots, order, category, id, num, false);
     }
 }
 
@@ -1107,8 +1125,8 @@ pub fn del_item(save: &mut SaveData, ch: i32, category: i32, id: i32, num: i32) 
         }
         return;
     }
-    if let Some(at) = list_at(ch) {
-        del_from_list(save, at, ITEM_SLOTS, category, id, num);
+    if let Some(slots) = bag_slots(ch) {
+        del_from_list(save, &slots, category, id, num);
     }
 }
 
@@ -1118,35 +1136,35 @@ pub fn get_item_num(save: &SaveData, ch: i32, category: i32, id: i32) -> i32 {
     if ch == 0 && category == category::IMPORTANT {
         return imp_at(id).map_or(0, |at| i32::from(save.u8(at) as i8));
     }
-    list_at(ch).map_or(0, |at| num_in_list(save, at, ITEM_SLOTS, category, id))
+    bag_slots(ch).map_or(0, |slots| num_in_list(save, &slots, category, id))
 }
 
 /// `ccSaveData::GetItemSlot(ch)` (main 0x00177a20): the first empty slot
 /// of a character's list, -1 when full.
 pub fn get_item_slot(save: &SaveData, ch: i32) -> i32 {
-    list_at(ch).map_or(-1, |at| free_slot(save, at, ITEM_SLOTS))
+    bag_slots(ch).map_or(-1, |slots| free_slot(save, &slots))
 }
 
 /// `ccSaveData::AddPlItem(category, id, num)` (main 0x00177bc0): the same
 /// as [`add_item`] on the storage (99 slots); the stack's count is kept as
 /// a byte before it is capped at 99.
 pub fn add_pl_item(save: &mut SaveData, order: &CategoryOrder, category: i32, id: i32, num: i32) {
-    add_to_list(save, SAVE_PL_ITEM_LIST, PL_ITEM_SLOTS, order, category, id, num, true);
+    add_to_list(save, &pl_slots(), order, category, id, num, true);
 }
 
 /// `ccSaveData::DelPlItem(category, id, num)` (main 0x00177dd0).
 pub fn del_pl_item(save: &mut SaveData, category: i32, id: i32, num: i32) {
-    del_from_list(save, SAVE_PL_ITEM_LIST, PL_ITEM_SLOTS, category, id, num);
+    del_from_list(save, &pl_slots(), category, id, num);
 }
 
 /// `ccSaveData::GetPlItemNum(category, id)` (main 0x00177e50).
 pub fn get_pl_item_num(save: &SaveData, category: i32, id: i32) -> i32 {
-    num_in_list(save, SAVE_PL_ITEM_LIST, PL_ITEM_SLOTS, category, id)
+    num_in_list(save, &pl_slots(), category, id)
 }
 
 /// `ccSaveData::GetPlItemSlot()` (main 0x00177a90).
 pub fn get_pl_item_slot(save: &SaveData) -> i32 {
-    free_slot(save, SAVE_PL_ITEM_LIST, PL_ITEM_SLOTS)
+    free_slot(save, &pl_slots())
 }
 
 /// `ccAI::ConsumeItemList(code)` (gcmn 0x00588860): one of item `code`
@@ -1155,15 +1173,15 @@ pub fn get_pl_item_slot(save: &SaveData) -> i32 {
 /// code's low half as unsigned, so a row of 0x8000 up is never found.
 pub fn consume_item_list(save: &mut SaveData, char_id: i32, code: i32) -> i32 {
     let (cat, id) = (code >> 16, code & 0xffff);
-    let Some(at) = list_at(char_id) else { return -1 };
-    for k in 0..ITEM_SLOTS {
-        let mut s = get(save, at + 4 * k);
+    let Some(slots) = bag_slots(char_id) else { return -1 };
+    for at in slots {
+        let mut s = get(save, at);
         if matches(s, cat, id) {
             s.num = s.num.wrapping_sub(1);
             if s.num <= 0 {
                 s = EMPTY;
             }
-            put(save, at + 4 * k, s);
+            put(save, at, s);
             return i32::from(s.num);
         }
     }
@@ -1365,6 +1383,30 @@ mod tests {
         // Important items are kept.
         menu_use_item(&t, &mut scene, &mut save, &mut env, 0, 15 << 16 | 42, false, &mut rng);
         assert_eq!(get_item_num(&save, 0, 15, 42), 1);
+    }
+
+    /// The port's 90-slot bag for Kite: 60 kinds go in, the last 20 in the
+    /// save's tail; a member's bag still stops at 40.
+    #[test]
+    fn kites_bag_holds_ninety() {
+        let mut save = SaveData::new();
+        for ch in [0, 2] {
+            for at in bag_slots(ch).unwrap() {
+                put(&mut save, at, EMPTY);
+            }
+            for id in 0..60 {
+                add_item(&mut save, &ORDER, ch, 11, id, 1);
+            }
+        }
+        assert_eq!(get_item_num(&save, 0, 11, 59), 1);
+        assert!(save.port_bag().is_some(), "past 40 in the tail");
+        assert!(get_item_slot(&save, 0) >= 60);
+        assert_eq!((get_item_num(&save, 2, 11, 39), get_item_num(&save, 2, 11, 40)), (1, 0));
+        assert_eq!(get_item_slot(&save, 2), -1);
+        for id in 0..60 {
+            del_item(&mut save, 0, 11, id, 1);
+        }
+        assert!(save.port_bag().is_none());
     }
 
     #[test]

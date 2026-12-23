@@ -6,6 +6,9 @@
 //! written since by anything else (another program, a copy of the slot
 //! alone) is not given another save's rules. 0.1.13 wrote the no-cheese
 //! mode's own, `dhdataNN.nocheese`: read still, migrated on the next save.
+//! Not a rule's: Kite's bag past the game's 40 (`piney_data::save::
+//! KITE_BAG`) rides here too (`bag`, hex), so the slot file stays the
+//! game's.
 
 use std::collections::BTreeMap;
 
@@ -62,6 +65,9 @@ struct File {
     format: u32,
     slot: String,
     rules: BTreeMap<String, Kept>,
+    /// Kite's bag past the game's 40: the save's tail, in hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bag: Option<String>,
 }
 
 /// 0.1.13's: its dungeons are the Dungeons remember rule's memory.
@@ -76,8 +82,9 @@ fn hash(slot: &[u8]) -> String {
     blake3::hash(slot).to_hex().to_string()
 }
 
-/// The sidecar for the slot file `slot` of the rules' states `kept`.
-pub fn write(kept: &BTreeMap<&str, &State>, slot: &[u8]) -> Vec<u8> {
+/// The sidecar for the slot file `slot` of the rules' states `kept` and
+/// Kite's bag past 40 (`bag`, the save's tail when it holds anything).
+pub fn write(kept: &BTreeMap<&str, &State>, bag: Option<&[u8]>, slot: &[u8]) -> Vec<u8> {
     let rules = kept
         .iter()
         .map(|(id, s)| {
@@ -85,7 +92,12 @@ pub fn write(kept: &BTreeMap<&str, &State>, slot: &[u8]) -> Vec<u8> {
             (id.to_string(), Kept { saved: saved.value(), mails: mails.to_vec() })
         })
         .collect();
-    pretty(&File { format: FORMAT, slot: hash(slot), rules })
+    let bag = bag.map(|b| b.iter().map(|v| format!("{v:02x}")).collect());
+    pretty(&File { format: FORMAT, slot: hash(slot), rules, bag })
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    (0..s.len()).step_by(2).map(|i| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect()
 }
 
 /// What a sidecar found beside the slot file `slot` gives: the rules'
@@ -95,6 +107,8 @@ pub fn write(kept: &BTreeMap<&str, &State>, slot: &[u8]) -> Vec<u8> {
 pub struct Read {
     pub states: BTreeMap<String, State>,
     pub no_cheese: Option<serde_json::Value>,
+    /// Kite's bag past 40, as written.
+    pub bag: Option<Vec<u8>>,
 }
 
 pub fn read(side: &Side, slot: &[u8]) -> Option<Read> {
@@ -108,12 +122,13 @@ pub fn read(side: &Side, slot: &[u8]) -> Option<Read> {
                     .map(|(id, k)| (id, State::of_kept(Json::of_value(&k.saved), k.mails)))
                     .collect(),
                 no_cheese: None,
+                bag: f.bag.as_deref().and_then(unhex),
             })
         }
         Side::NoCheese(b) => {
             let f: Legacy = serde_json::from_slice(b).ok()?;
             (f.format == LEGACY_FORMAT && f.slot == hash(slot))
-                .then(|| Read { states: BTreeMap::new(), no_cheese: Some(f.dungeons) })
+                .then(|| Read { states: BTreeMap::new(), no_cheese: Some(f.dungeons), bag: None })
         }
     }
 }
@@ -162,9 +177,10 @@ mod tests {
         s.set_saved(&vec![1, 2, 3]);
         let kept = BTreeMap::from([("dungeons_remember", &s)]);
         let (slot, other) = (vec![1u8; 64], vec![2u8; 64]);
-        let side = Side::Rules(write(&kept, &slot));
+        let side = Side::Rules(write(&kept, Some(&[0xab, 1]), &slot));
         let got = read(&side, &slot).expect("its slot's");
         assert_eq!(got.states["dungeons_remember"].saved::<Vec<i32>>(), [1, 2, 3]);
+        assert_eq!(got.bag.as_deref(), Some(&[0xab, 1][..]), "Kite's bag past 40");
         assert_eq!(read(&side, &other), None, "another slot's bytes");
         assert_eq!(read(&Side::Rules(b"{}".to_vec()), &slot), None, "no sidecar");
         let moved = restamp(&side, &slot, &other).unwrap();

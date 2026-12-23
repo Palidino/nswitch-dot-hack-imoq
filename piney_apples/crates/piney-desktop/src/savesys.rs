@@ -359,6 +359,8 @@ impl SaveSys {
     fn read_rules(&self, card: &mut dyn MemoryCard, state: &mut SaveState, vol: Volume, slot: &[u8]) {
         let side = card.read_beside(self.port, self.file_index(), vol.number());
         let read = side.and_then(|s| piney_rules::sidecar::read(&s, slot)).unwrap_or_default();
+        // Not the game's: Kite's bag past 40, empty without one.
+        state.save.set_port_bag(read.bag.as_deref());
         state.rules.loaded(read.states, read.no_cheese, &state.save);
     }
 
@@ -593,7 +595,8 @@ impl SaveSys {
                 // keeps anything (docs/port/rules.md). The save stands
                 // whatever becomes of it.
                 let kept = state.rules.kept();
-                let side = (!kept.is_empty()).then(|| piney_rules::sidecar::write(&kept, slot));
+                let bag = save.port_bag();
+                let side = (!kept.is_empty() || bag.is_some()).then(|| piney_rules::sidecar::write(&kept, bag, slot));
                 let _ = card.write_beside(self.port, self.file_index(), side.as_deref());
                 piney_events::raise(piney_events::Event::Saved { slot: self.file_index() as u8 });
                 0x101c
@@ -821,6 +824,32 @@ mod tests {
         let frame = hub.listen();
         save_to(&root, Volume::Mut, 2, &SaveData::new());
         assert_eq!(frame.finish(), vec![piney_events::Event::Saved { slot: 2 }]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Kite's bag past the game's 40 is saved in the slot's sidecar and
+    /// loaded back with it; the slot file stays the game's size.
+    #[test]
+    fn kites_bag_past_40_rides_in_the_sidecar() {
+        if !piney_data::store::has_tables(Volume::Inf) {
+            return;
+        }
+        let root = test_card("bag");
+        let mut save = SaveData::new();
+        let mut tail = vec![0xffu8; piney_data::save::PORT_BAG_SIZE];
+        tail[..4].copy_from_slice(&[7, 0, 11, 2]);
+        save.set_port_bag(Some(&tail));
+        save_to(&root, Volume::Inf, 1, &save);
+        let mut card = FilesCard::slot1(Volume::Inf, &root);
+        let mut sys = SaveSys::new(Volume::Inf);
+        sys.info.copy_from_slice(&card.read_index(0, Volume::Inf.number()).unwrap());
+        sys.file_num = 1;
+        let mut state = crate::SaveState::new(SaveData::new());
+        let sum = sys.record(1).sum;
+        let slot = sys.read_data(&mut card, &mut state.save, Volume::Inf, sum).expect("loads");
+        assert!(slot.len() <= piney_data::save::FULL, "the game's slot");
+        sys.read_rules(&mut card, &mut state, Volume::Inf, &slot);
+        assert_eq!(state.save.port_bag(), Some(&tail[..]));
         let _ = std::fs::remove_dir_all(&root);
     }
 

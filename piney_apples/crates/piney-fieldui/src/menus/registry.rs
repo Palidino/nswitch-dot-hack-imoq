@@ -94,9 +94,9 @@ struct Counts {
 
 /// An item list's entries as (category, id): `n` of `{s16 id, s8 cat, s8
 /// num}` at `at`.
-fn entries(x: &Ctx, at: usize, n: usize) -> Vec<(i32, i32)> {
+fn entries(x: &Ctx, slots: impl Iterator<Item = usize>) -> Vec<(i32, i32)> {
     let s = &x.save.save;
-    (0..n).map(|k| (i32::from(s.u8(at + 4 * k + 2) as i8), i32::from(s.i16(at + 4 * k)))).collect()
+    slots.map(|at| (i32::from(s.u8(at + 2) as i8), i32::from(s.i16(at)))).collect()
 }
 
 /// Item `id` of `cat` registered if it is listed and new; counted in `n`.
@@ -111,8 +111,8 @@ fn take(x: &mut Ctx, cat: i32, id: i32, n: &mut i32) {
 /// then its registered and listed totals counted.
 fn count(x: &mut Ctx, cat: i32, c: &mut Counts) {
     let Some(shelf) = Shelf::of(cat).filter(|s| s.ids > 0) else { return };
-    let bag = entries(x, by_id::item_list(0), 40);
-    let haven = entries(x, offset::PL_ITEM_LIST, 99);
+    let bag = entries(x, (0..by_id::bag_len(0)).map(|k| by_id::bag_slot(0, k)));
+    let haven = entries(x, (0..99).map(|k| offset::PL_ITEM_LIST + 4 * k));
     let imp = |x: &Ctx, k: usize| x.save.save.u8(offset::IMP_ITEM_LIST + k) as i8;
     match cat {
         -2 => {

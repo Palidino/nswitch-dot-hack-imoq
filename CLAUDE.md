@@ -176,3 +176,8 @@ README.md is the public overview; docs/switch.md how it fits together.
   only, no switch-step change. README and docs/cross-saves.md updated.
   Built; not run on the console (tested on the Vita). Vita master synced
   at 05ce1a9a.
+- 2026-12-23: vita 5f8d2ae9 (Kite's bag holds 90 items; 41-90 in the
+  slot's `.rules` sidecar, `by_id::bag_slot` / `bag_len`). Shared crates
+  only; piney-desktop card.rs / savesys.rs copied (not the Switch's
+  soft.rs). README updated. Built; not run on the console (tested on the
+  Vita). Vita master synced at 5f8d2ae9.

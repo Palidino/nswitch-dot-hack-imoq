@@ -9,9 +9,6 @@ use piney_data::save::{EVENT_DONE, SaveData, by_id, offset};
 
 use crate::{Item, Volume};
 
-/// `ccItemList itemList[0][40]`: Kite's bag.
-const BAG: usize = 40;
-
 /// The save as the frame left it.
 #[derive(Clone, Copy, Debug)]
 pub struct View<'a> {
@@ -51,8 +48,8 @@ impl<'a> View<'a> {
         if item.category == 15 {
             return Some(u16::from(s.u8(offset::IMP_ITEM_LIST + usize::from(item.id).min(319))));
         }
-        let n = (0..BAG)
-            .map(|k| offset::ITEM_LIST + 4 * k)
+        let n = (0..piney_data::save::by_id::bag_len(0))
+            .map(|k| piney_data::save::by_id::bag_slot(0, k))
             .find(|&at| s.i16(at) == item.id as i16 && s.u8(at + 2) == item.category)
             .map_or(0, |at| s.u8(at + 3));
         Some(u16::from(n))

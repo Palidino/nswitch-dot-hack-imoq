@@ -55,7 +55,6 @@ pub const FRIENDSHIP_CAP: [i32; 5] = [1000, 250, 500, 750, 1000];
 /// 18-20 (Tsukasa, Subaru, Sora) in the extension ([`by_id`]). No Infection
 /// script names 18-20.
 pub const CHARACTERS: usize = 21;
-const ITEMS: usize = 40;
 const SKILLS: usize = 20;
 
 /// Bit `n` of an int array, with C's `n / 32` and `n % 32` as the game
@@ -187,11 +186,11 @@ impl ScriptSave for SaveData {
         self.set_i32(at, v as i32);
     }
     fn item(&self, pc: usize, k: usize) -> Item {
-        let at = by_id::item_list(pc) + 4 * k;
+        let at = by_id::bag_slot(pc, k);
         Item { id: self.i16(at), category: self.u8(at + 2) as i8, count: self.u8(at + 3) as i8 }
     }
     fn set_item(&mut self, pc: usize, k: usize, it: Item) {
-        let at = by_id::item_list(pc) + 4 * k;
+        let at = by_id::bag_slot(pc, k);
         self.set_i16(at, it.id);
         self.set_u8(at + 2, it.category as u8);
         self.set_u8(at + 3, it.count as u8);
@@ -242,7 +241,9 @@ impl ScriptSave for SaveData {
         let Some(pc) = in_range(CHARACTERS, pc as i32) else { return };
         // Copy the list out, clearing it, and find the slot to add to: the
         // matching item, else the first empty slot.
-        let mut copy = [Item::EMPTY; ITEMS];
+        // Kite's is the port's longer bag (`KITE_BAG`).
+        let len = by_id::bag_len(pc);
+        let mut copy = vec![Item::EMPTY; len];
         let mut slot = None;
         for (k, c) in copy.iter_mut().enumerate() {
             let it = self.item(pc, k);
@@ -263,7 +264,7 @@ impl ScriptSave for SaveData {
         }
         // Put it back category by category, lowest id first.
         for &(cat, limit) in &ADD_ITEM_ORDER {
-            for _ in 0..ITEMS {
+            for _ in 0..len {
                 let mut best: Option<(usize, i16, i8)> = None;
                 let mut low = limit;
                 for (k, c) in copy.iter().enumerate() {
@@ -274,7 +275,7 @@ impl ScriptSave for SaveData {
                 }
                 let Some((k, bid, count)) = best else { break };
                 copy[k] = Item::EMPTY;
-                if let Some(j) = (0..ITEMS).find(|&j| self.item(pc, j).id < 0) {
+                if let Some(j) = (0..len).find(|&j| self.item(pc, j).id < 0) {
                     self.set_item(pc, j, Item { id: bid, category: cat as i8, count });
                 }
             }
@@ -293,7 +294,7 @@ impl ScriptSave for SaveData {
             return;
         }
         let Some(pc) = in_range(CHARACTERS, pc as i32) else { return };
-        for k in 0..ITEMS {
+        for k in 0..by_id::bag_len(pc) {
             let it = self.item(pc, k);
             if it.id == id && it.category as i16 == category {
                 if (num as i32) < it.count as i32 {
@@ -419,7 +420,7 @@ mod tests {
     fn initialised() -> SaveData {
         let mut s = SaveData::new();
         for pc in 0..CHARACTERS {
-            for k in 0..ITEMS {
+            for k in 0..by_id::bag_len(pc) {
                 s.set_item(pc, k, Item::EMPTY);
             }
             for k in 0..SKILLS {

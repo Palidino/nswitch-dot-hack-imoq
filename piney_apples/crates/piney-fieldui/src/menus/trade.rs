@@ -255,8 +255,8 @@ fn offer_slots(x: &Ctx, t: &Trader) -> ([i16; 16], i32) {
 }
 
 /// The bag's list: its slots (key items left out), -1 after, and how many.
-fn bag_slots(x: &Ctx) -> ([i16; 40], i32) {
-    let mut out = [-1i16; 40];
+fn bag_slots(x: &Ctx) -> ([i16; items::ITEMS], i32) {
+    let mut out = [-1i16; items::ITEMS];
     let mut n = 0usize;
     for k in 0..items::ITEMS {
         if listed(items::save_item(x.save, 0, k)) {
@@ -274,6 +274,12 @@ fn slot_at<const N: usize>(l: &[i16; N], i: i32) -> i32 {
 
 /// Kite's bag slot `k` (`itemList[0][k]`; -1 reads the word before).
 fn bag_item(x: &Ctx, k: i32) -> Item {
+    // Past the game's 40, the port's tail (`by_id::bag_slot`).
+    if let Ok(k) = usize::try_from(k)
+        && k < items::ITEMS
+    {
+        return items::save_item(x.save, 0, k);
+    }
     save_item_at(x, items::ITEM_LIST as i64 + 4 * i64::from(k))
 }
 
@@ -722,7 +728,7 @@ pub fn trade_sub_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
 }
 
 /// TradeSubMenu's `proccess 3` (0x0054f9f8).
-fn give_keys(m: &mut MenuCtrl, x: &mut Ctx, t: &Trader, bag: &[i16; 40], slots: &[i16; 16]) -> Flow {
+fn give_keys(m: &mut MenuCtrl, x: &mut Ctx, t: &Trader, bag: &[i16; items::ITEMS], slots: &[i16; 16]) -> Flow {
     let i = idx(m);
     m.lists[i].select = m.talk.temp[6] as i16;
     m.lists[i].dy = m.talk.temp[7] as i16;

@@ -242,6 +242,11 @@ down on another console with that save.
   your bag uses the wire first, so the trap never goes off. Without a
   wire, the chest opens as it always did. (From piney apples, where it is
   an option; here it is always on.)
+- **A bigger bag:** Kite carries up to 90 items instead of 40, as in the
+  .hack//G.U. remaster (party members keep 40). Items past the 40th are
+  saved in the file beside the save slot (`dhdataNN.rules`), so the slot
+  itself stays as the game writes it. They carry over to the next
+  volume. If that file is lost, items 41-90 are lost with it.
 
 To play The World in 4:3 instead of widescreen, create an empty file named
 `sdmc:/switch/dothack/narrow`. The Vita's other flag files (`bench`, `town`,
