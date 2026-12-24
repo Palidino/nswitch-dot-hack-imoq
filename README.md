@@ -192,8 +192,8 @@ exception: it is the lock-on from the start.)
   scrolls; press it again to take it off). The face buttons work for this
   too, each standing for the direction in its place: X up, A right, B
   down, Y left. In a field or dungeon, that direction then opens the menu
-  to pick who to use it on, and the items you have set show in the
-  screen's bottom right, laid out like the D-pad, with how many you
+  to pick who to use it on, and the items you have set are listed in the
+  screen's bottom right, each with its direction and how many you
   carry. With any item set, the D-pad no longer walks; the left stick
   still does.
 - **Kite's skills on L + a face button:** in the Skills menu, hold
@@ -205,8 +205,9 @@ exception: it is the lock-on from the start.)
   Down "Skills!", Left "Magic!", given to the whole party at once. Switch
   them on with **−** on the Skill Usage page of the CHAT menu (Y in the
   field).
-- **While L is held**, the orders show near the screen's left edge and
-  your skill shortcuts near its right, laid out like their buttons.
+- **While L is held**, the orders are listed at the screen's left edge
+  and your skill shortcuts at its right, above the items, each with its
+  button. The items are greyed out while the D-pad gives orders.
 - **Sprint (R):** switch it on with **−** in the Option menu (+). Then
   hold **R** out of battle, in towns too, to run 1.5 times as fast. Out
   of battle, R then no longer turns the camera; in battle it works as

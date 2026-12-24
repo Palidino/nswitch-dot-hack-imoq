@@ -444,24 +444,12 @@ pub fn item_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
 }
 
 /// The D-Pad shortcut an item is on (crate::quick; not the game's): its
-/// direction's arrow after the count.
+/// direction's triangle after the count, as the field's list has it.
 fn quick_mark(m: &mut MenuCtrl, it: Item, y: i32) {
     let Some(d) = crate::quick::dir_of_item(i16::from(it.cat), it.id) else { return };
-    let c = m.font.rgb;
-    font_type(&mut m.font, 0);
-    m.font.set_colour(7);
-    m.font.dx = 263.0;
-    m.font.dy = from_int(y + 2);
-    // Up is the down arrow turned over (the font's caret is an arch).
-    m.font.flip_v = d == 0;
-    m.font.make_str(&[QUICK_ARROWS[d]]);
-    m.font.flip_v = false;
-    font_type(&mut m.font, 1);
-    m.font.rgb = c;
+    let alpha = m.font.alpha;
+    crate::quick::triangle(m, d, 268.0, from_int(y + 8), 7, alpha);
 }
-
-/// The arrows the small font draws for up, right, down and left.
-const QUICK_ARROWS: [u8; 4] = [b'v', b'>', b'v', b'<'];
 
 /// The shortcuts' reminder under the list: "SELECT + D-PAD/FACE:
 /// SHORTCUT, D-PAD TO USE" (a face button stands for the direction in its

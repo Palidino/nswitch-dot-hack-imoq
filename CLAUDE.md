@@ -181,3 +181,8 @@ README.md is the public overview; docs/switch.md how it fits together.
   only; piney-desktop card.rs / savesys.rs copied (not the Switch's
   soft.rs). README updated. Built; not run on the console (tested on the
   Vita). Vita master synced at 5f8d2ae9.
+- 2026-12-23: vita eb618973 (the D-Pad items, L1's orders and L1's skills
+  as stacked lists at the screen's edges, clear of a third member's
+  panel; triangles for the D-Pad, the Items menu's marks too). piney-fieldui
+  only. README updated. Built; not run on the console. Vita master synced
+  at eb618973.

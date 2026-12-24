@@ -157,7 +157,8 @@ fn packet(s: &mut Sprite, p: &Packet, view: &piney_desktop::view::LayerView, k: 
     s.colour = p.rgba;
     // targetCursol is the one rotated sprite (SetPrim type TRF); the
     // Gouraud ones (the drain gauge's) carry their corners' colours.
-    s.rot = (p.obj == Obj::TargetCursol).then_some(p.rot);
+    // Not the game's: the shortcuts' triangles turn too (`quick::triangle`).
+    s.rot = (p.obj == Obj::TargetCursol || p.rot != 0.0).then_some(p.rot);
     s.vcol = p.vcol;
     match &p.text {
         None => s.make_packet(p.code, view),

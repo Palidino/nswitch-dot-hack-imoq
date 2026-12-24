@@ -549,15 +549,14 @@ fn order(m: &mut MenuCtrl, row: usize, x: &mut Ctx) {
 /// The setting slots (kanji text) the L1 names use; no menu is open then.
 const L1_SETTINGS: [usize; 2] = [6, 7];
 /// How opaque the L1 names are (the GS's 128 is solid).
-const L1_ALPHA: i32 = 72;
+const L1_ALPHA: i32 = 88;
 /// `spriteColorTable` 15: black.
 const L1_SHADOW: usize = 15;
 
 /// While L1 is held with the shortcuts on it (`World::quick_l1`): what
-/// L1 with each direction gives (the orders) near the screen's left edge,
-/// and Kite's skills on the face buttons near its right, each four laid
-/// out as their buttons are (up / triangle on top, then clockwise). A
-/// skill Kite lacks the SP for is grey.
+/// L1 with each direction gives (the orders) listed at the screen's left
+/// edge, and Kite's skills on the face buttons at its right, each line
+/// with its button at the edge. A skill Kite lacks the SP for is grey.
 pub fn disp_l1(m: &mut MenuCtrl, x: &Ctx) {
     if !x.world.quick_l1 || m.menu_status != 0 {
         return;
@@ -588,8 +587,7 @@ pub fn disp_l1(m: &mut MenuCtrl, x: &Ctx) {
         sides.push((true, skills.map(label)));
     }
     for (right, labels) in sides {
-        // Below the minimap (to y ~215), above the party's panels (~340).
-        diamond(m, L1_SETTINGS[usize::from(right)], right, &labels, 270.0, None, L1_ALPHA);
+        list(m, L1_SETTINGS[usize::from(right)], right, right, &labels, L1_TOP, None, L1_ALPHA);
     }
 }
 
@@ -597,19 +595,22 @@ pub fn disp_l1(m: &mut MenuCtrl, x: &Ctx) {
 const ITEM_SETTING: usize = 5;
 
 /// In a field or dungeon with the party's panels up and no menu, the
-/// items on the D-Pad near the screen's bottom right, laid out as the
-/// directions, each with how many the bag holds (grey at none). Not while
-/// L1 is held: the D-Pad gives the orders then.
+/// items on the D-Pad listed at the screen's bottom right, each with its
+/// direction and how many the bag holds (grey at none, and while L1 is held
+/// with the orders on: the D-Pad gives those then). In a wide view the
+/// list is right of a third member's panel, L1's skills over it; at 4:3 the
+/// panels reach the edge, so it is above them and gives way to L1's names.
 pub fn disp_items(m: &mut MenuCtrl, x: &Ctx) {
     let items = with(|s| s.slots.items);
     if items.iter().all(Option::is_none)
         || x.world.game.area == 0
         || m.menu_status != 0
         || m.panel_alpha <= 0
-        || (x.world.quick_l1 && orders_on())
+        || (x.world.quick_l1 && !wide())
     {
         return;
     }
+    let taken = x.world.quick_l1 && orders_on();
     let label = |key: Option<(i16, i16)>| {
         let (cat, id) = key?;
         let name = x.texts.items.item_name(i32::from(cat), i32::from(id));
@@ -619,69 +620,125 @@ pub fn disp_items(m: &mut MenuCtrl, x: &Ctx) {
             list.get(row as usize).map_or(0, |it| i32::from(it.num))
         });
         text.extend_from_slice(format!(" {num}").as_bytes());
-        Some((text, if num > 0 { 7 } else { 0 }))
+        Some((text, if num > 0 && !taken { 7 } else { 0 }))
     };
     let labels = items.map(label);
     let alpha = L1_ALPHA * m.panel_alpha / 128;
-    // Beside the party's panels, at the frame's bottom.
-    diamond(m, ITEM_SETTING, true, &labels, 392.0, Some(448.0), alpha);
+    let height = LIST_LINE * labels.iter().flatten().count() as f32;
+    let (top, anchor_y) =
+        if wide() { (ITEMS_MIDDLE - height / 2.0, Some(448.0)) } else { (ABOVE_PANELS - height, None) };
+    list(m, ITEM_SETTING, true, false, &labels, top, anchor_y, alpha);
 }
 
-/// Four labels laid out as the D-Pad's directions (up, right, down, left)
-/// about a centre `cy` high, as near the frame's right or left edge as the
-/// widest allows, in setting slot `k`, translucent with a black shadow.
-/// `anchor_y`: the HUD anchor's height (None leaves it at the frame's).
-fn diamond(
+/// Where a list above the party's panels ends: over their condition icons
+/// (y 320), below the minimap (to y ~215).
+const ABOVE_PANELS: f32 = 316.0;
+/// Where both of L1's lists start, so their lines are level.
+const L1_TOP: f32 = ABOVE_PANELS - 4.0 * LIST_LINE;
+/// The middle of the D-Pad's items beside the panels, in a wide view: that
+/// of the panels' HP and SP.
+const ITEMS_MIDDLE: f32 = 406.5;
+/// A list's text: the glyphs' 8 x 16 cells drawn a little smaller, and the
+/// height of a line.
+const LIST_CELL: (f32, f32) = (7.0, 14.0);
+const LIST_LINE: f32 = 15.0;
+/// A row of the slot's text; a line is two (a name of 16 and its count).
+const LIST_CELLS: usize = 16;
+
+/// The view is wide enough for a list beside three party panels (they end
+/// at x 510, moved left as this list is moved right).
+fn wide() -> bool {
+    piney_desktop::hud_wide() >= 70.0
+}
+
+/// The labels set, listed top to bottom in the slots' order (up, right,
+/// down, left) from `top`; at the frame's right or
+/// left edge each line's button (`faces`) or direction, the text beside
+/// it. In setting slot `k`, translucent with a black shadow. `anchor_y`:
+/// the HUD anchor's height (None leaves it at the frame's).
+#[allow(clippy::too_many_arguments)]
+fn list(
     m: &mut MenuCtrl,
     k: usize,
     right: bool,
+    faces: bool,
     labels: &[Option<(Vec<u8>, usize)>; 4],
-    cy: f32,
+    top: f32,
     anchor_y: Option<f32>,
     alpha: i32,
 ) {
     use crate::disp::set_anchor;
     use crate::spr::Anchor;
-    // Each label a row of the slot's text, 16 half-width cells of 8.
+    let lines: Vec<(usize, &(Vec<u8>, usize))> =
+        labels.iter().enumerate().filter_map(|(d, l)| l.as_ref().map(|l| (d, l))).collect();
+    // Each label two rows of the slot's text.
     let mut buf = Vec::new();
-    let mut widths = [0.0f32; 4];
-    for (d, l) in labels.iter().enumerate() {
-        let text = l.as_ref().map_or(&[][..], |(t, _)| t.as_slice());
+    let mut widths = Vec::new();
+    for (_, (text, _)) in &lines {
         let before = buf.len();
-        crate::menus::system::str_cat(&mut buf, text, 16);
-        let row = &buf[before..];
-        let used = row.iter().rposition(|&c| c != b' ').map_or(0, |i| i + 1);
-        widths[d] = (used * 8) as f32;
+        crate::menus::system::str_cat(&mut buf, text, 2 * LIST_CELLS);
+        let used = buf[before..].iter().rposition(|&c| c != b' ').map_or(0, |i| i + 1);
+        widths.push(used as f32 * LIST_CELL.0);
     }
     m.setting_text[k] = buf;
-    let (edge, gap) = (16.0, 12.0);
-    // The centre: as near the edge as the widest side allows.
-    let cx = if right {
-        (512.0 - edge - gap - widths[1]).min(512.0 - edge - widths[0] / 2.0).min(512.0 - edge - widths[2] / 2.0)
-    } else {
-        (edge + gap + widths[3]).max(edge + widths[0] / 2.0).max(edge + widths[2] / 2.0)
-    };
-    let at = [
-        (cx - widths[0] / 2.0, cy - 30.0),
-        (cx + gap, cy - 8.0),
-        (cx - widths[2] / 2.0, cy + 14.0),
-        (cx - gap - widths[3], cy - 8.0),
-    ];
+    let (edge, mark) = (12.0, 14.0);
     set_anchor(m, Anchor { x: Some(if right { 512.0 } else { 0.0 }), y: anchor_y });
-    let s = &mut m.setting[k];
-    crate::spr::set_clm(s, 16, 0, 0, 1);
-    s.set_alpha(alpha);
-    for (d, l) in labels.iter().enumerate() {
-        let Some((_, colour)) = l else { continue };
+    crate::spr::set_clm(&mut m.setting[k], LIST_CELLS as i32, 0, 0, 1);
+    m.setting[k].sx = LIST_CELLS as f32 * LIST_CELL.0;
+    m.setting[k].sy = LIST_CELL.1;
+    m.setting[k].set_alpha(alpha);
+    for (i, &(d, (_, colour))) in lines.iter().enumerate() {
+        let y = top + LIST_LINE * i as f32;
+        let mx = if right { 512.0 - edge - mark } else { edge };
+        let tx = if right { mx - 4.0 - widths[i] } else { edge + mark + 4.0 };
         // A black copy a pixel down and right first, to read on bright
         // ground.
         for (c, off) in [(L1_SHADOW, 1.0), (*colour, 0.0)] {
+            let s = &mut m.setting[k];
             s.set_colour(c);
-            (s.dx, s.dy) = (at[d].0 + off, at[d].1 + off);
-            s.make_packet(d as i32);
+            (s.dx, s.dy) = (tx + off, y + off);
+            s.make_packet(2 * i as i32);
+            // `make_packet` moved on by the row's width.
+            if widths[i] > s.sx {
+                s.make_packet(2 * i as i32 + 1);
+            }
+        }
+        // Solid, out at the edge (less only as the panels fade).
+        let solid = alpha * 128 / L1_ALPHA;
+        if faces {
+            let w = &mut m.win;
+            crate::window::set_type(w, 2);
+            (w.sx, w.sy) = (mark, mark);
+            w.set_colour(*colour);
+            w.set_alpha(solid);
+            (w.dx, w.dy) = (mx, y);
+            w.make_packet(crate::menus::skill::QUICK_FACE_CELLS[d]);
+            crate::window::set_type(w, 1);
+        } else {
+            triangle(m, d, mx + mark / 2.0, y + mark / 2.0, *colour, solid);
         }
     }
     set_anchor(m, Anchor::NONE);
+}
+
+/// The window texture's white triangle (it points right) about (`x`, `y`),
+/// turned to direction `d` (up, right, down, left). Drawn with the window's
+/// front sprite (over the menus' windows), put back as it was.
+pub(crate) fn triangle(m: &mut MenuCtrl, d: usize, x: f32, y: f32, colour: usize, alpha: i32) {
+    let t = &mut m.win_pr;
+    let queue = std::mem::take(&mut t.queue);
+    let mut was = t.clone();
+    was.queue = queue;
+    t.set_grid(15, 21, 9.5, 13.0, 160 << 4, 101 << 4, 1);
+    (t.cx, t.cy) = (-t.sx / 2.0, -t.sy / 2.0);
+    // Its turns are counter-clockwise.
+    t.rot = std::f32::consts::FRAC_PI_2 * (1.0 - d as f32);
+    t.set_colour(colour);
+    t.set_alpha(alpha);
+    (t.dx, t.dy) = (x, y);
+    t.make_packet(0);
+    was.queue.append(&mut t.queue);
+    *t = was;
 }
 
 fn slot_item(d: usize) -> Option<(i16, i16)> {

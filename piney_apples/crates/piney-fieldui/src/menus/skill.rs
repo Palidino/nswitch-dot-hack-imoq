@@ -371,7 +371,7 @@ pub fn skill_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
 
 /// The window's cells for triangle, circle, cross and square (the
 /// controller page's).
-const QUICK_FACE_CELLS: [i32; 4] = [17, 16, 19, 18];
+pub(crate) const QUICK_FACE_CELLS: [i32; 4] = [17, 16, 19, 18];
 
 /// The shortcuts' line with START's best first after it.
 const BEST_HINT_W: i32 = 30;
